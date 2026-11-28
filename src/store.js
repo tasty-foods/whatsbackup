@@ -93,9 +93,14 @@ function listRecords({ kind, since, direction, chat } = {}) {
 }
 
 function counts() {
-  let images = 0, videos = 0;
-  for (const r of records) { if (hidden.has(r.id)) continue; if (r.kind === 'image') images++; else if (r.kind === 'video') videos++; }
-  return { images, videos };
+  let images = 0, videos = 0, total = 0;
+  for (const r of records) {
+    if (hidden.has(r.id)) continue;
+    total++;
+    if (r.kind === 'image') images++;
+    else if (r.kind === 'video') videos++;
+  }
+  return { images, videos, total };
 }
 
 // The index is append-only, so a name learned later is written by rewriting

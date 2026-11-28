@@ -341,6 +341,22 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .found { background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
   padding: 14px 18px; font-size: 13.5px; line-height: 1.7; }
 
+.wz-mark { display:block; margin-bottom:14px; }
+.wizard [hidden] { display:none !important; }
+.wizard h1:focus { outline:none; }
+.wizard .notice ul { margin-top:0; }
+.wizard .opt small { display:block; margin-top:3px; color:var(--muted); overflow-wrap:anywhere; }
+.wizard #wizard-error:empty, .wizard #wz-import-status:empty { display:none; }
+.wz-cloud { margin-top:16px; }
+.wz-cloud summary { cursor:pointer; color:var(--text); font-weight:600; padding:5px 0; }
+.wz-cloud p { color:var(--muted); margin:8px 0; }
+.wizard .row .txt { min-width:0; flex:1; }
+.wizard .wz-actions { flex-wrap:wrap; }
+@media (max-width:540px), (max-height:650px) {
+  .wizard { padding:14px; }
+  .wizard-card { padding:22px; }
+}
+
 /* ===== AI sorting ===== */
 
 /* Album chips above the gallery */

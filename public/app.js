@@ -50,9 +50,10 @@ let newestTs = 0;
 let lbId = null;           // id of the item currently open in the lightbox
 const CHUNK = 72;
 
-function fmtTime(ms) { return new Date(ms).toLocaleString([], { hour: '2-digit', minute: '2-digit' }); }
-function dayKey(ms) { return new Date(ms).toDateString(); }
+function fmtTime(ms) { return ms === null ? '' : new Date(ms).toLocaleString([], { hour: '2-digit', minute: '2-digit' }); }
+function dayKey(ms) { return ms === null ? 'undated' : new Date(ms).toDateString(); }
 function dayLabel(ms) {
+  if (ms === null) return 'Date unknown';
   const d = new Date(ms), now = new Date();
   const same = (a, b) => a.toDateString() === b.toDateString();
   const yest = new Date(now); yest.setDate(now.getDate() - 1);
@@ -107,7 +108,7 @@ function tile(r) {
   // alone gets a mark, and only when there is a cloud folder to be missing from.
   const local = typeof Backup !== 'undefined' && Backup.configured() && Backup.onlyHere().has(r.id);
   const bk = local ? '<span class="bk local" title="On this PC only — not yet in your cloud folder">⚠</span>' : '';
-  const cap = `<div class="cap"><span class="chat">${escapeHtml(r.chat)}</span>${bk}<span class="time">${fmtTime(r.ts)}</span></div>${albumTag}`;
+  const cap = `<div class="cap"><span class="chat">${escapeHtml(r.chat)}</span>${bk}<span class="time">${fmtTime(LibraryOrder.time(r))}</span></div>${albumTag}`;
   // Kept as a final, or one of a set the AI has a suggestion about.
   const fin = typeof Finals !== 'undefined' ? (Finals.isKept(r.id) ? '<span class="fin" title="Kept as a final — a copy is in your Finals folder">★ Final</span>'
     : Finals.isSuggested(r.id) ? '<span class="fin sug" title="One of several versions — the AI has a suggestion. See Finals.">✦ versions</span>' : '') : '';
@@ -205,8 +206,10 @@ function appendChunk() {
   const next = filteredCache.slice(renderedCount, renderedCount + CHUNK);
   const frag = document.createDocumentFragment();
   for (const r of next) {
-    const dk = dayKey(r.ts);
-    if (dk !== lastDayRendered) { frag.appendChild(makeDayLabel(r.ts)); lastDayRendered = dk; }
+    if (F.sort === 'new' || F.sort === 'old') {
+      const ms = LibraryOrder.time(r), dk = dayKey(ms);
+      if (dk !== lastDayRendered) { frag.appendChild(makeDayLabel(ms)); lastDayRendered = dk; }
+    }
     frag.appendChild(tile(r));
   }
   els.gallery.appendChild(frag);
@@ -225,6 +228,10 @@ function fillViewport() {
 }
 function render(all) {
   if (all !== undefined) allItems = all;
+  const sortBox = fEl('f-sort');
+  if (F.sort === 'match' && !F.q) F.sort = 'new';
+  sortBox.value = F.sort;
+  sortBox.querySelector('[value="match"]').disabled = !F.q;
   filteredCache = allItems.filter(matchesFilter);
   if (typeof sortRecords === 'function') sortRecords(filteredCache);
   if (typeof updateFilterCount === 'function') updateFilterCount(filteredCache.length, allItems.length);
@@ -253,22 +260,27 @@ function render(all) {
 // Prepend genuinely new (newest) items without rebuilding the whole gallery.
 function prependNew(items) {
   if (F.sort !== 'new') { render(allItems); return; }
-  const matching = items.filter(matchesFilter);
-  if (!matching.length) return;
+  const matching = sortRecords(items.filter(matchesFilter));
+  if (!matching.length) { updateFilterCount(); window.Workspace?.onRender(); return; }
+  if (!filteredCache.length || LibraryOrder.compare('new')(matching[matching.length - 1], filteredCache[0]) >= 0) {
+    render(allItems);
+    return;
+  }
   filteredCache = matching.concat(filteredCache);
   const oldFirstLabel = els.gallery.querySelector('.day-label');
-  const lastNewDay = dayKey(matching[matching.length - 1].ts);
+  const lastNewDay = dayKey(LibraryOrder.time(matching[matching.length - 1]));
   const frag = document.createDocumentFragment();
   let ld = null;
   for (const r of matching) {
-    const dk = dayKey(r.ts);
-    if (dk !== ld) { frag.appendChild(makeDayLabel(r.ts)); ld = dk; }
+    const ms = LibraryOrder.time(r), dk = dayKey(ms);
+    if (dk !== ld) { frag.appendChild(makeDayLabel(ms)); ld = dk; }
     frag.appendChild(tile(r));
   }
   els.gallery.insertBefore(frag, els.gallery.firstChild);
   if (oldFirstLabel && oldFirstLabel.dataset.day === lastNewDay) oldFirstLabel.remove();
   renderedCount += matching.length;
   els.empty.classList.add('hidden');
+  updateFilterCount();
   if (window.Workspace) window.Workspace.onRender();
 }
 
@@ -281,7 +293,21 @@ let lightboxOpener = null;
 // empty, beside the previous item's details and buttons.
 let lbRecord = null;
 function openLightbox(r) { lightboxOpener = document.activeElement; lbId = r.id; lbRecord = r; els.lightbox.classList.remove('hidden'); showCurrent(); els.lbClose.focus(); }
-function closeLightbox() { els.lightbox.classList.add('hidden'); els.lbStage.innerHTML = ''; els.lbMeta.innerHTML = ''; lbId = null; lbRecord = null; const opener = lightboxOpener; requestAnimationFrame(() => { if (opener?.isConnected && document.activeElement === document.body) opener.focus(); }); }
+function closeLightbox() {
+  const opener = lightboxOpener;
+  els.lightbox.classList.add('hidden');
+  els.lbStage.replaceChildren();
+  els.lbMeta.replaceChildren();
+  lbId = null;
+  lbRecord = null;
+  lightboxOpener = null;
+  requestAnimationFrame(() => {
+    const focused = document.activeElement;
+    if (opener?.isConnected && !opener.closest('[inert]') && (focused === document.body || els.lightbox.contains(focused))) {
+      opener.focus({ preventScroll: true });
+    }
+  });
+}
 function showCurrent() {
   const i = currentIndex();
   const r = i >= 0 ? filteredCache[i] : (lbRecord && lbRecord.id === lbId ? lbRecord : null);
@@ -405,7 +431,15 @@ document.addEventListener('keydown', (e) => {
 /* ---------- Controls ---------- */
 function syncKindUi() {
   if (!els.tabs) return;
-  [...els.tabs.querySelectorAll('button[data-kind]')].forEach((c) => c.classList.toggle('active', (c.dataset.kind || '') === (F.kind || '')));
+  for (const button of els.tabs.querySelectorAll('button[data-kind]')) {
+    const active = button.dataset.kind === F.kind;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  if (F.kind !== 'files') {
+    F.fileType = '';
+    if (fEl('document-type')) fEl('document-type').value = '';
+  }
 }
 if (els.tabs) els.tabs.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-kind]'); if (!b) return;
@@ -428,12 +462,14 @@ async function loadState() {
     // Which version this is doesn't depend on whether WhatsApp is linked.
     if (typeof showVersion === 'function') showVersion(s.version);
     const status = s.status;
+    els.sub.title = s.lastError || '';
     // An item can arrive carrying an older date than the newest one here — a
     // Gemini picture dated by its file, say — and the incremental poll asks
     // only for newer. When the engine's totals disagree with what is shown,
     // fetch everything once rather than wait for a reload.
-    const haveNow = allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length;
-    const wantNow = (s.counts && (s.counts.images || 0) + (s.counts.videos || 0)) || 0;
+    const haveTotal = Number.isInteger(s.counts?.total);
+    const haveNow = haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length;
+    const wantNow = haveTotal ? s.counts.total : (s.counts?.images || 0) + (s.counts?.videos || 0);
     if (s.counts && wantNow !== haveNow && !reloadingAll && typeof loadItems === 'function') {
       reloadingAll = true;
       loadItems(true).then(() => { renderSourceBar(); if (typeof Overview !== 'undefined' && currentView === 'overview') Overview.render(); }).finally(() => { reloadingAll = false; });
@@ -452,12 +488,14 @@ async function loadState() {
       els.sub.innerHTML = `<span class="dot warn"></span>${status === 'authenticated' ? 'WhatsApp signed in · waiting for sync' : 'Connecting to WhatsApp'} · saved files are available`;
       if (status === 'authenticated') els.link.classList.add('hidden');
     } else if (s.needsRelink) {
-      els.sub.innerHTML = `<span class="dot bad"></span>Device unlinked — open ⚙︎ Settings → Restart app, then re-scan the QR`;
+      els.sub.innerHTML = '<span class="dot warn"></span>WhatsApp was unlinked. Open connection settings to link it again.';
     } else {
-      els.sub.innerHTML = `<span class="dot bad"></span>${escapeHtml(status)}${s.lastError ? ' — ' + escapeHtml(s.lastError) : ''}`;
+      const message = status === 'disconnected' ? 'WhatsApp is disconnected' : 'Check your WhatsApp connection';
+      els.sub.innerHTML = '<span class="dot warn"></span>' + message;
     }
   } catch (e) {
-    els.sub.innerHTML = `<span class="dot bad"></span>Dashboard offline`;
+    els.sub.innerHTML = '<span class="dot bad"></span>Cannot reach the archive. Try opening the app again.';
+    els.sub.title = '';
   }
   if (typeof Backup !== 'undefined') Backup.noteState(lastStateSeen);
 }
@@ -478,7 +516,9 @@ async function loadItems(initial) {
     if (!fresh.length) return;
     allItems = fresh.concat(allItems);
     newestTs = allItems[0].ts;
+    renderSourceBar();
     prependNew(fresh);
+    if (currentView === 'overview') Overview.renderRecent();
   } catch (e) { /* transient */ }
 }
 /* ---------- Desktop bridge (absent when opened in a plain browser) ---------- */
@@ -1227,120 +1267,180 @@ const WZ = {
   history: [],
   current: null,
   step: (name) => document.querySelector(`.wz-step[data-step="${name}"]`),
-  // The flow branches — an old install inserts an import step — so Back follows
-  // the steps actually visited rather than a fixed running order.
-  show(name, { push = true } = {}) {
+  show(name, push = true) {
     if (push && WZ.current && WZ.current !== name) WZ.history.push(WZ.current);
     WZ.current = name;
-    document.querySelectorAll('.wz-step').forEach((s) => s.classList.toggle('hidden', s.dataset.step !== name));
-    // Nothing to go back to on the first step, so the control stays out of the way.
-    document.querySelectorAll('.wz-back').forEach((b) => b.classList.toggle('hidden', WZ.history.length === 0));
+    document.querySelectorAll('.wz-step').forEach(step => step.classList.toggle('hidden', step.dataset.step !== name));
+    document.querySelectorAll('.wz-back').forEach(button => button.classList.toggle('hidden', !WZ.history.length));
+    $('wizard-error').textContent = '';
     WZ.root.classList.remove('hidden');
-  },
-  back() {
-    if (!WZ.history.length) return;
-    WZ.show(WZ.history.pop(), { push: false });
+    WZ.root.scrollTop = 0;
+    WZ.step(name).querySelector('h1').focus({ preventScroll: true });
   },
   done() { WZ.root.classList.add('hidden'); },
 };
 
-// One delegated handler covers every step's Back button.
-if (WZ.root) WZ.root.addEventListener('click', (e) => { if (e.target.closest('.wz-back')) WZ.back(); });
-
 async function maybeRunWizard() {
-  let d;
-  try { d = await requestJson('/api/settings'); } catch (e) { return; }
-  if (d.settings.setupComplete) return;
+  let settings;
+  try { ({ settings } = await requestJson('/api/settings')); } catch (_) { return; }
+  if (settings.setupComplete) return;
 
-  if (bridge) appInfo = appInfo || await bridge.info();
-  $('wz-default-path').textContent = appInfo ? appInfo.paths.mediaRoot : '';
+  const mediaInput = $('wz-media-root');
+  const cloudInput = $('wz-cloud-root');
+  const custom = WZ.root.querySelector('[name="wz-loc"][value="custom"]');
+  const mirror = $('wz-mirror');
+  // A person can close setup after saving a step. Keep their previous choices.
+  mediaInput.value = settings.mediaRoot || '';
+  custom.checked = Boolean(settings.mediaRoot);
+  WZ.root.querySelector('[name="wz-loc"][value="default"]').checked = !custom.checked;
+  $('wz-custom-row').hidden = !custom.checked;
+  cloudInput.value = settings.cloudRoot || '';
+  $('wz-cloud-options').open = Boolean(cloudInput.value);
+  mirror.checked = Boolean(settings.mirrorImages);
+  mirror.disabled = !cloudInput.value.trim();
+  $('wz-startup').checked = Boolean(settings.startWithWindows);
+  $('wz-convos').checked = settings.captureConversations !== false;
+  $('wz-browse-media').hidden = $('wz-browse-cloud').hidden = !bridge;
 
-  WZ.show('welcome');
-
-  $('wz-consent').addEventListener('change', (e) => { $('wz-consent-next').disabled = !e.target.checked; });
-  $('wz-consent-next').addEventListener('click', async () => {
-    if (!await saveWizard({ consentAccepted: true })) return;
-    const old = appInfo && appInfo.oldInstall;
-    if (old) {
-      $('wz-found').innerHTML = `<b>${escapeHtml(old.path)}</b><br>
-        ${old.images} images · ${old.records} gallery entries · ${old.messages} messages
-        ${old.hasSession ? '· <span class="ok-text">WhatsApp link found</span>' : ''}`;
-      WZ.show('import');
-    } else WZ.show('storage');
+  const post = (url, body) => requestJson(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-
+  // Serialize navigation, especially while an older archive is being copied.
+  function action(id, work) {
+    $(id).addEventListener('click', async () => {
+      if (WZ.root.getAttribute('aria-busy') === 'true') return;
+      const buttons = WZ.step(WZ.current).querySelectorAll('button:enabled');
+      buttons.forEach(button => { button.disabled = true; });
+      WZ.root.setAttribute('aria-busy', 'true');
+      $('wizard-error').textContent = '';
+      try {
+        await work();
+      } catch (error) {
+        $('wizard-error').textContent = error.message || 'This step could not finish. Try again.';
+        WZ.root.scrollTop = 0;
+      } finally {
+        buttons.forEach(button => { button.disabled = false; });
+        $('wz-consent-next').disabled = !$('wz-consent').checked;
+        WZ.root.removeAttribute('aria-busy');
+      }
+    });
+  }
+  WZ.root.addEventListener('click', event => {
+    if (event.target.closest('.wz-back') && WZ.history.length) WZ.show(WZ.history.pop(), false);
+  });
+  WZ.root.addEventListener('keydown', event => {
+    if (event.key !== 'Tab') return;
+    const focusable = [...WZ.step(WZ.current).querySelectorAll('button:enabled, input:enabled, summary')]
+      .filter(item => item.getClientRects().length);
+    const first = focusable[0], last = focusable.at(-1);
+    if (first && event.shiftKey && (document.activeElement === first || document.activeElement.tagName === 'H1')) {
+      event.preventDefault(); last.focus();
+    } else if (last && !event.shiftKey && document.activeElement === last) {
+      event.preventDefault(); first.focus();
+    }
+  });
+  $('wz-consent').addEventListener('change', event => {
+    $('wz-consent-next').disabled = !event.target.checked || WZ.root.getAttribute('aria-busy') === 'true';
+  });
+  action('wz-consent-next', async () => {
+    if (!$('wz-consent').checked) return;
+    if (bridge) appInfo = appInfo || await bridge.info();
+    if (appInfo?.home) $('wz-default-path').textContent = appInfo.home + '\\media';
+    await post('/api/settings', { consentAccepted: true });
+    const old = appInfo?.oldInstall;
+    if (!old) { WZ.show('storage'); return; }
+    $('wz-found').innerHTML = `<b>${escapeHtml(old.path)}</b><br>
+      ${old.images} images · ${old.records} gallery entries · ${old.messages} messages
+      ${old.hasSession ? '· <span class="ok-text">WhatsApp link found</span>' : ''}`;
+    WZ.show('import');
+  });
   $('wz-import-skip').addEventListener('click', () => WZ.show('storage'));
-  $('wz-import-go').addEventListener('click', async () => {
-    const btn = $('wz-import-go');
-    btn.disabled = true;
+  let archiveCopied = false;
+  action('wz-import-go', async () => {
     const status = $('wz-import-status');
-    status.innerHTML = 'Copying… this can take a few minutes for the WhatsApp link.';
-    if (bridge.onMigrateProgress) bridge.onMigrateProgress((m) => { status.textContent = `Copying ${m.step}…`; });
-    const r = await bridge.migrate(appInfo.oldInstall.path);
-    btn.disabled = false;
-    status.innerHTML = r.ok ? `<span class="ok-text">${escapeHtml(r.message)}</span>` : `<span class="bad-text">${escapeHtml(r.message)}</span>`;
-    if (r.ok) {
-      // Imported settings decide storage, so the rest of the wizard is moot.
-      setTimeout(() => { WZ.done(); location.reload(); }, 2500);
+    if (!archiveCopied) {
+      status.textContent = 'Copying your archive. Keep the app open.';
+      const unsubscribe = bridge.onMigrateProgress?.(message => { status.textContent = `Copying ${message.step}…`; });
+      try {
+        const result = await bridge.migrate(appInfo.oldInstall.path);
+        status.textContent = '';
+        if (!result.ok) throw new Error(result.message);
+        archiveCopied = true;
+        $('wz-import-skip').hidden = true;
+        WZ.step('import').querySelector('.wz-back').hidden = true;
+        $('wz-import-go').textContent = 'Open archive';
+      } finally {
+        unsubscribe?.();
+      }
     }
+    // The desktop shell restarts the engine after copying. Reload only once the
+    // imported archive is being served, and never repeat a successful copy.
+    status.textContent = 'Your archive was copied. Opening it…';
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const info = await requestJson('/api/settings', { signal: AbortSignal.timeout(1500) });
+        if (info.settings.setupComplete) { location.reload(); return; }
+      } catch (_) { /* The local engine may still be starting. */ }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    status.textContent = 'Your archive was copied. Choose Open archive to try again, or reopen WhatsBackUp.';
   });
 
-  document.querySelectorAll('input[name="wz-loc"]').forEach((r) => r.addEventListener('change', () => {
-    $('wz-custom-row').style.display = document.querySelector('input[name="wz-loc"]:checked').value === 'custom' ? '' : 'none';
+  WZ.root.querySelectorAll('[name="wz-loc"]').forEach(radio => radio.addEventListener('change', () => {
+    $('wz-custom-row').hidden = !custom.checked;
+    if (custom.checked) mediaInput.focus();
   }));
-  $('wz-browse-media').addEventListener('click', async () => {
-    if (!bridge) return;
-    const dir = await bridge.pickFolder({ title: 'Where should media be saved?' });
-    if (dir) $('wz-media-root').value = dir;
+  cloudInput.addEventListener('input', () => { mirror.disabled = !cloudInput.value.trim(); });
+  action('wz-browse-media', async () => {
+    const dir = await bridge.pickFolder({ title: 'Choose your media folder' });
+    if (dir) mediaInput.value = dir;
   });
-  $('wz-storage-next').addEventListener('click', async () => {
-    const custom = document.querySelector('input[name="wz-loc"]:checked').value === 'custom';
-    const dir = custom ? $('wz-media-root').value.trim() : '';
-    if (custom && !dir) { $('wz-media-status').textContent = 'Choose a folder first.'; return; }
-    if (custom) {
-      const r = await (await fetch('/api/check-path', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: dir, sub: 'images' }) })).json();
-      if (!r.writable) { $('wz-media-status').innerHTML = `<span class="bad-text">${escapeHtml(r.message)}</span>`; return; }
-    }
-    if (!await saveWizard({ mediaRoot: dir })) return;
-    WZ.show('cloud');
-  });
-
-  $('wz-browse-cloud').addEventListener('click', async () => {
-    if (!bridge) return;
+  action('wz-browse-cloud', async () => {
     const dir = await bridge.pickFolder({ title: 'Choose your cloud folder' });
-    if (dir) $('wz-cloud-root').value = dir;
+    if (dir) { cloudInput.value = dir; mirror.disabled = false; }
   });
-  $('wz-cloud-skip').addEventListener('click', async () => { if (await saveWizard({ cloudRoot: '', mirrorImages: false })) WZ.show('startup'); });
-  $('wz-cloud-next').addEventListener('click', async () => {
-    const dir = $('wz-cloud-root').value.trim();
-    if (dir) {
-      const r = await (await fetch('/api/check-path', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: dir }) })).json();
-      if (!r.writable) { $('wz-cloud-status').innerHTML = `<span class="bad-text">${escapeHtml(r.message)}</span>`; return; }
+  async function checkFolder(input, label, sub) {
+    try {
+      const result = await post('/api/check-path', { path: input.value.trim(), sub });
+      if (!result.writable) throw new Error(result.message);
+    } catch (error) {
+      if (input === cloudInput) $('wz-cloud-options').open = true;
+      input.focus();
+      throw new Error(`Check the ${label} folder. ${error.message}`);
     }
-    if (!await saveWizard({ cloudRoot: dir, mirrorImages: $('wz-mirror').checked })) return;
+  }
+  action('wz-storage-next', async () => {
+    const mediaRoot = custom.checked ? mediaInput.value.trim() : '';
+    const cloudRoot = cloudInput.value.trim();
+    if (custom.checked) {
+      if (!mediaRoot) { mediaInput.focus(); throw new Error('Choose a media folder or select the app’s folder.'); }
+      await checkFolder(mediaInput, 'media', 'images');
+    }
+    if (cloudRoot) await checkFolder(cloudInput, 'cloud', 'Videos');
+    await post('/api/settings', { mediaRoot, cloudRoot, mirrorImages: Boolean(cloudRoot) && mirror.checked });
     WZ.show('startup');
   });
-
-  $('wz-finish').addEventListener('click', async () => {
+  action('wz-finish', async () => {
     const startup = $('wz-startup').checked;
     if (bridge) await bridge.setStartup(startup);
-    if (!await saveWizard({
-      startWithWindows: startup,
-      captureConversations: $('wz-convos').checked,
-      setupComplete: true,
-    })) return;
+    await post('/api/settings', {
+      startWithWindows: startup, captureConversations: $('wz-convos').checked, setupComplete: true,
+    });
+    if (bridge) await bridge.restart(); // The capture engine applies new folders on startup.
     WZ.done();
-    if (bridge) bridge.restart();     // folders only take effect on a fresh start
+    if (lastStateSeen?.status !== 'ready') {
+      setView('media');
+      if (bridge) els.qrwrap.textContent = 'Getting your linking code…';
+      els.link.classList.remove('hidden');
+      els.link.scrollIntoView({ block: 'center' });
+      requestAnimationFrame(() => els.linkTitle.focus({ preventScroll: true }));
+    } else {
+      requestAnimationFrame(() => $('workspace-content').focus());
+    }
   });
+  WZ.show('welcome');
 }
 
-async function saveWizard(patch) {
-  try {
-    await requestJson('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-    $('wizard-error').textContent = '';
-    return true;
-  } catch (e) { $('wizard-error').textContent = 'Could not save this step: ' + e.message; return false; }
-}
 /* ---------- Open one media item in the lightbox (from a message bubble) ---------- */
 function openSingleMedia(serve, kind) {
   lightboxOpener = document.activeElement;
@@ -1379,7 +1479,12 @@ V.toggle.addEventListener('click', (e) => { const b = e.target.closest('button')
 function setView(v) {
   if(v==='documents'){clearAll();F.kind='files';syncKindUi();render(allItems);v='media';}
   currentView = v;
-  [...V.toggle.children].forEach((c) => { c.classList.toggle('active', c.dataset.v === v); c.setAttribute('aria-pressed', String(c.dataset.v === v)); });
+  V.toggle.querySelectorAll('button[data-v]').forEach(button => {
+    const active = button.dataset.v === v;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    if (active && button.closest('details')) button.closest('details').open = true;
+  });
   for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals']) {
     const el = document.getElementById('view-' + name);
     if (el) el.classList.toggle('hidden', v !== name);
@@ -1426,7 +1531,12 @@ const Convo = (function () {
 
   async function enter() { if (!entered) { entered = true; await loadChats(); } else if (!searchMode) loadChats(); }
   async function loadChats() {
-    try { renderChats(await (await fetch('/api/chats')).json()); } catch (e) {}
+    try {
+      const chats = await requestJson('/api/chats');
+      if (!searchEl.value.trim()) renderChats(chats);
+    } catch (e) {
+      if (!searchEl.value.trim() && !chatsEl.children.length) chatsEl.textContent = 'Could not load conversations. Open Conversations again to retry.';
+    }
   }
   function refreshChats() { if (!searchMode) loadChats(); }
 
@@ -1459,6 +1569,10 @@ const Convo = (function () {
   // Opening a project from the Overview picks its chip rather than typing
   // its name into the search box.
   function setProject(id) {
+    clearTimeout(searchT2);
+    searchEl.value = '';
+    searchMode = false;
+    $('convo-browse-options').hidden = false;
     project = id || '';
     if (sortSel && sort !== 'project' && project) { sort = 'project'; sortSel.value = 'project'; }
     renderProjectChips();
@@ -1468,7 +1582,11 @@ const Convo = (function () {
   function renderChats(chats) {
     lastChats = chats;
     renderProjectChips();
-    if (!chats.length) { chatsEl.innerHTML = '<div class="convo-empty empty-state">No conversations saved yet. In Settings → What to save, turn on “Store message text”, then Settings → Import older.</div>'; return; }
+    if (!chats.length) {
+      chatsEl.innerHTML = '<div class="convo-empty empty-state"><p>No chats saved yet.</p><button class="btn small" type="button">Open import settings</button></div>';
+      chatsEl.querySelector('button').onclick = () => openSettingsTab('history');
+      return;
+    }
     chatsEl.innerHTML = '';
     let list = chats.slice();
     if (project) list = list.filter((c) => { const p = projectOf(c.chatId); return p && p.groupId === project; });
@@ -1675,27 +1793,28 @@ const Convo = (function () {
   searchEl.addEventListener('input', () => { clearTimeout(searchT2); searchT2 = setTimeout(runSearch, 220); });
   async function runSearch() {
     const q = searchEl.value.trim();
-    if (q.length < 2) { searchMode = false; loadChats(); return; }
-    searchMode = true;
+    searchMode = Boolean(q);
+    $('convo-browse-options').hidden = searchMode;
+    if (!q) { loadChats(); return; }
     const ql = q.toLowerCase();
-    // Two different questions, asked at once: which conversations are about
-    // this, and which messages say it. The first is the one the sorting was
-    // for, so it is answered first and separately.
-    let chats = [], msgs = [];
-    if (typeof AI !== 'undefined') { try { await AI.ensureChatGroups(); } catch (e) {} }
-    try { chats = await (await fetch('/api/chats')).json(); } catch (e) {}
-    try { msgs = await (await fetch('/api/search?q=' + encodeURIComponent(q))).json(); } catch (e) {}
-    const about = (typeof AI === 'undefined') ? []
-      : chats.filter((c) => AI.matchesChat(c.chatId, ql));
-    renderSearch(msgs, q, about);
+    // Chat names work before AI has indexed any conversations.
+    try {
+      const [chats, msgs] = await Promise.all([
+        requestJson('/api/chats'),
+        q.length >= 2 ? requestJson('/api/search?q=' + encodeURIComponent(q)) : [],
+        AI.ensureChatGroups().catch(() => {}),
+      ]);
+      if (searchEl.value.trim() !== q) return;
+      const matches = chats.filter(c => (c.chatName || c.chatId).toLowerCase().includes(ql) || AI.matchesChat(c.chatId, ql));
+      renderSearch(msgs, q, matches);
+    } catch (error) {
+      if (searchEl.value.trim() === q) chatsEl.textContent = 'Search could not finish. Try again in a moment.';
+    }
   }
-  // Two answers, kept apart on purpose. What a conversation is about comes
-  // from the sorting; what a message says comes from the words. Mixing them
-  // would bury the first under the second, and the first is the point.
   function renderSearch(res, q, about) {
     about = about || [];
     if (!res.length && !about.length) {
-      chatsEl.innerHTML = '<div class="convo-empty" style="padding:24px">Nothing matches “' + escapeHtml(q) + '”.</div>';
+      chatsEl.innerHTML = '<div class="convo-empty" style="padding:24px">No matching chats or messages. Try a name or another word.</div>';
       return;
     }
     chatsEl.innerHTML = '';
@@ -1703,7 +1822,7 @@ const Convo = (function () {
     if (about.length) {
       const head = document.createElement('div');
       head.className = 'projecthead';
-      head.textContent = 'Conversations about this (' + about.length + ')';
+      head.textContent = 'Matching chats (' + about.length + ')';
       chatsEl.appendChild(head);
       for (const c of about) {
         const row = (typeof AI !== 'undefined' && AI.chatLabelFor(c.chatId)) || null;
@@ -1715,7 +1834,7 @@ const Convo = (function () {
           + (row && row.groupName ? '<span class="ci-time">' + escapeHtml(row.groupName) + '</span>' : '')
           + '</div><div class="ci-last">' + escapeHtml(String(l.summary || '').slice(0, 130)) + '</div>'
           + (topics ? '<div class="ci-last" style="opacity:.65">' + escapeHtml(topics) + '</div>' : '');
-        el.addEventListener('click', () => { searchEl.value = ''; searchMode = false; openChat({ chatId: c.chatId, chatName: c.chatName }); loadChats(); });
+        el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openChat(c); });
         el.tabIndex = 0; el.setAttribute('role', 'button');
         el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); el.click(); } });
         chatsEl.appendChild(el);
@@ -1733,7 +1852,7 @@ const Convo = (function () {
         el.innerHTML = '<div class="ci-top"><span class="ci-name">' + escapeHtml(m.chatName || m.chatId) + '</span>'
           + '<span class="ci-time">' + shortDay(m.ts) + '</span></div>'
           + '<div class="ci-last">' + escapeHtml((m.body || '').slice(0, 100)) + '</div>';
-        el.addEventListener('click', () => { searchEl.value = ''; searchMode = false; openChat({ chatId: m.chatId, chatName: m.chatName }, m); loadChats(); });
+        el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openChat({ chatId: m.chatId, chatName: m.chatName }, m); });
         el.tabIndex = 0; el.setAttribute('role', 'button');
         el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); el.click(); } });
         chatsEl.appendChild(el);
@@ -2493,8 +2612,18 @@ function renderSourceBar() {
   for (const r of allItems) counts[srcOf(r)] = (counts[srcOf(r)] || 0) + 1;
   const btn = (id, label, n) => '<button data-source="' + id + '"' + ((F.source || '') === id ? ' class="active"' : '') + '>' + escapeHtml(label) + '<span class="n">' + n + '</span></button>';
   const html = btn('', 'All', allItems.length) + visibleSources().map((s) => btn(s.id, s.glyph + ' ' + s.label, counts[s.id] || 0)).join('');
-  for (const id of ['source', 'ov-sources']) { const el = fEl(id); if (el) el.innerHTML = html; }
+  const overview = fEl('ov-sources');
+  if (overview) overview.innerHTML = html;
+  const select = fEl('library-source');
+  select.innerHTML = '<option value="">All sources</option>' + SOURCES.map(source =>
+    '<option value="' + source.id + '">' + source.label + ' (' + (counts[source.id] || 0) + ')</option>').join('');
+  select.value = F.source;
 }
+fEl('library-source').addEventListener('change', event => {
+  F.source = event.target.value;
+  renderSourceBar();
+  render(allItems);
+});
 document.addEventListener('click', (e) => {
   const b = e.target.closest('#source button[data-source], #ov-sources button[data-source]');
   if (!b) return;
@@ -2516,7 +2645,8 @@ const ACTIVE_LABELS = {
   q: (v) => '“' + v + '”',
   source: (v) => (SOURCES.find((s) => s.id === v) || { label: v }).label,
   kind: (v) => ({ photos: 'Photos', videos: 'Videos', files: 'Files' })[v] || v,
-  exact: (v) => ({ image: 'Photos only', video: 'Videos only', sticker: 'Stickers', ptt: 'Voice notes', audio: 'Audio', document: 'Documents' })[v] || v,
+  fileType: (v) => ({ pdf: 'PDF', sheets: 'Spreadsheets', text: 'Text & documents', audio: 'Audio', other: 'Other files' })[v] || v,
+  exact: (v) => ({ image: 'Photos only', video: 'Videos only', sticker: 'Stickers', voice: 'Voice notes', audio: 'Audio', document: 'Documents' })[v] || v,
   dir: (v) => v === 'in' ? 'Received' : 'Sent',
   album: (v) => v === 'unsorted' ? 'No album yet' : 'Album: ' + (((typeof AI !== 'undefined' && AI.groups()) || []).find((g) => g.id === v) || { name: v }).name,
   project: (v) => 'Project: ' + (((typeof AI !== 'undefined' && AI.chatGroups()) || []).find((g) => g.id === v) || { name: v }).name,
@@ -2536,8 +2666,7 @@ function renderActiveBar() {
   }
   if (!chips.length) { bar.innerHTML = ''; return; }
   bar.innerHTML = chips.join('')
-    + '<button class="chip clear" data-clear="*">Clear all</button>'
-    + '<span class="count">showing ' + filteredCache.length + ' of ' + allItems.length + '</span>';
+    + '<button class="chip clear" data-clear="*">Clear filters</button>';
 }
 function clearAll() {
   Object.assign(F, { q: '', contentScope: 'all', source: '', kind: '', fileType:'', exact: '', dir: '', album: '', project: '', tag: '', backup: '', from: '', to: '', favorite: false });
@@ -2556,7 +2685,7 @@ function clearOne(k) {
   if (k === '*') return clearAll();
   F[k] = '';
   if (k === 'q' && els.search) { els.search.value = ''; if (window.ContentSearch) window.ContentSearch.query(''); }
-  const ids = { exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to' };
+  const ids = { fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to' };
   if (ids[k]) { const e = fEl(ids[k]); if (e) e.value = ''; }
   if (k === 'kind') syncKindUi();
   if (k === 'source' && typeof renderSourceBar === 'function') renderSourceBar();
@@ -2582,8 +2711,10 @@ function matchesAdvanced(r) {
     if (F.backup === 'local' ? !local : local) return false;
   }
   if (F.dir && r.dir !== F.dir) return false;
-  if (F.from && r.ts < Date.parse(F.from + 'T00:00:00')) return false;
-  if (F.to && r.ts > Date.parse(F.to + 'T23:59:59')) return false;
+  if (F.from || F.to) {
+    const ms = LibraryOrder.time(r);
+    if (ms === null || (F.from && ms < Date.parse(F.from + 'T00:00:00')) || (F.to && ms > Date.parse(F.to + 'T23:59:59.999'))) return false;
+  }
   if (F.album) {
     const g = (typeof AI !== 'undefined' && AI.labelFor(r.id)) || null;
     const inAlbum = g && g.groupId;
@@ -2603,15 +2734,7 @@ function matchesAdvanced(r) {
 }
 
 function sortRecords(list) {
-  if (F.q && window.ContentSearch?.current(F.q) && F.sort === 'new') return list.sort((a, b) => window.ContentSearch.score(b.id) - window.ContentSearch.score(a.id) || b.ts - a.ts);
-  const by = {
-    new: (a, b) => b.ts - a.ts,
-    old: (a, b) => a.ts - b.ts,
-    big: (a, b) => (b.size || 0) - (a.size || 0),
-    small: (a, b) => (a.size || 0) - (b.size || 0),
-    chat: (a, b) => String(a.chat || '').localeCompare(String(b.chat || '')) || b.ts - a.ts,
-  };
-  return list.sort(by[F.sort] || by.new);
+  return list.sort(LibraryOrder.compare(F.sort, id => window.ContentSearch?.score(id) || 0));
 }
 
 // Album and project lists come from whatever the AI actually produced, so the
@@ -2658,6 +2781,7 @@ function bindFilters() {
   if (!open || !bar) return;
   open.addEventListener('click', () => {
     bar.classList.toggle('hidden');
+    open.setAttribute('aria-expanded', String(!bar.classList.contains('hidden')));
     if (!bar.classList.contains('hidden')) refreshFilterOptions();
   });
   const wire = (id, key) => {
@@ -3356,7 +3480,7 @@ const Backup = (function () {
     if (!st.available) return { state: 'warn', short: '☁ Cloud folder offline', text: 'The cloud folder is unavailable. Copy counts are last known; reconnect the drive and check again.' };
     if (!st.total) return { state: 'none', short: '☁ Ready for media', text: 'Your cloud folder is ready. Import or capture some media to begin.' };
     if (st.onlyHere > 0) return { state: 'warn', short: '☁ ' + st.onlyHere + ' not backed up', text: st.onlyHere + ' item' + (st.onlyHere === 1 ? ' is' : 's are') + ' on this PC only.' };
-    return { state: 'ok', short: '☁ Media copied', text: 'All archived media files are present with matching sizes in your cloud folder. Check your cloud app for upload completion. Messages remain on this PC.' };
+    return { state: 'ok', short: '☁ Media copied', text: 'All media copies have matching file sizes. Open your cloud app to check upload progress.' };
   }
   function renderPill() {
     const p = fEl('cloud-pill'); if (!p) return;
@@ -3365,7 +3489,7 @@ const Backup = (function () {
     if (!d) return;
     p.textContent = d.short;
     p.className = 'pill cloud ' + (d.state === 'ok' ? 'ok' : d.state === 'warn' ? 'warn' : '');
-    p.title = d.text + ' Click for the Overview.';
+    p.title = d.text;
   }
   function renderBanner() {
     const b = fEl('cloud-banner'); if (!b || !st) return;
@@ -3388,7 +3512,12 @@ const Backup = (function () {
     if (st && st.configured && st.onlyHere > 0) {
       clearAll(); F.backup = 'local'; const s = fEl('f-backup'); if (s) s.value = 'local';
       setView('media'); render(allItems);
-    } else setView('overview');
+    } else {
+      setView('overview');
+      const group = $('home-connections');
+      group.open = true;
+      group.querySelector('summary').focus();
+    }
   });
   const chk = fEl('cloud-check'); if (chk) chk.addEventListener('click', sweep);
   const dis = fEl('cloud-dismiss'); if (dis) dis.addEventListener('click', () => { dismissed = true; renderBanner(); });
@@ -3482,6 +3611,38 @@ const Overview = (function () {
     const sw = $('ov-sweep'); if (sw) sw.addEventListener('click', async () => { sw.disabled = true; sw.textContent = 'Working…'; await Backup.sweep(); });
     const cset = $('ov-cloud-set'); if (cset) cset.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
   }
+  let recentArchive = null;
+  function renderRecent() {
+    if (recentArchive === allItems) return;
+    recentArchive = allItems;
+    const section = $('home-latest');
+    const list = $('home-recent-files');
+    const recent = allItems.slice().sort(LibraryOrder.compare('new')).slice(0, 4);
+    section.hidden = recent.length === 0;
+    const labels = { image: 'Photo', video: 'Video', ...KIND_LABEL };
+    const markup = recent.map(item => {
+      const kind = labels[item.kind] || 'File';
+      const title = item.docName || item.caption || kind;
+      const time = LibraryOrder.time(item);
+      const day = time == null ? '' : new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      const subtitle = [item.chat || SOURCES.find(s => s.id === srcOf(item))?.label, day].filter(Boolean).join(' · ');
+      const isPhoto = item.kind === 'image' || item.kind === 'sticker';
+      const thumb = isPhoto ? '<img loading="lazy" alt="" src="/api/thumbnail/' + encodeURIComponent(item.id) + '">' : '<span aria-hidden="true">' + (KIND_ICON[item.kind] || (item.kind === 'video' ? '▶' : '▤')) + '</span>';
+      return '<button type="button" class="home-file" data-recent-id="' + escapeHtml(item.id) + '"><span class="home-thumb">' + thumb + '</span><b>' + escapeHtml(title) + '</b><small>' + escapeHtml(subtitle) + '</small></button>';
+    }).join('');
+    list.innerHTML = markup;
+  }
+  $('home-recent-files').addEventListener('click', event => {
+    const button = event.target.closest('[data-recent-id]');
+    const file = button && allItems.find(item => item.id === button.dataset.recentId);
+    if (file) openLightbox(file);
+  });
+  document.querySelector('.home-shortcuts').addEventListener('click', event => {
+    const button = event.target.closest('[data-home-view]');
+    if (!button) return;
+    if (button.dataset.homeView === 'media') clearAll();
+    setView(button.dataset.homeView);
+  });
   function renderUpkeep() {
     const el = $('ov-upkeep'); if (!el) return;
     const go = (t) => { openSettings(); const tab = document.querySelector('#settabs [data-t="' + t + '"]'); if (tab) tab.click(); };
@@ -3517,8 +3678,11 @@ const Overview = (function () {
       + stat(shownAlbums.length, 'albums')
       + (topicsList.length ? stat(topicsList.length, 'topics') : '')
       + (kept ? stat(kept, 'finals kept') : '');
+    renderRecent();
     renderBackup();
     renderUpkeep();
+    $('ov-projects-sec').hidden = !shownProjects.length;
+    $('ov-albums-sec').hidden = !shownAlbums.length;
     renderFinals();
     renderTopics();
 
@@ -3605,7 +3769,7 @@ const Overview = (function () {
   const fe = $('ov-finals'); if (fe) fe.addEventListener('click', go);
   const te = $('ov-topics'); if (te) te.addEventListener('click', go);
 
-  return { enter, render, renderBackup };
+  return { enter, render, renderBackup, renderRecent };
 })();
 
 
@@ -3808,7 +3972,7 @@ const Topics = (function () {
 /* ---------- Search & ask: every angle at once ------------------------------ */
 const Search = (function () {
   const input = $('gsearch'), form = $('gsearch-form');
-  const title = $('sv-title'), sub = $('sv-sub'), filters = $('sv-filters'), results = $('sv-results');
+  const sub = $('sv-sub'), filters = $('sv-filters'), results = $('sv-results'), examples = $('search-examples');
   const askQ = $('ask-q'), askGo = $('ask-go'), askOut = $('ask-out');
   let last = '';
   let seq = 0;
@@ -3835,30 +3999,37 @@ const Search = (function () {
 
   function render(r) {
     if (!results) return;
-    if (title) title.textContent = 'Search: ' + r.query;
     if (filters) filters.innerHTML = chipsFor(r.filters || {}).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('') + (r.semantic ? '<span class="chip" title="Vectors were used: results can match by meaning, not only by the words">by meaning too</span>' : '');
     const total = (r.media || []).length + (r.messages || []).length + (r.chats || []).length + (r.topics || []).length + (r.contacts || []).length;
-    if (sub) sub.textContent = total ? `${total} results across photos, documents, voice notes, messages, chats, topics and people.` : 'Nothing matches. Try fewer words, or ask the question below.';
+    if (sub) sub.textContent = total ? `${total} ${total === 1 ? 'result' : 'results'} for “${r.query}”` : `No results for “${r.query}”. Try a name or fewer words.`;
     const groups = [];
     if (r.topics && r.topics.length) groups.push(`<section class="sv-group"><h3>Topics<span class="n">${r.topics.length}</span></h3><div class="sv-rows">${r.topics.map((t) => `<button class="sv-row" data-topic="${escapeHtml(t.chatId)}" data-ts="${t.fromTs}" data-name="${escapeHtml(t.chatName || '')}"><span class="who">${escapeHtml(t.chatName || '')}</span><span class="what"><b>${escapeHtml(t.title)}</b> — ${hi(t.snippet || t.summary)}</span><span class="when">${when(t.toTs)}</span></button>`).join('')}</div></section>`);
     if (r.media && r.media.length) groups.push(`<section class="sv-group"><h3>Photos, videos, documents, voice notes<span class="n">${r.media.length}</span></h3><div class="sv-media">${r.media.map(mediaCard).join('')}</div></section>`);
     if (r.messages && r.messages.length) groups.push(`<section class="sv-group"><h3>Messages<span class="n">${r.messages.length}</span></h3><div class="sv-rows">${r.messages.map((m) => `<button class="sv-row" data-msg="${escapeHtml(m.chatId)}" data-ts="${m.ts}" data-name="${escapeHtml(m.chatName || '')}"><span class="who">${escapeHtml(m.chatName)}${m.author && m.author !== m.chatName ? ' · ' + escapeHtml(m.author) : m.fromMe ? ' · you' : ''}</span><span class="what">${hi(m.snippet)}</span><span class="when">${when(m.ts)}</span></button>`).join('')}</div></section>`);
     if (r.chats && r.chats.length) groups.push(`<section class="sv-group"><h3>Conversations<span class="n">${r.chats.length}</span></h3><div class="sv-rows">${r.chats.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.chatId)}" data-name="${escapeHtml(c.chatName || '')}"><span class="who">${escapeHtml(c.chatName)}</span><span class="what">${escapeHtml(c.summary || '')}${c.project ? ' · ' + escapeHtml(c.project) : ''}</span><span class="when">${escapeHtml(c.why || '')}</span></button>`).join('')}</div></section>`);
     if (r.contacts && r.contacts.length) groups.push(`<section class="sv-group"><h3>People<span class="n">${r.contacts.length}</span></h3><div class="sv-rows">${r.contacts.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || c.pushname || c.number)}"><span class="who">${escapeHtml(c.name || c.pushname || '')}</span><span class="what">${escapeHtml(c.number ? '+' + c.number : '')}${c.isGroup ? ' · group' : ''}</span><span class="when">open chat</span></button>`).join('')}</div></section>`);
-    results.innerHTML = groups.join('') || '<p class="sv-empty">Nothing found.</p>';
+    results.innerHTML = groups.join('');
   }
 
   async function run(q) {
+    clearTimeout(pendingSearch);
     q = String(q || '').trim();
     if (!q) return;
     last = q;
     if (input && input.value !== q) input.value = q;
-    if (askQ && !askQ.value) askQ.placeholder = 'Or ask: ' + q + '?';
+    examples.hidden = true;
     setView('search');
     const my = ++seq;
     if (sub) sub.textContent = 'Searching…';
     let r;
-    try { r = await requestJson('/api/search/all?q=' + encodeURIComponent(q)); } catch (e) { if (sub) sub.textContent = 'Search failed: ' + e.message; return; }
+    try { r = await requestJson('/api/search/all?q=' + encodeURIComponent(q)); } catch (e) {
+      if (my === seq) {
+        results.replaceChildren();
+        filters.replaceChildren();
+        sub.textContent = 'Search could not finish. Choose Search to retry.';
+      }
+      return;
+    }
     if (my !== seq) return;
     render(r);
   }
@@ -3867,6 +4038,7 @@ const Search = (function () {
     q = String(q || '').trim();
     if (!q) return;
     setView('search');
+    $('sv-ask').open = true;
     if (askQ) askQ.value = q;
     if (askOut) { askOut.classList.remove('hidden'); askOut.innerHTML = '<div class="muted">Reading your archive…</div>'; }
     if (askGo) askGo.disabled = true;
@@ -3882,7 +4054,22 @@ const Search = (function () {
   function enter() { if (input) { if (input.value.trim() && input.value.trim() !== last) run(input.value); else if (!last) setTimeout(() => input.focus(), 50); } }
 
   if (form) form.addEventListener('submit', (e) => { e.preventDefault(); run(input.value); });
-  if (input) { let t; input.addEventListener('input', () => { clearTimeout(t); const v = input.value.trim(); if (v.length >= 2) t = setTimeout(() => run(v), 350); }); }
+  let pendingSearch;
+  input.addEventListener('input', () => {
+    clearTimeout(pendingSearch);
+    seq++;
+    last = '';
+    const value = input.value.trim();
+    results.replaceChildren();
+    filters.replaceChildren();
+    sub.textContent = '';
+    examples.hidden = Boolean(value);
+    if (value.length >= 2) pendingSearch = setTimeout(() => { if (currentView === 'search') run(value); }, 350);
+  });
+  examples.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) { run(button.textContent); input.focus(); }
+  });
   if (askGo) askGo.addEventListener('click', () => ask(askQ.value));
   if (askQ) askQ.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ask(askQ.value); } });
   if (results) results.addEventListener('click', (e) => {
@@ -3959,10 +4146,11 @@ const SourceOverview = (() => {
       if (!wa) { title = 'The capture engine is unavailable'; detail = 'Open App settings to restart capture. Your saved files remain in their folders.'; action = 'app'; button = 'Open app settings'; }
       else if (broken) { title = 'WhatsApp capture needs attention'; detail = 'Some downloads are failing. Check the connection before relying on new captures.'; action = 'connection'; button = 'Check connection'; }
       else if (syncing) { title = wa.status === 'authenticated' ? 'WhatsApp is signed in and syncing' : 'Connecting to WhatsApp'; detail = 'Your saved library and content search are available now. New captures begin when the connection is ready.'; action = 'connection'; button = 'View connection'; }
-      else if (!ready) { title = 'Start by linking WhatsApp'; detail = 'Have your phone ready. The Library shows the QR code and linking instructions.'; action = 'link'; button = 'Link WhatsApp'; }
+      else if (wa.status === 'qr') { title = 'Link your phone'; detail = 'Open Linked devices in WhatsApp and scan the code on this PC.'; action = 'link'; button = 'Show QR code'; }
+      else if (!ready) { title = 'Connect WhatsApp'; detail = allItems.length ? 'Your saved files are available below.' : 'Open the connection settings to start saving from your phone.'; action = 'connection'; button = 'Open connection settings'; }
       else if (wa.backfill && wa.backfill.running) { title = 'Importing WhatsApp history'; detail = (wa.backfill.doneChats || 0) + ' of ' + (wa.backfill.totalChats || 0) + ' chats checked. You can keep browsing.'; action = 'history'; button = 'View import'; }
-      else if (!(wa.backfill && wa.backfill.lastImportAt)) { title = 'Bring in your older WhatsApp chats'; detail = 'Live capture is running. Import history once to save older messages and media that WhatsApp still makes available.'; action = 'history'; button = 'Import older chats'; }
-      else { title = 'Your archive is ready to explore'; detail = 'Browse your media, read saved conversations, or connect another source below. AI sorting is optional.'; action = 'gallery'; button = 'Browse gallery'; }
+      else if (!(wa.backfill && wa.backfill.lastImportAt)) { title = 'Bring in your older WhatsApp chats'; detail = 'New messages are being saved. You can also import older chats that are still available.'; action = 'history'; button = 'Import older chats'; }
+      else { title = 'WhatsApp is connected'; detail = 'New messages and selected files are being saved.'; action = 'connection'; button = 'Connection settings'; }
       update(next, '<div><h2>' + escapeHtml(title) + '</h2><p>' + escapeHtml(detail) + '</p></div><button class="btn primary" data-source-action="' + action + '">' + button + '</button>');
     } finally { running = false; }
   }

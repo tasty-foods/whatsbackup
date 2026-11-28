@@ -1,0 +1,19 @@
+#media-toolbar .library-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--text);
+}
+#media-toolbar .library-field select { max-width: 100%; }
+#view-media .library-search-options { margin: 0 var(--ui-space) 10px; }
+#view-media .library-search-options > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+#view-media .library-search-options .content-search-tools { margin-top: 9px; }
+#view-media .library-query-feedback { margin: 0 var(--ui-space) 10px; font-size: 13px; color: var(--text-dim); }
+#view-media .library-query-feedback:empty { display: none; }
+#document-file-tools { padding-block: 10px; }
+@media (max-width: 700px) {
+  #media-toolbar .library-field { flex-wrap: wrap; }
+  #media-toolbar > .right { justify-content: flex-start; }
+  #media-toolbar .seg { max-width: 100%; flex-wrap: wrap; }
+}

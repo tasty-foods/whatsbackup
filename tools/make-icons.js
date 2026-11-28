@@ -1,60 +1,73 @@
 'use strict';
-// Renders the app icon and the three tray states, then wraps each as a Windows
-// .ico (PNG-in-ICO). Run: npm run icons
-const puppeteer = require('puppeteer');
-const fs = require('fs');
-const path = require('path');
 
-const OUT = path.join(__dirname, '..', 'build', 'icons');
+// The site, desktop workspace, installer and tray share one vector master.
+// Run npm run icons to generate the Windows assets at their native sizes.
+const fs = require('node:fs');
+const path = require('node:path');
+const sharp = require('sharp');
 
-// A chat bubble with a download arrow: "WhatsApp, saved".
-const glyph = (fill) => `
-  <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-    <path fill="${fill}" d="M50 12c-19.9 0-36 13.9-36 31 0 8.1 3.6 15.5 9.6 21-1 6.4-3.6 11.4-7.4 15.4-1 1.1-.2 2.8 1.3 2.6 8.9-1.2 15.6-4.6 20.2-8.1 3.9 1.1 8 1.7 12.3 1.7 19.9 0 36-13.9 36-31S69.9 12 50 12z"/>
-    <path fill="none" stroke="${fill === '#fff' ? '#128c7e' : '#fff'}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"
-          d="M50 26v22m0 0l-10-10m10 10l10-10M33 56h34"/>
-  </svg>`;
+const root = path.resolve(__dirname, '..');
+const output = path.join(root, 'build', 'icons');
+const site = path.join(root, 'docs');
+const appSizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+const traySizes = [16, 20, 24, 32, 40, 48, 64];
 
-const dot = (color) => `<circle cx="78" cy="78" r="20" fill="${color}" stroke="#0b141a" stroke-width="6"/>`;
+// Status badges have different outlines so they also read without colour.
+const warning = '<path d="M50 39 63 60H37Z" fill="#f8bf4d" stroke="#172a25" stroke-width="3" stroke-linejoin="round"/>';
+const starting = '<circle cx="52" cy="52" r="10.5" fill="#77857f" stroke="#fff9e9" stroke-width="3"/>'
+  + '<path d="M47 52h10" stroke="#fff" stroke-width="3" stroke-linecap="round"/>';
 
-const page = (body, size, bg) => `<!doctype html><meta charset="utf-8"><style>
-  html,body{margin:0;background:transparent}
-  .wrap{width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;
-        ${bg ? `background:${bg};border-radius:${Math.round(size * 0.22)}px;` : ''}}
-  svg{width:${Math.round(size * (bg ? 0.72 : 1))}px;height:${Math.round(size * (bg ? 0.72 : 1))}px}
-</style><div class="wrap">${body}</div>`;
+async function renderIco(svg, sizes, muted = false) {
+  const directory = Buffer.alloc(6 + 16 * sizes.length);
+  directory.writeUInt16LE(1, 2);
+  directory.writeUInt16LE(sizes.length, 4);
 
-// ICO container: ICONDIR(6) + ICONDIRENTRY(16) + PNG payload.
-function toIco(png) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); header.writeUInt16LE(1, 2); header.writeUInt16LE(1, 4);
-  const entry = Buffer.alloc(16);
-  entry.writeUInt8(0, 0); entry.writeUInt8(0, 1);   // 0 => 256 (and fine for smaller sizes too)
-  entry.writeUInt16LE(1, 4); entry.writeUInt16LE(32, 6);
-  entry.writeUInt32LE(png.length, 8); entry.writeUInt32LE(22, 12);
-  return Buffer.concat([header, entry, png]);
+  const frames = [];
+  let offset = directory.length;
+  for (const [index, size] of sizes.entries()) {
+    const image = sharp(Buffer.from(svg), { density: 384 }).resize(size, size);
+    if (muted) image.modulate({ saturation: 0 });
+    const png = await image.ensureAlpha().png().toBuffer();
+    const entry = 6 + 16 * index;
+    directory[entry] = directory[entry + 1] = size === 256 ? 0 : size;
+    directory.writeUInt16LE(1, entry + 4);
+    directory.writeUInt16LE(32, entry + 6);
+    directory.writeUInt32LE(png.length, entry + 8);
+    directory.writeUInt32LE(offset, entry + 12);
+    frames.push(png);
+    offset += png.length;
+  }
+  return Buffer.concat([directory, ...frames]);
 }
 
-const ICONS = [
-  { file: 'app.ico', size: 256, html: page(glyph('#fff'), 256, 'linear-gradient(135deg,#25d366,#128c7e)') },
-  { file: 'tray-ok.ico', size: 64, html: page(glyph('#fff') + '', 64, null) },
-  { file: 'tray-warn.ico', size: 64, html: page(glyph('#fff').replace('</svg>', dot('#f0b429') + '</svg>'), 64, null) },
-  { file: 'tray-off.ico', size: 64, html: page(glyph('#8696a0').replace('</svg>', dot('#8696a0') + '</svg>'), 64, null) },
-];
+async function generate() {
+  const master = fs.readFileSync(path.join(site, 'assets', 'wb-monogram.svg'), 'utf8');
+  fs.mkdirSync(output, { recursive: true });
 
-(async () => {
-  fs.mkdirSync(OUT, { recursive: true });
-  const browser = await puppeteer.launch({ headless: true });
-  const p = await browser.newPage();
-  for (const ic of ICONS) {
-    await p.setViewport({ width: ic.size, height: ic.size, deviceScaleFactor: 1 });
-    await p.setContent(ic.html, { waitUntil: 'load' });
-    const png = await p.screenshot({ type: 'png', omitBackground: true });
-    fs.writeFileSync(path.join(OUT, ic.file), toIco(png));
-    console.log('wrote', ic.file, png.length, 'bytes');
+  const app = await renderIco(master, appSizes);
+  fs.writeFileSync(path.join(output, 'app.ico'), app);
+  fs.writeFileSync(path.join(root, 'build', 'icon.ico'), app);
+  fs.writeFileSync(path.join(root, 'icon.ico'), app);
+  fs.writeFileSync(path.join(root, 'public', 'wb-monogram.svg'), master);
+
+  for (const [state, badge] of [['ok', ''], ['warn', warning], ['off', starting]]) {
+    const svg = master.replace('</svg>', badge + '</svg>');
+    const ico = await renderIco(svg, traySizes, state === 'off');
+    fs.writeFileSync(path.join(output, 'tray-' + state + '.ico'), ico);
   }
-  await browser.close();
-  // electron-builder wants a 256px icon for the installer too.
-  fs.copyFileSync(path.join(OUT, 'app.ico'), path.join(__dirname, '..', 'build', 'icon.ico'));
-  console.log('wrote build/icon.ico');
-})().catch((e) => { console.error(e); process.exit(1); });
+  fs.writeFileSync(path.join(site, 'favicon.ico'), await renderIco(master, [16, 32, 48]));
+  await sharp(Buffer.from(master), { density: 384 })
+    .resize(180, 180)
+    .flatten({ background: '#075749' })
+    .png()
+    .toFile(path.join(site, 'apple-touch-icon.png'));
+  for (const alias of ['archive-mark.svg', 'icon.svg']) {
+    fs.writeFileSync(path.join(site, 'assets', alias), master);
+  }
+  console.log('Generated WhatsBackUp desktop, installer, tray and website icons.');
+}
+
+generate().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

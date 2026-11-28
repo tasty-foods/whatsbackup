@@ -2,18 +2,20 @@
 window.ContentSearch = (() => {
   const $ = id => document.getElementById(id);
   let term = '', hits = new Map(), sequence = 0, searching = false, lastRunning = false, statusBusy = false;
-  const panel = document.createElement('section');
-  panel.className = 'content-search-panel';
-  panel.setAttribute('aria-label', 'Content search and indexing');
-  panel.innerHTML = `<div class="content-search-heading"><div><span class="workspace-eyebrow">FIND WHAT YOU REMEMBER</span><h3>The contents are the clue.</h3><p>Try “closed wooden cupboard”, an invoice number, or a scene from a video.</p></div><button class="btn small" data-settings-tab="ai">AI settings</button></div>
-    <div class="content-search-tools"><label>Search in <select id="content-scope" class="txt"><option value="all">Contents + names</option><option value="content">Contents only</option><option value="names">Names + captions</option></select></label><button id="content-understand" class="btn primary">Interpret search with AI</button><span class="muted small">Enter ↵ · uses your AI budget</span></div>
-    <p id="content-result-status" class="content-result-status" role="status">Type in the search box above. Saved descriptions and document text are searched on your PC.</p>
+  const panel = document.createElement('details');
+  panel.className = 'library-search-options';
+  panel.innerHTML = `<summary>Search options &amp; indexing</summary>
+    <div class="content-search-tools"><label>Search in <select id="content-scope" class="txt"><option value="all">Contents + names</option><option value="content">Contents only</option><option value="names">Names + captions</option></select></label><button id="content-understand" class="btn" disabled>Interpret with AI</button><span class="muted small">Uses your AI budget</span><button class="btn small" data-settings-tab="ai">AI settings</button></div>
     <details class="content-index"><summary><span id="content-coverage">Checking search coverage…</span><span class="muted small">Manage index</span></summary><div class="index-coverage" id="index-coverage"></div><p id="content-index-state" role="status"></p><div class="row wrap"><button class="btn primary" id="content-index-run">Build content index</button><button class="btn" id="content-index-pause">Pause</button><button class="btn" id="content-index-issues">Show skipped &amp; failed</button></div><p class="muted small">Existing files stay searchable during indexing. Video search covers sampled frames; brief moments between frames and spoken words may be missed.</p><div id="content-issues" role="status"></div></details>`;
-  document.querySelector('#view-media .library-heading').after(panel);
+  const feedback = document.createElement('p');
+  feedback.id = 'content-result-status';
+  feedback.className = 'library-query-feedback';
+  feedback.setAttribute('role', 'status');
+  $('media-toolbar').after(panel, feedback);
   panel.querySelector('[data-settings-tab]').onclick = () => openSettingsTab('ai');
   const localButton = document.createElement('button'); localButton.className = 'btn'; localButton.textContent = 'Read document text locally'; localButton.title = 'No AI account or budget needed. Scanned pages can be added with AI later.'; $('content-index-run').after(localButton);
   localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); refresh(); } catch (e) { Workspace.toast(e.message); } };
-  $('search').placeholder = 'Describe what you are looking for…';
+  $('search').placeholder = 'Search files, chats or words inside…';
   $('search').setAttribute('aria-label', 'Search names and contents of saved files');
   const request = (url, body) => requestJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   async function query(value, understand = false) {
@@ -24,19 +26,19 @@ window.ContentSearch = (() => {
     // want different text in the box set it themselves.
     term = value.trim().toLowerCase(); F.q = term; F.contentScope = $('content-scope').value;
     hits = new Map(); searching = !!term;
-    if (!term) { searching = false; $('content-understand').disabled = false; $('content-result-status').textContent = 'Type in the search box above. Saved descriptions and document text are searched on your PC.'; render(allItems); return; }
+    if (!term) { searching = false; $('content-understand').disabled = true; feedback.textContent = ''; render(allItems); return; }
     $('content-result-status').textContent = understand ? 'Interpreting your description…' : 'Searching your saved index…';
     $('content-understand').disabled = true;
     try {
       const result = await request('/api/content/search', { query: term, understand, scope: $('content-scope').value });
       if (ticket !== sequence) return;
       hits = new Map(result.matches.map(hit => [hit.id, hit]));
-      $('content-result-status').textContent = `${result.total} ${result.total === 1 ? 'match' : 'matches'} in the saved index${result.understood ? ' · AI understood: ' + result.concepts.join(' + ') : ''}. ${result.notice || (result.total ? 'Best matches appear first with Newest sort selected.' : 'Try fewer details, interpret with AI, or index more of the library below.')}`;
+      feedback.textContent = [result.understood ? 'AI searched for ' + result.concepts.join(', ') + '.' : '', result.notice || ''].filter(Boolean).join(' ');
     } catch (error) { if (ticket === sequence) $('content-result-status').textContent = 'Search failed: ' + error.message + '. Try again.'; }
     finally { if (ticket === sequence) { searching = false; $('content-understand').disabled = false; render(allItems); } }
   }
   $('content-understand').onclick = () => query($('search').value, true);
-  $('search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); clearTimeout(searchT); setView('media'); query($('search').value, true); } });
+  $('search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); clearTimeout(searchT); setView('media'); query($('search').value); } });
   $('content-scope').onchange = () => query($('search').value);
   $('performance-check').onclick = async () => {
     const button = $('performance-check'); button.disabled = true;

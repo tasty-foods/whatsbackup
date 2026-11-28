@@ -23,12 +23,14 @@ function fixture(t) {
 test('favourites and saved filters survive reload independently', t => {
   const f = fixture(t), library = f.load();
   library.favorite(['photo-1', 'document-2', 'photo-1'], true);
-  library.saveView('  Supplier documents  ', { q: 'invoice', kind: 'files', sort: 'big', favorite: true, unwanted: 'discard' });
+  library.saveView('  Supplier documents  ', { q: 'invoice', kind: 'files', sort: 'name', final:'kept', favorite: true, unwanted: 'discard' });
   const reloaded = f.load().read();
   assert.deepEqual([...reloaded.favorites], ['photo-1', 'document-2']);
   assert.equal(reloaded.views[0].name, 'Supplier documents');
   assert.equal(reloaded.views[0].filters.q, 'invoice');
   assert.equal(reloaded.views[0].filters.favorite, true);
+  assert.equal(reloaded.views[0].filters.final, 'kept');
+  assert.equal(reloaded.views[0].filters.sort, 'name');
   assert.equal(reloaded.views[0].filters.unwanted, undefined);
   library.favorite(['photo-1'], false);
   assert.equal(library.read().views.length, 1);

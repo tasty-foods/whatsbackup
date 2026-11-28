@@ -18,7 +18,7 @@ const markup = `<!doctype html><html lang="en"><meta charset="utf-8"><style>
   p { margin: 0; font-size: 23px; line-height: 1.45; }
   .photograph { width: 100%; height: 630px; object-fit: cover; }
 </style><main>
-  <header><img src="${assetUrl('archive-mark.svg')}" width="46" height="46" alt="">WhatsBackUp</header>
+  <header><img src="${assetUrl('wb-monogram.svg')}" width="46" height="46" alt="">WhatsBackUp</header>
   <h1>Find that photo<br><i>from the chat.</i></h1>
   <p>Save WhatsApp photos, messages<br>and files on your Windows PC.</p>
 </main><img class="photograph" src="${assetUrl('archive-hero-1120.webp')}" alt=""></html>`;

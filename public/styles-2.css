@@ -2,7 +2,15 @@
 /* The search field is what this view is for: it sits under the heading, at a
    width that takes a sentence. (It was written for the old top bar — 360 px,
    and above its own heading once the view got one.) */
-.gsearch { display: block; max-width: 760px; margin: 14px 0 6px; }
+.chat-search-label { display: block; margin-bottom: 6px; font-weight: 600; }
+.gsearch { display: flex; gap: 8px; max-width: 760px; margin: 14px 0 6px; }
+.gsearch input { min-width: 0; flex: 1; }
+.search-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: var(--fs-sm); }
+.search-examples[hidden] { display: none; }
+.search-examples span { color: var(--muted); }
+#sv-sub:empty { display: none; }
+.sv-ask summary { cursor: pointer; font-weight: 600; }
+.sv-ask > p { margin: 8px 0; }
 .gsearch input { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text);
   border-radius: var(--r-md); padding: 12px 16px; font: inherit; font-size: var(--fs-lg); outline: none; }
 .gsearch input:focus { border-color: var(--accent2); box-shadow: 0 0 0 3px var(--ok-soft); }

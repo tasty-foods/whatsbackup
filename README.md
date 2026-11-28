@@ -1,5 +1,9 @@
 # WhatsBackUp
 
+Version 2.4.4 makes the archive easier to browse. Home shows recent files, the Library
+has visible sorting and display controls, and chat search finds people by name.
+The Windows app, system tray and installer share the new WhatsBackUp monogram.
+
 Version 2.4.3 makes the automatic Google Photos import work: it now signs in
 and reads the library the same way the Gemini import does, and a failed run is
 tried again the next day instead of never. See [AUDIT.md](AUDIT.md).

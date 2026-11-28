@@ -4,7 +4,7 @@ window.Workspace = (() => {
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
-  const title = { overview:'Overview', media:'Library', convo:'Conversations', search:'Search & ask', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up' };
+  const title = { overview:'Home', media:'Library', convo:'Conversations', search:'Search & ask', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up' };
   function toast(message) {
     const box = node('workspace-toast'); box.textContent = message; box.classList.remove('hidden');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.add('hidden'), 5500);
@@ -40,14 +40,18 @@ window.Workspace = (() => {
   }
   function renderSavedViews() {
     const box=node('saved-views'); box.replaceChildren();
-    if (!library.views.length) { box.innerHTML='<p>Your useful searches,<br>one click away.</p>'; return; }
+    const hasViews = library.views.length > 0;
+    box.hidden = !hasViews;
+    document.querySelector('.saved-heading').hidden = !hasViews;
+    if (!hasViews) return;
     library.views.forEach(view => {
       const row=document.createElement('div');row.className='saved-view-row';
       const open=document.createElement('button');open.type='button';open.textContent=view.name;open.title=view.name;
       open.addEventListener('click',()=>{
-        clearAll(); Object.assign(F,view.filters); els.search.value=F.q || '';
+        clearAll(); Object.assign(F,{sort:'new'},view.filters); els.search.value=F.q || '';
+        if (F.exact === 'ptt') F.exact = 'voice';
         if(node('content-scope'))node('content-scope').value=['all','content','names'].includes(F.contentScope)?F.contentScope:'all';
-        const ids={fileType:'document-type',exact:'f-exact',dir:'f-dir',album:'f-album',project:'f-project',tag:'f-tag',backup:'f-backup',from:'f-from',to:'f-to',sort:'f-sort'};
+        const ids={fileType:'document-type',exact:'f-exact',dir:'f-dir',album:'f-album',project:'f-project',tag:'f-tag',backup:'f-backup',final:'f-final',from:'f-from',to:'f-to',sort:'f-sort'};
         Object.entries(ids).forEach(([key,id])=>{if(node(id))node(id).value=F[key]||'';});
         syncKindUi();renderSourceBar();setView('media');if(window.ContentSearch && F.q)window.ContentSearch.query(F.q);else render(allItems);
       });
@@ -60,13 +64,15 @@ window.Workspace = (() => {
   }
   function onView(view) {
     const documents=view==='media'&&F.kind==='files';
-    node('workspace-title').textContent = documents?'Documents & files':view === 'media' && F.favorite ? 'Favourites' : title[view] || 'Overview';
+    node('workspace-title').textContent = documents?'Documents & files':view === 'media' && F.favorite ? 'Favourites' : title[view] || 'Home';
     const docsNav=node('nav-documents');if(docsNav){docsNav.classList.toggle('active',documents);docsNav.setAttribute('aria-pressed',String(documents));}
-    if(documents){const nav=document.querySelector('#viewtoggle [data-v="media"]');nav.classList.remove('active');nav.setAttribute('aria-pressed','false');}
+    const mediaNav = document.querySelector('#viewtoggle [data-v="media"]');
+    const inLibrary = view === 'media' && !documents && !F.favorite;
+    mediaNav.classList.toggle('active', inLibrary);
+    mediaNav.setAttribute('aria-pressed', String(inLibrary));
     node('document-file-tools')?.classList.toggle('hidden',!documents);
     node('nav-favorites').classList.toggle('active',view==='media' && F.favorite);
     node('nav-favorites').setAttribute('aria-pressed',String(view==='media' && F.favorite));
-    if(view==='media' && F.favorite) { const button=document.querySelector('#viewtoggle [data-v="media"]');button.classList.remove('active');button.setAttribute('aria-pressed','false'); }
   }
   function updateSelection() {
     document.body.classList.toggle('selecting',selecting);
@@ -82,7 +88,11 @@ window.Workspace = (() => {
     });
   }
   function onRender() {
-    node('library-count').textContent=filteredCache.length.toLocaleString()+(filteredCache.length===1?' item':' items');
+    const count = filteredCache.length.toLocaleString();
+    const total = allItems.length.toLocaleString();
+    const amount = filtersActive() ? count + ' of ' + total : count;
+    const nextCount = amount + (allItems.length === 1 ? ' item' : ' items');
+    if (node('library-count').textContent !== nextCount) node('library-count').textContent = nextCount;
     node('library-title').firstChild.textContent=F.kind==='files'?'Your documents & files ':F.favorite?'Your favourites ':'Your library ';
     node('nav-media-count').textContent=allItems.length.toLocaleString();
     node('favorites-count').textContent=allItems.filter(item=>favoriteIds.has(item.id)).length.toLocaleString();
@@ -106,10 +116,22 @@ window.Workspace = (() => {
       existing.forEach(child=>open.append(child));el.append(open);
       const copyState=document.createElement('span');copyState.className='tile-backup-state';copyState.textContent='PC only';copyState.title='On this PC only — not yet in your cloud folder';open.append(copyState);
       const info=document.createElement('div');info.className='tile-info';
-      const name=document.createElement('b');name.textContent=item.docName || item.chat || 'Saved media';name.title=item.filename || item.docName || '';
+      const name=document.createElement('b');
+      name.textContent=(F.sort === 'name' ? LibraryOrder.filename(item) : item.docName) || item.chat || 'Saved media';
+      name.title=LibraryOrder.filename(item);
       const meta=document.createElement('span'),type=document.createElement('span'),date=document.createElement('time');
       type.className='tile-chat';type.textContent=(SOURCES.find(source=>source.id===srcOf(item))||SOURCES[0]).label+' · '+({image:'Photo',video:'Video',...KIND_LABEL}[item.kind]||item.kind);
-      date.dateTime=new Date(item.ts).toISOString();date.textContent=new Date(item.ts).toLocaleDateString([],{day:'numeric',month:'short'});
+      const timestamp = LibraryOrder.time(item);
+      if (timestamp === null) date.textContent = 'Date unknown';
+      else {
+        const when = new Date(timestamp);
+        date.dateTime = when.toISOString();
+        date.textContent = when.toLocaleDateString([], {day:'numeric',month:'short',year:'numeric'});
+      }
+      if ((F.sort === 'big' || F.sort === 'small') && item.size != null) {
+        const kb = item.size / 1024;
+        type.textContent = (kb >= 1024 ? (kb / 1024).toLocaleString(undefined, {maximumFractionDigits: 1}) + ' MB' : Math.ceil(kb).toLocaleString() + ' KB') + ' · ' + type.textContent;
+      }
       meta.append(type,date);info.append(name,meta);el.append(info);
       const star=document.createElement('button');star.type='button';star.className='tile-favorite';
       star.addEventListener('click',async(event)=>{event.stopPropagation();star.disabled=true;await favorite([item.id],!favoriteIds.has(item.id));star.disabled=false;});el.append(star);
