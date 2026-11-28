@@ -1,193 +1,52 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WhatsBackUp Privacy — Your data, source by source</title>
-<meta name="description" content="Understand what stays on your PC and what connects to WhatsApp, ChatGPT, Gemini, your cloud storage or your chosen AI provider.">
-<link rel="canonical" href="https://whatsbackup.cc/privacy.html">
-<meta name="referrer" content="strict-origin-when-cross-origin">
-<meta name="theme-color" content="#1b201c">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="WhatsBackUp">
-<meta property="og:title" content="WhatsBackUp Privacy — Your data, source by source">
-<meta property="og:description" content="Understand what stays on your PC and what connects to WhatsApp, ChatGPT, Gemini, your cloud storage or your chosen AI provider.">
-<meta property="og:url" content="https://whatsbackup.cc/privacy.html">
-<meta property="og:image" content="https://whatsbackup.cc/assets/og.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="WhatsBackUp — automatically save every WhatsApp photo, video and message to your PC.">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://whatsbackup.cc/assets/og.png">
-<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/site.css">
-<link rel="stylesheet" href="assets/redesign.css">
-<link rel="stylesheet" href="assets/cinema.css">
-<script src="assets/analytics.js" defer>
-</script>
-<script src="assets/site.js" defer>
-</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy and your data | WhatsBackUp</title>
+  <meta name="description" content="See where WhatsBackUp stores your archive and what each optional source, cloud connection and AI feature shares.">
+  <meta name="theme-color" content="#fbfaf5">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <link rel="canonical" href="https://whatsbackup.cc/privacy.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="WhatsBackUp">
+  <meta property="og:title" content="Privacy and your data | WhatsBackUp">
+  <meta property="og:description" content="See where WhatsBackUp stores your archive and what each optional source, cloud connection and AI feature shares.">
+  <meta property="og:url" content="https://whatsbackup.cc/privacy.html">
+  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg">
+  <meta property="og:image:alt" content="WhatsBackUp for Windows">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/archive-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/support.css">
+
+  <script src="/assets/analytics.js" defer></script>
 </head>
-<body><a class="skip" href="#main">Skip to content</a>
-<header class="site-head">
-<div class="wrap"><a class="brand" href="./" aria-label="WhatsBackUp home"><svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v11h14V9M9 13h6"/></svg><span class="mark">Whats<i>BackUp</i></span></a>
-<nav class="nav" aria-label="Main navigation"><a href="index.html#features">Product</a><a href="index.html#new">What’s new</a><a href="faq.html">Help</a><a class="nav-download" href="download.html">Download <span aria-hidden="true">↗</span></a>
-</nav>
-</div>
-</header>
-<main id="main">
-<section class="hero">
-<div class="wrap"><span class="section-kicker">PRIVACY & DATA</span>
-<h1>Know where your data goes.</h1>
-<p class="lede">A local archive, with connections you choose. Here is what each feature reads, stores or sends.</p>
-</div>
-</section>
-<section>
-<div class="wrap">
-<div class="data-table">
-<div class="data-table-head"><span>Feature</span><span>Where the data goes</span>
-</div>
-<div class="data-table-row">
-<h2>WhatsApp connection</h2>
-<p>Reads enabled media and message data through your linked-device session. Saves the archive on your PC. Requires access to WhatsApp’s services.</p>
-</div>
-<div class="data-table-row">
-<h2>ChatGPT and Gemini imports</h2>
-<p>Opens a separate browser profile for each source. You sign in directly, then the app reads available images from that source. Imported images join your archive.</p>
-</div>
-<div class="data-table-row">
-<h2>Google Photos imports (preview)</h2>
-<p>Uses a separate local browser profile where you sign in with Google. Reads your main timeline and downloads photos and videos into your archive. Optional scheduled imports are off by default. It does not upload media or change your Google Photos library.</p>
-</div>
-<div class="data-table-row">
-<h2>Cloud or network copies</h2>
-<p>Writes media to the destination folder you choose. Your cloud client or network storage controls onward upload and storage. Copy checks do not confirm remote upload completion.</p>
-</div>
-<div class="data-table-row">
-<h2>Optional AI sorting</h2>
-<p>Sends selected images and sampled conversation text to the provider endpoint you configure using your API key. It stays off until you enable it and accept the data notice.</p>
-</div>
-<div class="data-table-row">
-<h2>Optional Status Studio</h2>
-<p>Posts statuses to your WhatsApp account only after you enable live posting. AI writing uses your selected provider. Chat-aware writing can include recent message context when you enable that option.</p>
-</div>
-<div class="data-table-row">
-<h2>App updates</h2>
-<p>Contacts GitHub for release information and update downloads. This does not upload your archive.</p>
-</div>
-</div>
-</div>
-</section>
-<section id="local" class="tint">
-<div class="wrap">
-<div class="head">
-<p class="marker">ON YOUR PC</p>
-<div>
-<h2>Your files and your sign-ins.</h2>
-</div>
-</div>
-<div class="prose">
-<p>Media is saved in the folders you choose. Message text, settings, logs and source browser profiles are kept in the app’s local data directory, normally <code>%LOCALAPPDATA%\WhatsBackUp\</code>.</p>
-<p>Your message database is SQLite. You can export readable HTML transcripts. Images and videos remain normal files.</p>
-<h3>Treat browser profiles like passwords</h3>
-<p>WhatsApp, ChatGPT, Gemini and Google Photos profiles contain active sign-in sessions. Someone with access to these profiles may gain access to the connected accounts. Keep the app’s data folder private.</p>
-<h3>Provider keys</h3>
-<p>The Windows app uses Windows data protection to protect API keys on disk. Keys are used with the endpoint you configure. The diagnostic report is designed to omit secrets; review any report before sharing it.</p>
-</div>
-</div>
-</section>
-<section id="ai-data" class="">
-<div class="wrap">
-<div class="head">
-<p class="marker">YOUR CHOICE</p>
-<div>
-<h2>Before you enable AI.</h2>
-</div>
-</div>
-<div class="prose">
-<p>Saving and browsing do not require AI. If you enable sorting, requests go from your PC to the provider you select. Images may be sent with their source chat name, caption and direction; conversation sorting sends sampled message text and chat context.</p>
-<p>The app provides a data preview and requires consent before the first use. Review this in <strong>Settings → Albums &amp; projects</strong>, alongside the provider, model and budget. Free tiers and fallback providers have their own limits and data policies.</p>
-<p>Media imported from ChatGPT, Gemini or Google Photos can be processed by the same optional sorting feature. Demo mode creates illustrative labels locally; it does not perform real image analysis.</p>
-</div>
-</div>
-</section>
-<section id="remove" class="tint">
-<div class="wrap">
-<div class="head">
-<p class="marker">MANAGE YOUR DATA</p>
-<div>
-<h2>Disconnecting and removing copies.</h2>
-</div>
-</div>
-<div class="prose">
-<ul>
-<li><strong>Disconnect WhatsApp:</strong> unlink in the app and remove the device in your phone’s Linked devices list.</li>
-<li><strong>Disconnect an image source:</strong> use Forget this account to remove that source’s local browser profile. Saved images remain.</li>
-<li><strong>Remove AI organisation:</strong> use the labels and albums deletion action in Settings.</li>
-<li><strong>Remove the local archive:</strong> close the app, uninstall it, and remove the app data directory and any media folders you selected.</li>
-<li><strong>Remove other copies:</strong> also review cloud storage, network folders, exported transcripts, quarantine and your storage provider’s trash or version history.</li>
-</ul>
-<p>Archiving does not grant permission to share someone else’s messages or media. Use exclusions and keep only what you need.</p>
-</div>
-</div>
-</section>
-<section id="website" class="">
-<div class="wrap">
-<div class="head">
-<p class="marker">THIS WEBSITE</p>
-<div>
-<h2>A small static site.</h2>
-</div>
-</div>
-<div class="prose">
-<p>This website is hosted on GitHub Pages. It uses local fonts and assets, with no embedded advertising or third-party media players.</p>
-<p>The download page asks GitHub’s release API for the latest installer. If that request fails or JavaScript is disabled, the published download link still works. Following a download sends you to GitHub.</p>
-<p>Site analytics are currently disabled. The site includes no active analytics token. Hosting and download providers may process normal request data under their own policies.</p>
-<p>The product tour uses sample data and an illustrative generated bakery photograph. It does not display private customer archives.</p>
-<p>The homepage remembers your motion setting in this browser’s local storage. Sound is off on each visit until you turn it on. Its tones are generated on your device, with no audio downloads or microphone access, and stop when the page is hidden or closed.</p>
-<p><a href="contact.html">Contact the project</a> if something here is unclear.</p>
-</div>
-</div>
-</section>
-</main>
-<footer class="site-foot">
-<div class="wrap">
-<div class="foot-cols">
-<div><a class="brand" href="./"><span class="mark">WhatsBackUp</span></a>
-<p style="margin-top:16px">Your chats, pictures and ideas.<br>Kept somewhere you control.</p>
-</div>
-<div>
-<h2>Explore</h2>
-<ul>
-<li><a href="index.html#features">Features</a>
-</li>
-<li><a href="index.html#new">What’s new</a>
-</li>
-<li><a href="download.html">Download for Windows</a>
-</li>
-<li><a href="compare.html">Compare backup options</a>
-</li>
-</ul>
-</div>
-<div>
-<h2>Good to know</h2>
-<ul>
-<li><a href="faq.html">Help &amp; questions</a>
-</li>
-<li><a href="privacy.html">Privacy &amp; data</a>
-</li>
-<li><a href="contact.html">Contact</a>
-</li>
-<li><a href="https://github.com/tasty-foods/whatsbackup">Source on GitHub ↗</a>
-</li>
-</ul>
-</div>
-</div>
-<div class="colophon">
-<p>Independent, unofficial software. Not affiliated with or endorsed by WhatsApp, Meta, OpenAI or Google. Product names belong to their respective owners.</p>
-<p class="set">© 2026 Tasty Foods · Free for Windows 10 &amp; 11</p>
-</div>
-</div>
-</footer>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header><div class="shell topbar">
+    <a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/archive-mark.svg" width="30" height="30" alt="">WhatsBackUp</a>
+    <nav aria-label="Main navigation"><a href="/#solutions">Solutions</a><a href="/#setup">Set up</a><a href="/faq.html">Help</a><a class="nav-cta" href="/download.html">Download</a></nav>
+  </div></header>
+  <main id="main" class="shell">
+    <section class="intro"><h1>Where your data goes.</h1><p class="lede">Your archive starts on your PC. Here’s what changes when you connect a source, add cloud storage or turn on AI.</p></section>
+    <section class="band" id="local"><h2>On your PC</h2><div><p>Your media uses the folder you choose. Messages, the archive index, settings and sign-in sessions live in the app’s data folder, normally <code>%LOCALAPPDATA%\WhatsBackUp\</code>.</p><p>Keep that folder private. Its browser profiles hold active account sessions. Windows secure storage protects saved provider keys and Google authorizations.</p></div></section>
+    <section class="band" id="sources"><h2>Connected sources</h2><dl class="entries">
+      <div><dt>WhatsApp</dt><dd>Your linked device reads the messages and media you choose to save. Optional Status Studio sends posts to WhatsApp when you enable live posting.</dd></div>
+      <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads messages that match your import and saves their attachments. You supply the Google desktop OAuth client.</dd></div>
+      <div><dt>Google Photos</dt><dd>The Picker lets Google share the items you select. Takeout imports read an extracted folder on your PC. The separate experimental timeline importer uses a signed-in browser profile to download available photos and videos.</dd></div>
+      <div><dt>ChatGPT and Gemini</dt><dd>You sign in to each service in a separate browser profile. The app reads available conversation images from ChatGPT and generated Library images from Gemini.</dd></div>
+    </dl></section>
+    <section class="band" id="cloud"><h2>Cloud copies</h2><div><p>Choose a cloud or network folder to copy media there. If you turn on the daily archive copy, the <b>Archive data</b> folder also receives your conversations database and archive index, with the previous copy kept beside them.</p><p>People with access to that folder may be able to read its contents. The cloud client controls upload and access. Check that client for remote sync status.</p></div></section>
+    <section class="band" id="ai-data"><h2>Optional AI</h2><div><p>Basic browsing, message search and local document text indexing work without a provider key. When you enable AI, your PC sends the content needed for that feature to the provider you configure.</p><p>Depending on the task, this can include images, sampled video frames, document content, chat excerpts, audio for transcription, or a question with matching passages. Review the data notice, provider and budget in <b>Settings → AI &amp; search</b>.</p></div></section>
+    <section class="band" id="remove"><h2>Disconnect or remove data</h2><div><p>Unlink WhatsApp in your phone’s <b>Linked devices</b> list. Disconnect other sources in <b>Settings → Sources</b>. You can also revoke Google permissions in your Google Account.</p><p>Uninstalling leaves the archive available. To remove it, review your chosen media folder, app data, exports and cloud copies separately.</p></div></section>
+    <section class="band" id="website"><h2>This website</h2><div><p>GitHub Pages hosts this site, and GitHub serves installer downloads. Pages with an installer button may request current release information from GitHub. The contact form opens a draft in your own email app.</p><a href="/contact.html">Ask about privacy →</a></div></section>
+  </main>
+  <footer><div class="shell">
+    <div class="foot-row"><a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/archive-mark.svg" width="30" height="30" alt="">WhatsBackUp</a>
+      <nav aria-label="Footer navigation"><a href="/#solutions">Solutions</a><a href="/download.html">Download</a><a href="/compare.html">Compare</a><a href="/faq.html">Help</a><a href="/privacy.html" aria-current="page">Privacy</a><a href="/contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">GitHub</a></nav>
+    </div>
+    <p>Independent software by Tasty Foods. WhatsApp, Meta, Google and OpenAI are separate companies.</p>
+  </div></footer>
+
 </body>
 </html>

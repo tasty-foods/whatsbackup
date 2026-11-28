@@ -1,89 +1,40 @@
 # WhatsBackUp
 
-> A free Windows desktop archive for WhatsApp messages and media, plus images
-> imported from ChatGPT and Gemini. Files live on the user's PC, with optional
-> AI organisation and media copies to a chosen cloud or network folder.
+> Free Windows desktop app for keeping a searchable archive of WhatsApp messages, photos and files. Optional sources bring in Gmail attachments, Google Photos, ChatGPT conversation images and Gemini Library images.
 
-Site: https://whatsbackup.cc/
-Source: https://github.com/tasty-foods/whatsbackup
-Current application version: 2.1.0
-Website updated: 12 October 2026
-Primary audience: small businesses that use WhatsApp for daily work, with dedicated
-paths for personal memories and creators collecting AI images. The homepage uses
-an illustrative 3D archive, a gather/find/check story, optional local audio and
-visitor-controlled motion. These demonstrations use sample content.
-Platform: Windows 10 and Windows 11, 64-bit.
-Price: the app is free. Optional AI provider charges and limits apply.
+- Website: https://whatsbackup.cc/
+- Source: https://github.com/tasty-foods/whatsbackup
+- Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
+- Version covered here: 2.4.3
+- Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
-## Sources
+## Archive and imports
 
-- WhatsApp: saves new photos, videos and message text while the app runs.
-  Documents, voice notes, audio and stickers can be enabled. Import history
-  collects media still available in linked chats; unavailable files cannot be recovered.
-- ChatGPT: imports uploaded and generated images from conversations. Reads chats
-  before downloading, reports progress, and retries temporary failures with backoff.
-- Gemini: imports generated images from the account's Library.
-- Google Photos (preview): imports photos and videos from the main timeline,
-  with duplicate detection, optional scheduled scans and Stop import. Uses the
-  website; live account sign-in and downloads have not yet been verified.
-  Archive, Locked Folder, trash and media only in shared albums are excluded.
-- Each source has a separate connection. ChatGPT, Gemini and Google Photos use separate local
-  browser profiles; the user signs in directly with the respective service.
+- Link WhatsApp with the phone's Linked devices menu. Capture new messages and selected media while the app is running. Request older history still available to the linked device. The app creates a desktop archive. Use WhatsApp's supported phone backup or transfer tools for restoring chats to a phone.
+- Connect Gmail with read-only permission to import attachments. Optional searches and schedules narrow the import.
+- Google Photos has three import paths. The official Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline and can run on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Automatic imports can retry after a failed attempt.
+- Gmail and Google Photos Picker require a user-supplied Google desktop OAuth client. Takeout folder imports do not need this setup.
+- Connect ChatGPT to import uploaded and generated conversation images. Connect Gemini to import generated Library images.
 
-## Tools
+## Find and reuse files
 
-- Optional AI albums, conversation projects and search using image labels and
-  recognised text. Manual corrections persist. The user supplies a provider key,
-  accepts the data notice, reviews an estimate and sets a monthly budget.
-- Media copy checks verify presence and matching sizes in a configured folder.
-  Checks expire. They do not verify full file contents or remote cloud uploads.
-  The cloud client handles uploads. Message data remains in a local SQLite database.
-- Cleanup suggests possible duplicates and small images for review. Duplicate
-  candidates use file size and a partial fingerprint, not a full-content comparison.
-  Quarantine is reversible; permanent deletion is a separate action.
-- Status Studio optionally schedules WhatsApp statuses from a queue, watched
-  folder or album, with templates and optional AI writing. Off by default, behind
-  consent and initially in dry run, with quiet hours and posting limits.
-- Search saved conversations and export readable HTML transcripts.
+- Documents & files filters by file type. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
+- Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
+- Keep as final copies the chosen version. Full-file duplicate checks and reversible quarantine help manage extra copies.
+- Status Studio is an optional WhatsApp status scheduler. It starts in dry run and requires the user to enable live posting.
 
-## Latest improvements in 2.1.0
+## Storage and privacy
 
-- Google Photos is a new optional source for photos and videos. Scheduled imports
-  are off by default. Imported media joins the existing library, AI queue and
-  cloud-copy checks; stopping an import keeps completed files.
-- The ChatGPT and Gemini sign-in windows open with one tab: tabs left by an
-  interrupted import are no longer reopened.
-- 2.0 reads what is kept: one search over messages, photo descriptions,
-  document text, topics and people, with questions answered from cited
-  sources; conversations become Topics; versions of one thing are grouped as
-  Finals (keeping copies, nothing deleted); optional voice-note transcription.
-- Chats carry the names WhatsApp shows again after WhatsApp's October 2026
-  message-id change; sent messages misfiled under the user's own number are
-  moved back; the 20-minute catch-up works again.
-- The AI chain waits for quota instead of failing items, rests each model
-  only as long as its refusal says, and falls back across a provider's free
-  models (Gemini counts per model). Free plans count as $0 against the
-  monthly limit.
-
-## Limits and privacy
-
-- This is a browsable desktop archive, not a phone restore backup.
-- Capture, imports and scheduling require the app to be running.
-- No WhatsBackUp account or developer archive-hosting service.
-- Linked sources use their respective services. Optional AI sends selected
-  content to the configured provider; Status Studio can post to WhatsApp.
-- Source browser profiles hold sign-in sessions and must be kept private.
-- Cloud copies and exports must be managed separately when removing data.
-- The software is independent and unofficial, with no affiliation to WhatsApp,
-  Meta, OpenAI or Google. Services may change or restrict unofficial connections.
-- The installer is unsigned. Review its source and Windows security prompts.
-- The source code is public. This page makes no claim about a particular licence.
+- Choose a local media folder and optionally a cloud or network folder. Media copy checks compare presence and size in the selected folder. Confirm onward upload in the cloud client.
+- A separate opt-in daily copy writes the conversations database and archive index to the cloud folder and retains the previous copy. Settings and account credentials are excluded. Recovery uses the instructions shipped with the copy.
+- Local browser profiles hold sign-in sessions. Optional AI sends content needed for selected features to the configured provider. Services can restrict unofficial connections.
+- WhatsBackUp is independent of WhatsApp, Meta, OpenAI and Google. Its public installer is unsigned.
 
 ## Pages
 
-- https://whatsbackup.cc/ — product tour, current features and latest changes
-- https://whatsbackup.cc/download.html — Windows installer, requirements and setup
-- https://whatsbackup.cc/faq.html — sources, tools and troubleshooting
-- https://whatsbackup.cc/compare.html — desktop archive versus phone backup and chat export
-- https://whatsbackup.cc/privacy.html — data flows, local storage and removal
-- https://whatsbackup.cc/contact.html — contact and diagnostics guidance
+- Product and setup: https://whatsbackup.cc/
+- Windows installer: https://whatsbackup.cc/download.html
+- Help: https://whatsbackup.cc/faq.html
+- Compare archive, phone backup and chat export: https://whatsbackup.cc/compare.html
+- Data flows and privacy: https://whatsbackup.cc/privacy.html
+- Contact and bug reports: https://whatsbackup.cc/contact.html

@@ -1,232 +1,76 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WhatsBackUp Help — Setup, imports, AI and cloud copies</title>
-<meta name="description" content="Answers about WhatsApp, ChatGPT and Gemini imports, optional AI sorting, media copy checks, Status Studio, privacy and troubleshooting.">
-<link rel="canonical" href="https://whatsbackup.cc/faq.html">
-<meta name="referrer" content="strict-origin-when-cross-origin">
-<meta name="theme-color" content="#1b201c">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="WhatsBackUp">
-<meta property="og:title" content="WhatsBackUp Help — Setup, imports, AI and cloud copies">
-<meta property="og:description" content="Answers about WhatsApp, ChatGPT and Gemini imports, optional AI sorting, media copy checks, Status Studio, privacy and troubleshooting.">
-<meta property="og:url" content="https://whatsbackup.cc/faq.html">
-<meta property="og:image" content="https://whatsbackup.cc/assets/og.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="WhatsBackUp — automatically save every WhatsApp photo, video and message to your PC.">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://whatsbackup.cc/assets/og.png">
-<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="assets/site.css">
-<link rel="stylesheet" href="assets/redesign.css">
-<link rel="stylesheet" href="assets/cinema.css">
-<script src="assets/analytics.js" defer>
-</script>
-<script src="assets/site.js" defer>
-</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Help with your archive | WhatsBackUp</title>
+  <meta name="description" content="Get help linking WhatsApp, importing Gmail attachments and Google Photos, searching files, and checking cloud copies.">
+  <meta name="theme-color" content="#fbfaf5">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <link rel="canonical" href="https://whatsbackup.cc/faq.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="WhatsBackUp">
+  <meta property="og:title" content="Help with your archive | WhatsBackUp">
+  <meta property="og:description" content="Get help linking WhatsApp, importing Gmail attachments and Google Photos, searching files, and checking cloud copies.">
+  <meta property="og:url" content="https://whatsbackup.cc/faq.html">
+  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg">
+  <meta property="og:image:alt" content="WhatsBackUp for Windows">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/archive-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/support.css">
+
+  <script src="/assets/analytics.js" defer></script>
 </head>
-<body><a class="skip" href="#main">Skip to content</a>
-<header class="site-head">
-<div class="wrap"><a class="brand" href="./" aria-label="WhatsBackUp home"><svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v11h14V9M9 13h6"/></svg><span class="mark">Whats<i>BackUp</i></span></a>
-<nav class="nav" aria-label="Main navigation"><a href="index.html#features">Product</a><a href="index.html#new">What’s new</a><a href="faq.html" aria-current="page">Help</a><a class="nav-download" href="download.html">Download <span aria-hidden="true">↗</span></a>
-</nav>
-</div>
-</header>
-<main id="main">
-<section class="hero">
-<div class="wrap"><span class="section-kicker">HELP CENTRE</span>
-<h1>A little clarity goes a long way.</h1>
-<p class="lede">Find an answer before you install, or get an existing archive working the way you want.</p>
-</div>
-</section>
-<div class="wrap topic-nav"><a href="#basics">The basics</a><a href="#sources">Sources &amp; imports</a><a href="#ai">Tools &amp; AI</a><a href="#privacy">Privacy &amp; support</a>
-</div>
-<section id="basics" class="">
-<div class="wrap">
-<div class="head">
-<p class="marker">THE BASICS</p>
-<div>
-<h2>What it does.</h2>
-</div>
-</div>
-<div class="faq-list">
-<details>
-<summary>What does WhatsBackUp actually save?</summary>
-<p>WhatsApp photos, videos and message text, with optional documents, voice notes, audio and stickers. You can also import uploaded and generated images from ChatGPT, generated images from Gemini’s Library, and photos and videos from your Google Photos timeline through the preview connector. Each source is linked separately.</p>
-</details>
-<details>
-<summary>Is it free? Do I need an AI subscription?</summary>
-<p>The desktop app is free. You do not need an AI subscription to save or browse your archive. Optional AI sorting uses your own provider API key; provider charges and limits apply. Review the estimate and set a monthly budget before sorting.</p>
-</details>
-<details>
-<summary>Does it replace WhatsApp’s phone backup?</summary>
-<p>No. It creates a browsable archive of files and messages on your PC. It does not restore a WhatsApp account or move your chat history to a new phone. Keep your normal phone backup for that.</p>
-</details>
-<details>
-<summary>Can it recover old or deleted pictures?</summary>
-<p>Import history can collect media that is still available in your linked chats. It cannot recover files that are no longer available from WhatsApp. Skipped and failed items appear in the import summary.</p>
-</details>
-<details>
-<summary>Does my computer need to stay on?</summary>
-<p>Yes. Capture, imports and scheduled statuses run while the app is running and the required services are reachable. Let it start with Windows if you want it ready in the background.</p>
-</details>
-</div>
-</div>
-</section>
-<section id="sources" class="tint">
-<div class="wrap">
-<div class="head">
-<p class="marker">YOUR SOURCES</p>
-<div>
-<h2>Connect, import and keep going.</h2>
-</div>
-</div>
-<div class="faq-list">
-<details>
-<summary>How do Google Photos imports work?</summary>
-<p>Open Settings → Sources → Google Photos, connect your account, then choose Import now. The preview connector downloads photos and videos from your main timeline, skips duplicates and can run on a schedule. Stop import retains completed files; another import skips those files. Archived photos, Locked Folder, trash and media only in shared albums are excluded. This uses the Google Photos website, so sign-in restrictions and website changes can interrupt imports. Live account sign-in and downloads have not yet been verified.</p>
-</details>
-<details>
-<summary>How do I connect WhatsApp?</summary>
-<p>Scan the QR code using WhatsApp’s Linked devices menu on your phone. The app saves enabled media types and message text while it is running. You can exclude chats or change which media types are captured in Settings.</p>
-</details>
-<details>
-<summary>What is imported from ChatGPT and Gemini?</summary>
-<p>ChatGPT imports uploaded and generated images from your conversations. Gemini imports generated images from its Library. These are image sources, not a full export of every feature or every item in those services.</p>
-</details>
-<details>
-<summary>How do those accounts stay signed in?</summary>
-<p>Each source uses its own browser profile inside the app’s data folder. You sign in on the service’s own page. Keep these profiles private: they hold active sessions. Forgetting a source removes its saved browser profile; already archived files remain.</p>
-</details>
-<details>
-<summary>Why does an import pause or skip files?</summary>
-<p>Files may be unavailable, the source may require sign-in again, or the service may limit requests. The app reports progress and the import result. ChatGPT imports include retries and backoff for temporary failures. A retry cannot recover media the source no longer provides.</p>
-</details>
-<details>
-<summary>Can I use source filters?</summary>
-<p>Yes. Source filters help separate WhatsApp, ChatGPT and Gemini items while keeping them in the same archive. The overview also shows source-specific state and actions.</p>
-</details>
-<details>
-<summary>What happens if a service changes its website?</summary>
-<p>A change can interrupt linking or importing. Check the source status, update the app and report a persistent error. No tool using these unofficial connections can guarantee uninterrupted access.</p>
-</details>
-</div>
-</div>
-</section>
-<section id="ai" class="">
-<div class="wrap">
-<div class="head">
-<p class="marker">OPTIONAL TOOLS</p>
-<div>
-<h2>Organisation, copies and posting.</h2>
-</div>
-</div>
-<div class="faq-list">
-<details>
-<summary>What does AI sorting do?</summary>
-<p>It labels images, groups them into albums and organises conversations into projects. Search can use the labels and text recognised in images. You can rename albums and correct placement; later sorting respects those edits.</p>
-</details>
-<details>
-<summary>What does AI cost?</summary>
-<p>The app is free; your provider may charge for API use. Rates, model capabilities and free-tier limits vary. The app offers an estimate, a monthly budget and provider connection checks. Configure suitable fallback providers if you want retries across providers.</p>
-</details>
-<details>
-<summary>Can I try the organisation view without sending content to a provider?</summary>
-<p>Demo mode creates sample labels locally without a provider key. It demonstrates the organisation workflow; it is not real AI analysis of your pictures.</p>
-</details>
-<details>
-<summary>What does “verified” mean for a cloud copy?</summary>
-<p>It means the file was present in the configured destination with a matching size when checked. It is not a full-content hash check or confirmation that a cloud service finished uploading it. Checks expire; run a fresh one after changes. Message data stays in the local database.</p>
-</details>
-<details>
-<summary>How do cleanup suggestions work?</summary>
-<p>The app flags possible duplicates using file size and a partial fingerprint, and can suggest small images. Review before acting: similar candidates may be different files. Move unwanted items to quarantine for a reversible cleanup. Permanent deletion is separate.</p>
-</details>
-<details>
-<summary>What can Status Studio do?</summary>
-<p>Schedule WhatsApp statuses from a queue, watched folder or albums, with templates and optional AI-written text. Quiet hours and posting limits help control the schedule. It starts off and in dry run; you must accept the notice and enable live posting yourself.</p>
-</details>
-<details>
-<summary>Can I read or export my messages?</summary>
-<p>Yes. Browse saved conversations in the app, search message text and export readable HTML transcripts. The message data is stored in a local SQLite database.</p>
-</details>
-</div>
-</div>
-</section>
-<section id="privacy" class="tint">
-<div class="wrap">
-<div class="head">
-<p class="marker">PRIVACY & SUPPORT</p>
-<div>
-<h2>Make an informed choice.</h2>
-</div>
-</div>
-<div class="faq-list">
-<details>
-<summary>Is this an official WhatsApp, OpenAI or Google app?</summary>
-<p>No. WhatsBackUp is independent and unofficial. Linked services can restrict unofficial access or change their interfaces. Review the relevant account terms and the app’s notices before connecting.</p>
-</details>
-<details>
-<summary>Does it upload my content to WhatsBackUp?</summary>
-<p>There is no WhatsBackUp account or archive-hosting service. Linked sources, your chosen cloud software and any enabled AI provider use their own services. Optional Status Studio posts to your WhatsApp account. See the privacy page for each data flow.</p>
-</details>
-<details>
-<summary>Where is my API key stored?</summary>
-<p>The Windows app protects provider keys with Windows data protection. They are sent to the provider endpoint you configure when requests are made. Review any custom endpoint before saving it.</p>
-</details>
-<details>
-<summary>What if I archive other people’s information?</summary>
-<p>Use chat exclusions and media settings to limit what you keep. Respect other people’s privacy and any obligations that apply to your use. Be careful when exporting or sharing an archive.</p>
-</details>
-<details>
-<summary>Where can I get help?</summary>
-<p>Use <a href="contact.html">Contact</a> for a question or <a href="https://github.com/tasty-foods/whatsbackup/issues">GitHub issues</a> for a reproducible bug. Include your app version and the source affected; review diagnostics before sharing.</p>
-</details>
-</div>
-</div>
-</section>
-</main>
-<footer class="site-foot">
-<div class="wrap">
-<div class="foot-cols">
-<div><a class="brand" href="./"><span class="mark">WhatsBackUp</span></a>
-<p style="margin-top:16px">Your chats, pictures and ideas.<br>Kept somewhere you control.</p>
-</div>
-<div>
-<h2>Explore</h2>
-<ul>
-<li><a href="index.html#features">Features</a>
-</li>
-<li><a href="index.html#new">What’s new</a>
-</li>
-<li><a href="download.html">Download for Windows</a>
-</li>
-<li><a href="compare.html">Compare backup options</a>
-</li>
-</ul>
-</div>
-<div>
-<h2>Good to know</h2>
-<ul>
-<li><a href="faq.html">Help &amp; questions</a>
-</li>
-<li><a href="privacy.html">Privacy &amp; data</a>
-</li>
-<li><a href="contact.html">Contact</a>
-</li>
-<li><a href="https://github.com/tasty-foods/whatsbackup">Source on GitHub ↗</a>
-</li>
-</ul>
-</div>
-</div>
-<div class="colophon">
-<p>Independent, unofficial software. Not affiliated with or endorsed by WhatsApp, Meta, OpenAI or Google. Product names belong to their respective owners.</p>
-<p class="set">© 2026 Tasty Foods · Free for Windows 10 &amp; 11</p>
-</div>
-</div>
-</footer>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header><div class="shell topbar">
+    <a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/archive-mark.svg" width="30" height="30" alt="">WhatsBackUp</a>
+    <nav aria-label="Main navigation"><a href="/#solutions">Solutions</a><a href="/#setup">Set up</a><a href="/faq.html" aria-current="page">Help</a><a class="nav-cta" href="/download.html">Download</a></nav>
+  </div></header>
+  <main id="main" class="shell">
+    <section class="intro"><h1>Help with your archive.</h1><p class="lede">Choose a question to see the steps.</p></section>
+    <nav class="jump" aria-label="Jump to topic"><a href="#basics">Getting started</a><a href="#sources">Imports</a><a href="#ai">Search &amp; tools</a><a href="#privacy">Storage &amp; privacy</a></nav>
+    <section id="basics" class="band"><h2>Getting started</h2><div>
+      <details><summary>How do I save my first WhatsApp chat?</summary><p>Choose <b>Link WhatsApp</b>. On your phone, open <b>Linked devices → Link a device</b> and scan the QR code. Keep the desktop app running to save new messages and the media types you select. <a href="/download.html#install">Installation steps</a></p></details>
+      <details><summary>How far back can I go?</summary><p>Choose <b>Import older chats</b>. The app can request up to 100,000 messages per chat. How much it receives depends on the history and files WhatsApp still makes available to your linked device.</p></details>
+      <details><summary>Can I restore these chats to a phone?</summary><p>Use WhatsApp’s own backup or transfer feature to restore chats on a phone. WhatsBackUp gives you a searchable desktop archive. <a href="/compare.html">Compare the options</a></p></details>
+      <details><summary>Is it free?</summary><p>Saving, browsing and basic search are free. Optional AI tools use your own provider key and may incur usage charges.</p></details>
+    </div></section>
+    <section id="sources" class="band"><h2>Imports</h2><div>
+      <details id="gmail"><summary>How do I collect Gmail attachments?</summary><p>In <b>Settings → Sources</b>, set up your Google desktop OAuth client and connect Gmail. Choose <b>Import attachments</b>. Add a Gmail search to narrow the import, for example to one supplier. The connection uses read-only access. <a href="https://github.com/tasty-foods/whatsbackup/blob/master/GOOGLE_SETUP.md">Google setup guide</a></p></details>
+      <details id="google-photos"><summary>Which Google Photos import should I use?</summary><p>For selected items, connect a Google desktop OAuth client and choose photos with the Google Photos Picker. For originals from a whole library, import an extracted Google Takeout folder. For recurring imports, the separate experimental browser connection scans your main timeline while the app runs.</p></details>
+      <details id="ai-images"><summary>Can I keep images from ChatGPT and Gemini?</summary><p>Yes. In <b>Settings → Sources</b>, connect the account and choose <b>Import now</b>. ChatGPT imports uploaded and generated conversation images. Gemini imports generated images from its Library.</p></details>
+      <details><summary>What should I try if an import stops?</summary><p>Open <b>Settings → Sources</b> and read the import result. Check the connection, sign in again if requested, then retry. Already imported files stay in your archive.</p></details>
+    </div></section>
+    <section id="ai" class="band"><h2>Search &amp; tools</h2><div>
+      <details><summary>How do I find a document or quote?</summary><p>Use <b>Documents &amp; files</b> to filter by file type. Build the local document text index to search inside supported files. With AI enabled, <b>Search &amp; ask</b> can answer questions with links to saved messages and files.</p></details>
+      <details><summary>Can I transcribe just one voice note?</summary><p>Yes. Open the recording and choose <b>Transcribe this recording</b>. Connect a speech-capable AI provider first. Automatic transcription can stay off.</p></details>
+      <details><summary>How do I keep the final version?</summary><p>Open a photo, video or document and choose <b>Keep as final</b>. The app copies it to the <b>Finals</b> folder and keeps the other versions. Optional AI can suggest related versions for review.</p></details>
+      <details><summary>Is duplicate cleanup reversible?</summary><p>The exact-duplicate scan checks full file contents. Review the matches, then set extra copies aside. You can restore them from quarantine before you choose to delete them permanently.</p></details>
+      <details><summary>Can I schedule a WhatsApp status?</summary><p><b>Status Studio</b> lets you queue a status, choose when it should run and preview it in dry run. Posting requires a linked WhatsApp account, the app running and live posting enabled.</p></details>
+    </div></section>
+    <section id="privacy" class="band"><h2>Storage &amp; privacy</h2><div>
+      <details><summary>What gets copied to my cloud folder?</summary><p>Choose a cloud folder for media. In <b>Settings → What to save</b>, you can also enable a daily copy of your conversations and archive index. The cloud client handles uploading. Check its sync status to confirm the files reached the cloud.</p></details>
+      <details><summary>What does the AI provider receive?</summary><p>It depends on the features you turn on. These may send photos, document text, chat excerpts, questions or audio to the provider you choose. Review the data notice in <b>Settings → AI &amp; search</b>. <a href="/privacy.html#ai-data">Privacy details</a></p></details>
+      <details><summary>How do I report a problem?</summary><p>Include the app version, the source affected and the error wording. Review any diagnostic text before sharing it. <a href="/contact.html">Contact the developer</a></p></details>
+    </div></section>
+  </main>
+  <footer><div class="shell">
+    <div class="foot-row"><a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/archive-mark.svg" width="30" height="30" alt="">WhatsBackUp</a>
+      <nav aria-label="Footer navigation"><a href="/#solutions">Solutions</a><a href="/download.html">Download</a><a href="/compare.html">Compare</a><a href="/faq.html" aria-current="page">Help</a><a href="/privacy.html">Privacy</a><a href="/contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">GitHub</a></nav>
+    </div>
+    <p>Independent software by Tasty Foods. WhatsApp, Meta, Google and OpenAI are separate companies.</p>
+  </div></footer>
+  <script>
+    function openLinkedAnswer() {
+      const answer = document.getElementById(location.hash.slice(1));
+      if (answer instanceof HTMLDetailsElement) {
+        answer.open = true;
+        answer.scrollIntoView();
+      }
+    }
+    openLinkedAnswer();
+    window.addEventListener('hashchange', openLinkedAnswer);
+  </script>
 </body>
 </html>
