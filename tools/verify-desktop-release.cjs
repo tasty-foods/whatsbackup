@@ -34,6 +34,10 @@ async function verify(directory = path.resolve(__dirname, '../dist')) {
   for (const relative of ['src/content/worker.js', 'public/content-search.js', 'public/third-party.html', 'node_modules/ffmpeg-static/ffmpeg.exe', 'node_modules/ffmpeg-static/ffmpeg.exe.LICENSE', 'node_modules/sharp/package.json', 'node_modules/pdfjs-dist/legacy/build/pdf.mjs']) {
     assert.ok(fs.existsSync(path.join(resources, 'app', relative)), `Missing content-search runtime: ${relative}`);
   }
+  for (const relative of ['pdfjs-dist/build/pdf.mjs', 'pdfjs-dist/build/pdf.worker.mjs', 'pdfjs-dist/web/pdf_viewer.mjs',
+    'pdfjs-dist/web/pdf_viewer.css', 'pdfjs-dist/cmaps', 'pdfjs-dist/wasm', 'pdfjs-dist/standard_fonts', 'xlsx/xlsx.js', 'xlsx/LICENSE']) {
+    assert.ok(fs.existsSync(path.join(resources, 'app/node_modules', relative)), `Missing document preview runtime: ${relative}`);
+  }
   for(const directory of ['electron','src','public'])for(const name of fs.readdirSync(path.resolve(__dirname,'..',directory),{recursive:true})){
     const relative=path.join(directory,name),source=path.resolve(__dirname,'..',relative);if(!fs.statSync(source).isFile())continue;
     assert.deepEqual(fs.readFileSync(path.join(resources,'app',relative)),fs.readFileSync(source),`Packaged runtime differs from source: ${relative}`);

@@ -6,9 +6,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const sharp = require('sharp');
+const PreviewFormat = require('../../public/preview-format');
 sharp.concurrency(1);
 sharp.cache({ memory: 24, files: 0, items: 30 });
 const LIMIT = 200000;
+const officeFormats = new Set(['.docx', '.docm', '.xlsx', '.pptx', '.pptm', '.odt', '.ods', '.odp']);
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const image = async (bytes, edge = 1280) => ({ mediaType: 'image/jpeg', data: (await sharp(bytes, { limitInputPixels: 80000000 }).rotate().resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString('base64') });
 const xmlText = s => s.replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -39,6 +41,70 @@ async function resolveFile(dirs, filename) {
   }
   throw new Error('File is missing or its drive is disconnected.');
 }
+
+async function withPdf(bytes, read) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const root = path.dirname(require.resolve('pdfjs-dist/package.json')) + path.sep;
+  const loading = pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true,
+    cMapUrl: root + 'cmaps/', cMapPacked: true, standardFontDataUrl: root + 'standard_fonts/', wasmUrl: root + 'wasm/', verbosity: 0 });
+  try { return await read(await loading.promise); }
+  finally { await loading.destroy(); }
+}
+
+async function renderPdfPage(pdf, page, edge) {
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(2, edge / Math.max(base.width, base.height)) });
+  const canvas = pdf.canvasFactory.create(Math.max(1, Math.ceil(viewport.width)), Math.max(1, Math.ceil(viewport.height)));
+  try {
+    await page.render({ canvasContext: canvas.context, viewport }).promise;
+    return canvas.canvas.toBuffer('image/png');
+  } finally { pdf.canvasFactory.destroy(canvas); }
+}
+
+async function thumbnail(task) {
+  const file = await resolveFile(task.dirs, task.filename);
+  let source = file;
+  if (task.format === 'pdf') {
+    if ((await fs.stat(file)).size > 200 * 1024 * 1024) throw new Error('PDF is too large for a thumbnail.');
+    source = await withPdf(await fs.readFile(file), async pdf => renderPdfPage(pdf, await pdf.getPage(1), 640));
+  } else if (task.extension === 'svg') {
+    if ((await fs.stat(file)).size > 16 * 1024 * 1024) throw new Error('SVG is too large for an image preview.');
+    source = await fs.readFile(file);
+  } else if (task.format === 'video') {
+    source = (await ffmpeg(['-threads', '1', '-i', file, '-frames:v', '1', '-an', '-vf',
+      'scale=440:440:force_original_aspect_ratio=decrease', '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'])).stdout;
+  }
+  const edge = task.edge || (task.format === 'pdf' ? 640 : 440);
+  const resized = sharp(source, { limitInputPixels: 80000000 }).rotate()
+    .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
+  const bytes = task.format ? await resized.flatten({ background: '#fff' }).jpeg({ quality: 82 }).toBuffer() : await resized.jpeg({ quality: 72 }).toBuffer();
+  await fs.mkdir(path.dirname(task.destination), { recursive: true });
+  const temporary = task.destination + '.' + crypto.randomUUID() + '.tmp';
+  try { await fs.writeFile(temporary, bytes); await fs.rename(temporary, task.destination); }
+  finally { await fs.rm(temporary, { force: true }); }
+  return task.destination;
+}
+
+function officeParagraphs(xml) {
+  const paragraphs = xml.match(/<(w:p|a:p|text:p|text:h)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g);
+  if (!paragraphs) return xmlText(xml);
+  return paragraphs.map(paragraph => {
+    if (paragraph.startsWith('<text:')) return xmlText(paragraph);
+    const runs = paragraph.matchAll(/<(?:w:t|a:t)(?:\s[^>]*)?>([\s\S]*?)<\/(?:w:t|a:t)>|<(w:tab|w:br|a:br)\b[^>]*\/>/g);
+    const text = Array.from(runs, run => run[1] ?? (run[2] === 'w:tab' ? '\t' : '\n')).join('');
+    return xmlText(text);
+  }).filter(Boolean).join('\n');
+}
+
+async function readPrefix(file, length) {
+  const handle = await fs.open(file, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally { await handle.close(); }
+}
+
 async function extract(task) {
   const file = await resolveFile(task.dirs, task.filename);
   const stat = await fs.stat(file);
@@ -54,23 +120,22 @@ async function extract(task) {
     }
     return { hash: hash(`${stat.size}:${stat.mtimeMs}:${count}`), duration: seconds, frames };
   }
-  const ext = path.extname(task.docName || file).toLowerCase();
+  const ext = '.' + (PreviewFormat.extension(task) || '');
+  const preview = task.action === 'document-preview';
   const isPdf = ext === '.pdf' || task.mimetype === 'application/pdf';
   const sizeLimitMB = isPdf ? 200 : 50;
-  if (stat.size > sizeLimitMB * 1024 * 1024) throw new Error(`File exceeds the ${sizeLimitMB} MB indexing limit.`);
-  const bytes = await fs.readFile(file);
+  const plainPreview = preview && PreviewFormat.of(task) === 'text' && !officeFormats.has(ext);
+  if (!plainPreview && stat.size > sizeLimitMB * 1024 * 1024) throw new Error(`File exceeds the ${sizeLimitMB} MB reading limit.`);
+  const bytes = plainPreview ? await readPrefix(file, Math.min(stat.size, task.compact ? 32768 : LIMIT * 4)) : await fs.readFile(file);
+  if (preview && PreviewFormat.of(task) === 'sheet') return require('./sheet-preview').sheetPreview(bytes, ext.slice(1), task.compact);
   if (task.kind === 'image') return { hash: hash(bytes), image: await image(bytes) };
   const chunks = [], scans = [];
-  let truncated = false, totalPages = null;
+  let truncated = false, totalPages = null, cover;
   if (/^image\//.test(task.mimetype || '') || ['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp', '.gif'].includes(ext)) {
     chunks.push({ page: 1, text: '' }); totalPages = 1;
     if ((task.ocrPages ?? 4) > 0) scans.push({ page: 1, documentImage: true, ...await image(bytes, 1500) });
   } else if (isPdf) {
-    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const root = path.dirname(require.resolve('pdfjs-dist/package.json')) + path.sep;
-    const loading = pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true, cMapUrl: root + 'cmaps/', cMapPacked: true, standardFontDataUrl: root + 'standard_fonts/', verbosity: 0 });
-    const pdf = await loading.promise;
-    try {
+    await withPdf(bytes, async pdf => {
       totalPages = pdf.numPages;
       const max = Math.min(pdf.numPages, task.pages || 30);
       let chars = 0;
@@ -80,24 +145,20 @@ async function extract(task) {
         const text = content.items.map(item => item.str + (item.hasEOL ? '\n' : ' ')).join('').slice(0, LIMIT - chars);
         chunks.push({ page: n, text }); chars += text.length;
         if (text.trim().length < 60 && scans.length < (task.ocrPages ?? 4)) {
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(2, 1500 / Math.max(base.width, base.height)) });
-          const canvas = pdf.canvasFactory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
-          try {
-            await page.render({ canvasContext: canvas.context, viewport }).promise;
-            scans.push({ page: n, ...await image(canvas.canvas.toBuffer('image/png'), 1500) });
-          } finally { pdf.canvasFactory.destroy(canvas); }
+          scans.push({ page: n, ...await image(await renderPdfPage(pdf, page, 1500), 1500) });
         }
         page.cleanup();
       }
       truncated = max < pdf.numPages || chars >= LIMIT;
-    } finally { await loading.destroy(); }
-  } else if (['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp'].includes(ext)) {
+    });
+  } else if (officeFormats.has(ext)) {
     // Unzip only document XML; never execute macros, scripts, links or embedded files.
     const { unzipSync, strFromU8 } = require('fflate');
     let expanded = 0;
+    const isCover = name => /^(?:docProps\/thumbnail\.(?:jpe?g|png)|Thumbnails\/thumbnail\.png)$/i.test(name);
     const parts = unzipSync(bytes, { filter: entry => {
-      const wanted = /^(word\/(document|header\d+|footer\d+)|xl\/(sharedStrings|worksheets\/sheet\d+)|ppt\/slides\/slide\d+|content)\.xml$/.test(entry.name);
+      const wanted = /^(word\/(document|header\d+|footer\d+)|xl\/(sharedStrings|worksheets\/sheet\d+)|ppt\/slides\/slide\d+|content)\.xml$/.test(entry.name)
+        || (preview && isCover(entry.name) && entry.originalSize <= 4 * 1024 * 1024);
       if (!wanted) return false;
       expanded += entry.originalSize;
       if (expanded > 30 * 1024 * 1024) throw new Error('Document is too large to unpack safely.');
@@ -119,30 +180,38 @@ async function extract(task) {
     }
     let length = 0;
     for (const [name, data] of Object.entries(parts).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))) {
+      if (isCover(name)) continue;
       if (length >= LIMIT) { truncated = true; break; }
-      const text = xmlText(strFromU8(data)).slice(0, LIMIT - length);
+      const value = officeParagraphs(strFromU8(data));
+      const text = value.slice(0, LIMIT - length);
+      if (text.length < value.length) truncated = true;
       chunks.push({ section: name.includes('slide') ? 'Slide ' + name.match(/slide(\d+)/)[1] : name.includes('sheet') ? 'Sheet ' + name.match(/sheet(\d+)/)[1] : 'Document', text }); length += text.length;
     }
-  } else if (['.txt', '.csv', '.tsv', '.md', '.json', '.xml', '.html', '.htm', '.log', '.rtf'].includes(ext) || /^text\//.test(task.mimetype || '')) {
+    if (preview && (task.compact || !length)) {
+      const part = Object.keys(parts).find(isCover);
+      if (part) {
+        try { cover = await image(Buffer.from(parts[part]), task.compact ? 420 : 1280); }
+        catch { /* Some Office covers use an image codec unavailable on this PC. */ }
+      }
+    }
+  } else if (PreviewFormat.of(task) === 'text' || ext === '.csv' || ext === '.tsv') {
     let text = bytes.toString(bytes[0] === 255 && bytes[1] === 254 ? 'utf16le' : 'utf8');
     if (['.html', '.htm', '.xml'].includes(ext)) text = xmlText(text.replace(/<script[\s\S]*?<\/script>/gi, ''));
     if (ext === '.rtf') text = text.replace(/\\[a-z]+-?\d* ?|[{}]/gi, ' ');
-    truncated = text.length > LIMIT;
+    truncated = bytes.length < stat.size || text.length > LIMIT;
     chunks.push({ text: text.slice(0, LIMIT) });
   } else throw new Error('Unsupported document format. Use PDF, DOCX, XLSX, PPTX, OpenDocument or a text file.');
+  if (preview) {
+    if (!task.compact) return { chunks: chunks.filter(c => c.text.trim()), cover, truncated };
+    const chunk = chunks.find(c => c.text.trim());
+    return { chunks: chunk ? [{ section: chunk.section, text: chunk.text.trim().slice(0, 500) }] : [], cover, truncated };
+  }
   return { hash: hash(bytes), chunks, scans, truncated, totalPages };
 }
 
 parentPort.on('message', async task => {
   try {
-    let result;
-    if (task.action === 'thumbnail') {
-      const file = await resolveFile(task.dirs, task.filename);
-      const bytes = await sharp(file, { limitInputPixels: 80000000 }).rotate().resize({ width: 440, height: 440, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
-      await fs.mkdir(path.dirname(task.destination), { recursive: true });
-      await fs.writeFile(task.destination, bytes);
-      result = task.destination;
-    } else result = await extract(task);
+    const result = task.action === 'thumbnail' ? await thumbnail(task) : await extract(task);
     parentPort.postMessage({ id: task.id, result });
   } catch (e) { parentPort.postMessage({ id: task.id, error: e.message }); }
 });

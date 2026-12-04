@@ -117,8 +117,14 @@ window.Workspace = (() => {
       const copyState=document.createElement('span');copyState.className='tile-backup-state';copyState.textContent='PC only';copyState.title='On this PC only — not yet in your cloud folder';open.append(copyState);
       const info=document.createElement('div');info.className='tile-info';
       const name=document.createElement('b');
-      name.textContent=(F.sort === 'name' ? LibraryOrder.filename(item) : item.docName) || item.chat || 'Saved media';
+      name.textContent=(F.sort === 'name' || item.kind === 'document' ? LibraryOrder.filename(item) : item.docName) || item.chat || 'Saved media';
       name.title=LibraryOrder.filename(item);
+      info.append(name);
+      const transcript = FilePreviews.isRecording(item) && AI.labelFor(item.id)?.label?.transcript;
+      if (transcript) {
+        const excerpt = document.createElement('p'); excerpt.className = 'list-transcript'; excerpt.dir = 'auto'; excerpt.textContent = transcript;
+        info.append(excerpt);
+      }
       const meta=document.createElement('span'),type=document.createElement('span'),date=document.createElement('time');
       type.className='tile-chat';type.textContent=(SOURCES.find(source=>source.id===srcOf(item))||SOURCES[0]).label+' · '+({image:'Photo',video:'Video',...KIND_LABEL}[item.kind]||item.kind);
       const timestamp = LibraryOrder.time(item);
@@ -132,7 +138,7 @@ window.Workspace = (() => {
         const kb = item.size / 1024;
         type.textContent = (kb >= 1024 ? (kb / 1024).toLocaleString(undefined, {maximumFractionDigits: 1}) + ' MB' : Math.ceil(kb).toLocaleString() + ' KB') + ' · ' + type.textContent;
       }
-      meta.append(type,date);info.append(name,meta);el.append(info);
+      meta.append(type,date);info.append(meta);el.append(info);
       const star=document.createElement('button');star.type='button';star.className='tile-favorite';
       star.addEventListener('click',async(event)=>{event.stopPropagation();star.disabled=true;await favorite([item.id],!favoriteIds.has(item.id));star.disabled=false;});el.append(star);
       const label=document.createElement('label');label.className='tile-select';

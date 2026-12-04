@@ -65,7 +65,15 @@ window.ContentSearch = (() => {
       localButton.disabled = working;
       $('content-index-run').textContent = s.paused ? 'Resume indexing' : 'Build content index';
       $('content-index-pause').disabled = !s.running && !s.jobs.queued;
-      if (lastRunning && !working) { await AI.loadLabels(); if (term) query(term); }
+      if (lastRunning && !working) {
+        await AI.loadLabels();
+        const open = lbId && (allItems.find(item => item.id === lbId) || lbRecord);
+        if (open && FilePreviews.isRecording(open)) {
+          els.lbMeta.querySelector('.content-viewer')?.remove();
+          viewer(open);
+        }
+        if (term) query(term);
+      }
       lastRunning = working;
     } catch (_) { $('content-coverage').textContent = 'Search index status unavailable · retrying'; }
     finally { statusBusy = false; }
@@ -74,6 +82,7 @@ window.ContentSearch = (() => {
     try {
       const r = await request('/api/ai/run', { indexOnly: true, ...(ids ? { ids } : {}) });
       if (!r.ok) { Workspace.toast(r.message); return; }
+      lastRunning = true;
       panel.querySelector('details').open = true;
       await refresh();
     } catch (e) { Workspace.toast('Could not start indexing: ' + e.message); }
@@ -107,6 +116,14 @@ window.ContentSearch = (() => {
       if (lbId !== rec.id || !box.isConnected) return;
       const label = data.label;
       if (data.current) { button.textContent = 'Indexed · up to date'; button.disabled = true; }
+      if (spoken) {
+        FilePreviews.setTranscript(els.lbStage, label?.transcript);
+        if (!data.current && !label?.transcript && els.lbStage.querySelector('.recording-reader')) {
+          els.lbStage.querySelector('.recording-action')?.remove();
+          button.classList.add('recording-action');
+          els.lbStage.querySelector('.recording-reader').append(button);
+        } else els.lbStage.querySelector('.recording-action')?.remove();
+      }
       if (label && rec.kind !== 'document') {
         els.lbMeta.querySelector('.m-ai')?.remove();
         const description = document.createElement('p'); description.textContent = label.caption || label.summary || ''; box.append(description);
@@ -118,11 +135,19 @@ window.ContentSearch = (() => {
         }
       }
       if (rec.kind === 'document') {
-        const preview = document.createElement('div'); preview.className = 'document-preview';
-        const heading = document.createElement('h3'); heading.textContent = rec.docName || 'Document'; preview.append(heading);
-        const text = document.createElement('pre'); text.textContent = label?.chunks?.map(c => (c.page ? `Page ${c.page}\n` : c.section ? c.section + '\n' : '') + c.text).join('\n\n') || 'This document has not been indexed yet. Index it to read and search its contents here.';
-        preview.append(text); els.lbStage.replaceChildren(preview);
-        if (hit?.excerpt) { const match = document.createElement('blockquote'); match.textContent = `Search match${hit.page ? ' · page ' + hit.page : ''}: ${hit.excerpt}`; preview.insertBefore(match, text); }
+        if (hit?.excerpt) { const match = document.createElement('p'); match.textContent = `Search match${hit.page ? ' · page ' + hit.page : ''}: ${hit.excerpt}`; box.append(match); }
+        if (label?.chunks?.some(chunk => chunk.text)) {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary'); summary.textContent = 'Indexed text';
+          details.append(summary);
+          details.ontoggle = () => {
+            if (!details.open || details.querySelector('p')) return;
+            const text = document.createElement('p'); text.className = 'document-words'; text.dir = 'auto';
+            text.textContent = label.chunks.map(c => (c.page ? `Page ${c.page}\n` : c.section ? c.section + '\n' : '') + c.text).join('\n\n');
+            details.append(text);
+          };
+          box.append(details);
+        }
         if (label?.truncated || label?.unreadPages) { const note = document.createElement('p'); note.textContent = 'Partial index. Raise the PDF page or scanned-page limits in AI settings to read more.'; box.append(note); }
       }
       if (label?.frames?.length) {
@@ -136,5 +161,5 @@ window.ContentSearch = (() => {
     } catch (e) { const note = document.createElement('p'); note.textContent = 'Content details unavailable: ' + e.message; box.append(note); }
   }
   refresh(); setInterval(() => { if (currentView === 'media' || lastRunning) refresh(); }, 5000);
-  return { query, current: q => q === term && !!term, matches: id => hits.has(id), score: id => hits.get(id)?.score || 0, decorate, viewer, refresh };
+  return { query, current: q => q === term && !!term, matches: id => hits.has(id), hitFor: id => F.q === term ? hits.get(id) : null, score: id => hits.get(id)?.score || 0, decorate, viewer, refresh };
 })();

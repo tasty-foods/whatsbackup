@@ -232,11 +232,14 @@ function createApp() {
   // by the desktop shell (or sharp, from source), so the grid never shows a
   // placeholder for a clip that can be decoded.
   const imaging = require('./imaging');
+  const previewFormat = require('../public/preview-format');
   app.get(['/api/thumbnail/:id', '/thumb/:id'], async (req, res) => {
     const rec = store.get(req.params.id);
-    if (!rec || !['image', 'sticker', 'video'].includes(rec.kind)) return res.status(404).end();
+    const document = rec?.kind === 'document' && ['pdf', 'image', 'video'].includes(previewFormat.of(rec));
+    if (!rec || (!document && !['image', 'sticker', 'video'].includes(rec.kind))) return res.status(404).end();
     try {
-      let file = await require('./content/files').thumbnail(rec);
+      const large = document && previewFormat.of(rec) === 'image' && req.query.size === 'large';
+      let file = await require('./content/files').thumbnail(rec, large);
       if (!file && rec.kind === 'video') {
         const local = await require('./backup').localPathFor(rec);
         if (local) { try { file = await imaging.thumbnail(rec, local); } catch (_) { file = null; } }
@@ -244,7 +247,39 @@ function createApp() {
       if (!file) return res.type('svg').set('Cache-Control', 'no-cache').send('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="300"><rect width="440" height="300" fill="#20392e"/><path d="m202 117 53 33-53 33z" fill="#acc5b5"/></svg>');
       res.set('Cache-Control', 'private, max-age=86400').sendFile(file);
     }
-    catch (_) { res.redirect('/media/images/' + encodeURIComponent(rec.filename)); }
+    catch (_) {
+      if (document) return res.status(422).set('Cache-Control', 'no-store').end();
+      res.redirect('/media/images/' + encodeURIComponent(rec.filename));
+    }
+  });
+  app.use('/pdfjs', express.static(path.join(cfg.PUBLIC_DIR, '..', 'node_modules', 'pdfjs-dist'), { index: false }));
+  app.get('/api/media/:id/pdf', async (req, res) => {
+    const rec = store.get(req.params.id);
+    if (rec?.kind !== 'document' || previewFormat.of(rec) !== 'pdf' || !safeName(rec.filename)) return res.status(404).end();
+    try {
+      const file = await require('./backup').localPathFor(rec);
+      if (!file) return res.status(404).end();
+      res.type('application/pdf').set({ 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'" }).sendFile(file);
+    } catch (_) { res.status(404).end(); }
+  });
+  app.get('/api/media/:id/document-preview', async (req, res) => {
+    const rec = store.get(req.params.id);
+    if (rec?.kind !== 'document' || !safeName(rec.filename)) return res.status(404).json({ error: 'File not found.' });
+    const compact = req.query.compact === '1';
+    let reason = 'This file format has no inline preview.';
+    if (['text', 'sheet'].includes(previewFormat.of(rec))) {
+      try {
+        const data = await require('./content/files').documentPreview(rec, compact);
+        return res.set('Cache-Control', 'private, max-age=300').json(data);
+      } catch (error) { reason = error.message; }
+    }
+    let label;
+    try { label = ai.store.getLabel('document', rec.id)?.label; } catch { /* The original-file error still applies if the index is unavailable. */ }
+    const chunks = (label?.chunks || []).filter(chunk => chunk.text?.trim());
+    if (!chunks.length && label?.text_excerpt) chunks.push({ text: label.text_excerpt });
+    res.set('Cache-Control', 'no-store');
+    if (!chunks.length) return res.status(422).json({ error: reason });
+    res.json({ chunks: compact ? [{ text: chunks[0].text.slice(0, 500) }] : chunks, truncated: !!label.truncated, savedText: true });
   });
   app.get('/media/files/:name', (req, res) => serveFrom([cfg.FILES_DIR], 'file')(req, res));
   app.get('/media/status/:name', (req, res) => serveFrom([require('./status/renderer').STATUS_DIR])(req, res));

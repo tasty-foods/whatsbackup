@@ -123,12 +123,13 @@ function tile(r) {
         <div class="mutehint" title="Muted while previewing — click to open it with sound">🔇</div>
       </div>${fin}${badge}${cap}`;
   } else {
-    const name = r.docName || decodeURIComponent((r.serve || '').split('/').pop() || '');
+    const name = LibraryOrder.filename(r);
     const l = lbl && lbl.label;
     const title = l && (l.summary || (l.title && l.title !== name)) ? `<div class="filetitle">${escapeHtml((l.title && l.title !== name ? l.title : '') || String(l.summary || '').slice(0, 90))}</div>` : '';
     el.innerHTML = `<div class="filetile"><div class="fileicon">${KIND_ICON[r.kind] || '📎'}</div>
         <div class="filename">${escapeHtml(name)}</div>
-        <div class="filekind">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}${l && l.doc_type && l.doc_type !== 'other' ? ' · ' + escapeHtml(l.doc_type) : ''}${l && l.transcript ? ' · transcribed' : ''}</div>${title}</div>${fin}${badge}${cap}`;
+        <div class="filekind">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}${l && l.doc_type && l.doc_type !== 'other' ? ' · ' + escapeHtml(l.doc_type) : ''}</div>${title}</div>${fin}${badge}${cap}`;
+    FilePreviews.decorateCard(el, r, l);
   }
   el.addEventListener('click', (event) => { if (event.target.closest('.tile-favorite,.tile-select')) return; event.preventDefault(); openLightbox(r); });
   if (window.Workspace) window.Workspace.decorateTile(el, r);
@@ -236,6 +237,7 @@ function render(all) {
   if (typeof sortRecords === 'function') sortRecords(filteredCache);
   if (typeof updateFilterCount === 'function') updateFilterCount(filteredCache.length, allItems.length);
   if (tileVideoIO) tileVideoIO.disconnect();
+  FilePreviews.resetCards();
   els.gallery.querySelectorAll('video').forEach(video => { video.pause(); video.removeAttribute('src'); video.load(); });
   els.gallery.innerHTML = '';
   renderedCount = 0; lastDayRendered = null; sentinel = null;
@@ -312,11 +314,15 @@ function showCurrent() {
   const i = currentIndex();
   const r = i >= 0 ? filteredCache[i] : (lbRecord && lbRecord.id === lbId ? lbRecord : null);
   if (!r) return;
+  FilePreviews.layout(r);
   els.lbStage.innerHTML = '';
+  const lbl = typeof AI !== 'undefined' ? AI.labelFor(r.id) : null;
+  const l = lbl && lbl.label;
   let el;
   if (r.kind === 'image' || r.kind === 'sticker') { el = document.createElement('img'); el.src = r.serve; el.alt = r.caption || r.docName || `${r.chat || 'Saved'} photo`; }
   else if (r.kind === 'video') { el = document.createElement('video'); el.src = r.serve; el.controls = true; el.autoplay = true; el.playsInline = true; }
-  else if (r.kind === 'voice' || r.kind === 'audio') { el = document.createElement('audio'); el.src = r.serve; el.controls = true; el.autoplay = true; }
+  else if (FilePreviews.isRecording(r)) el = FilePreviews.recording(r, l);
+  else if (r.kind === 'document') el = FilePreviews.documentViewer(r, window.ContentSearch?.hitFor(r.id));
   else {
     el = document.createElement('div');
     el.className = 'lb-file';
@@ -332,8 +338,6 @@ function showCurrent() {
   const cloudTag = typeof Backup !== 'undefined' && Backup.configured()
     ? (Backup.onlyHere().has(r.id) ? ' · <span class="tag warn">⚠ On this PC only</span>' : ' · <span class="tag ok">☁ In cloud folder</span>')
     : '';
-  const lbl = typeof AI !== 'undefined' ? AI.labelFor(r.id) : null;
-  const l = lbl && lbl.label;
   const aiBlock = l ? `<span class="m-ai">${escapeHtml(l.title && l.title !== (r.docName || '') ? l.title + ' — ' : '')}${escapeHtml(String(l.summary || l.caption || '').slice(0, 400))}
       ${(l.tags || []).slice(0, 6).map((t) => `<em>${escapeHtml(t)}</em>`).join('')}
       ${l.text_in_image ? `<span class="m-ocr">reads: “${escapeHtml(String(l.text_in_image).slice(0, 120))}”</span>` : ''}
@@ -395,7 +399,7 @@ async function fillLightboxExtra(r) {
     const facts = [l.kind && l.kind !== 'other' && l.kind !== 'photo' ? `<b>Kind:</b> ${escapeHtml(l.kind)}` : '', l.people ? `<b>People:</b> ${l.people}` : '', l.version_hint ? `<b>Version mark:</b> ${escapeHtml(l.version_hint)}` : '', l.quality ? `<b>Quality:</b> ${'★'.repeat(l.quality)}` : ''].filter(Boolean);
     if (facts.length) bits.push(`<span class="m-doc">${facts.join(' &nbsp; ')}</span>`);
   }
-  if (l.transcript) bits.push(`<span class="m-transcript">${escapeHtml(l.transcript)}</span>`);
+  if (l.transcript && !FilePreviews.isRecording(r)) bits.push(`<span class="m-transcript">${escapeHtml(l.transcript)}</span>`);
   if (Array.isArray(l.action_items) && l.action_items.length) bits.push(`<span class="m-doc"><b>To do:</b> ${escapeHtml(l.action_items.join(' · '))}</span>`);
   if (d.set) bits.push(`<span class="m-set">One of ${d.set.members} versions${d.set.status === 'suggested' ? ' — the AI suggests ' + (d.set.suggestedId === r.id ? 'this one' : 'another one') : d.set.status === 'kept' ? ' — decided' : ''}. <a href="#" id="lb-open-set">See the set</a></span>`);
   box.innerHTML = bits.join('');
@@ -419,7 +423,7 @@ document.addEventListener('keydown', (e) => {
   if (els.lightbox.classList.contains('hidden')) return;
   if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); return; }
   if (e.key === 'Tab') {
-    const items = [...els.lightbox.querySelectorAll('button,a[href],input,select,video[controls],audio[controls]')].filter(el => !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    const items = [...els.lightbox.querySelectorAll('button,a[href],input,select,iframe,[tabindex="0"],video[controls],audio[controls]')].filter(el => !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
     if (e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items.at(-1)?.focus(); }
     else if (!e.shiftKey && document.activeElement === items.at(-1)) { e.preventDefault(); items[0]?.focus(); }
   }

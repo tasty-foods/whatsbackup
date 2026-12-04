@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDF preview</title>
+  <link rel="stylesheet" href="/pdfjs/web/pdf_viewer.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #323835; color: #edf2ee; font: 14px system-ui, sans-serif; }
+    #tools { flex: none; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 6px; background: #253129; }
+    button, input { font: inherit; color: inherit; background: #39483e; border: 1px solid #647568; border-radius: 4px; padding: 3px 8px; }
+    button { cursor: pointer; }
+    button:disabled { opacity: .45; cursor: default; }
+    :focus-visible { outline: 2px solid #abd5ac; outline-offset: 1px; }
+    #page { width: 4em; text-align: center; }
+    #zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+    main { flex: 1; position: relative; min-height: 0; }
+    #scroll { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; }
+    #message, #password { position: relative; padding: 16px; text-align: center; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="tools" role="toolbar" aria-label="PDF pages and zoom" hidden>
+    <button id="previous" aria-label="Previous PDF page">‹</button>
+    <label>Page <input id="page" type="number" min="1" value="1"></label>
+    <span id="count"></span>
+    <button id="next" aria-label="Next PDF page">›</button>
+    <button id="out" aria-label="Zoom out">−</button><span id="zoom"></span><button id="in" aria-label="Zoom in">+</button>
+    <button id="fit">Fit width</button>
+  </div>
+  <main>
+    <div id="scroll" tabindex="0" aria-label="PDF pages"><div class="pdfViewer"></div></div>
+    <p id="message" role="status">Opening PDF…</p>
+    <form id="password" hidden><label>PDF password <input id="secret" type="password" autocomplete="off"></label> <button>Open PDF</button></form>
+  </main>
+  <script type="module" src="/pdf-preview.mjs"></script>
+</body>
+</html>

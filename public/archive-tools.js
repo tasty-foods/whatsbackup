@@ -2,7 +2,13 @@
 window.ArchiveTools=(()=>{
   const $=id=>document.getElementById(id),post=(url,body={})=>requestJson(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const toast=message=>Workspace.toast(message);
-  function fileType(rec){const name=rec.docName||rec.filename||'';return /\.pdf$/i.test(name)?'pdf':/\.(xlsx?|ods|csv|tsv)$/i.test(name)?'sheets':/\.(docx?|odt|rtf|txt|md)$/i.test(name)?'text':['audio','voice'].includes(rec.kind)?'audio':'other';}
+  function fileType(rec) {
+    if (FilePreviews.isRecording(rec)) return 'audio';
+    const format = PreviewFormat.of(rec);
+    if (format === 'sheet') return 'sheets';
+    if (format === 'file' && /\.doc$/i.test(LibraryOrder.filename(rec))) return 'text';
+    return ['pdf', 'text', 'audio'].includes(format) ? format : 'other';
+  }
   const nav=document.createElement('button');nav.id='nav-documents';nav.dataset.v='documents';nav.innerHTML='<span aria-hidden="true">▤</span><span>Documents &amp; files</span>';nav.setAttribute('aria-label','Documents & files');
   document.querySelector('#viewtoggle [data-v="media"]').after(nav);
   const files=document.createElement('section');files.id='document-file-tools';files.className='archive-tool-card hidden';files.setAttribute('aria-label','Document tools');

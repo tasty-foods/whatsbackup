@@ -1,5 +1,10 @@
 # WhatsBackUp
 
+Version 2.4.5 shows PDF pages, spreadsheet cells and document contents directly in
+Documents & files. Open a PDF at fit width, zoom or scroll through its pages, or
+switch worksheets in a workbook. Recordings with saved transcripts show an excerpt
+on the card and the complete text alongside playback.
+
 Version 2.4.4 makes the archive easier to browse. Home shows recent files, the Library
 has visible sorting and display controls, and chat search finds people by name.
 The Windows app, system tray and installer share the new WhatsBackUp monogram.
