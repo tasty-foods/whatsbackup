@@ -34,6 +34,8 @@ let probe = { at: 0, available: false };
 const known = new Map();              // id -> { on: boolean, at: ms }
 let nudgeTimer = null;
 let periodic = null;
+const arrivals = new Set();
+let pendingImportSweep = false;
 
 const log = (...a) => console.log('[backup]', ...a);
 
@@ -144,21 +146,25 @@ async function readStatus({ ids = true } = {}) {
 
 // Copy everything that is only here, while the drive is there. Never moves,
 // never deletes: a second copy is the point.
-async function sweep({ reason = 'manual' } = {}) {
+async function sweep({ reason = 'manual', ids = null } = {}) {
   if (state.running) return { ok: false, error: 'already running' };
   if (cfg.CLOUD_ORGANIZING) return { ok:false,error:'Cloud folders are being organized. Try backup again afterward.' };
   if (!cfg.CLOUD_ROOT) return { ok: false, error: 'no cloud folder set' };
   state.running = true;
   probe.at = 0;
-  if (!await available()) { state.running = false; return { ok: false, error: 'cloud folder not reachable' }; }
-  known.clear();
-  state.running = true; state.startedAt = Date.now(); state.finishedAt = null;
-  state.copied = 0; state.failed = 0; state.bytes = 0; state.lastError = null;
-  const hidden = store.hiddenIds();
-  const recs = store.listRecords({}).filter((r) => !hidden.has(r.id) && !r.sample);
-  let i = 0;
+  let started = false;
   try {
+    if (!await available()) return { ok: false, error: 'cloud folder not reachable' };
+    started = true;
+    if (ids) for (const id of ids) known.delete(id);
+    else known.clear();
+    state.startedAt = Date.now(); state.finishedAt = null;
+    state.copied = 0; state.failed = 0; state.bytes = 0; state.lastError = null;
+    const hidden = store.hiddenIds();
+    const recs = ids ? [...ids].map(id => store.get(id)) : store.listRecords({});
+    let i = 0;
     for (const r of recs) {
+      if (!r || r.sample || hidden.has(r.id)) continue;
       if (await onCloud(r)) continue;
       const src = await localPathFor(r);
       const dst = cloudPathFor(r);
@@ -190,20 +196,35 @@ async function sweep({ reason = 'manual' } = {}) {
       if (++i % 25 === 0) await new Promise((res) => setImmediate(res));
     }
   } finally {
-    state.running = false; state.finishedAt = Date.now(); state.lastSweepAt = Date.now();
-    probe.at = 0;                                 // re-probe next time
+    state.running = false;
+    if (started) { state.finishedAt = Date.now(); state.lastSweepAt = state.finishedAt; probe.at = 0; }
+    scheduleNudge();
   }
   if (state.copied || state.failed) log(`sweep (${reason}): ${state.copied} copied, ${state.failed} failed${state.lastError ? ' — ' + state.lastError : ''}`);
   return { ok: true, copied: state.copied, failed: state.failed, bytes: state.bytes };
 }
 
-// Called after something new is saved. Captures arrive in bursts, so wait for
-// the burst to end and sweep once.
-function nudge() {
+// Check just the new files shortly after capture. The regular full sweep
+// still repairs older missing copies and catches up after an offline drive.
+function scheduleNudge() {
+  if (nudgeTimer || state.running || (!pendingImportSweep && !arrivals.size)) return;
+  nudgeTimer = setTimeout(() => {
+    nudgeTimer = null;
+    if (state.running) return; // the running sweep schedules these files afterward
+    const ids = pendingImportSweep ? null : new Set(arrivals);
+    const reason = pendingImportSweep ? 'imported items' : 'new items';
+    pendingImportSweep = false;
+    arrivals.clear();
+    return sweep({ reason, ids }).catch(error => log('could not check new files:', error.message));
+  }, NUDGE_DELAY_MS);
+  nudgeTimer.unref?.();
+}
+
+function nudge(record) {
   if (!cfg.CLOUD_ROOT) return;
-  clearTimeout(nudgeTimer);
-  nudgeTimer = setTimeout(() => { sweep({ reason: 'new items' }); }, NUDGE_DELAY_MS);
-  if (nudgeTimer.unref) nudgeTimer.unref();
+  if (record) arrivals.add(record.id);
+  else pendingImportSweep = true;
+  scheduleNudge();
 }
 
 function init() {

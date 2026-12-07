@@ -6,31 +6,60 @@ const crypto = require('node:crypto');
 const cfg = require('../config');
 const settings = require('../settings');
 const PreviewFormat = require('../../public/preview-format');
-// Separate small thumbnail queue: a slow cloud video never holds up the library.
+// Keep readers warm while browsing or indexing in bursts, then release their
+// V8 heaps and decoders. An unreferenced worker alone still occupies memory.
+const READER_IDLE_MS = 15000;
 function lane(timeout) {
-  let worker, busy = false, sequence = 0;
+  let worker, active, idleTimer, sequence = 0;
   const queue = [];
+
+  function finish(error, result) {
+    const job = active;
+    clearTimeout(job.timer);
+    active = null;
+    if (error) job.reject(error); else job.resolve(result);
+    next();
+  }
+  function retire(current, error) {
+    if (worker !== current) return;
+    clearTimeout(idleTimer);
+    worker = null;
+    current.terminate().catch(() => {});
+    if (active) finish(error);
+  }
+  function spawn() {
+    const current = new Worker(path.join(__dirname, 'worker.js'));
+    current.on('message', message => {
+      if (worker === current && active?.id === message.id) {
+        finish(message.error ? new Error(message.error) : null, message.result);
+      }
+    });
+    current.on('error', error => retire(current, error));
+    current.once('exit', () => retire(current, new Error('File reader stopped. Retry this item.')));
+    return current;
+  }
   function next() {
-    if (busy || !queue.length) return;
-    busy = true;
-    const job = queue.shift();
-    worker ||= new Worker(path.join(__dirname, 'worker.js'));
-    worker.ref();
-    let timer;
-    const finish = (error, result, stopped = false) => {
-      clearTimeout(timer);
+    if (active) return;
+    if (!queue.length) {
+      if (worker) {
+        const current = worker;
+        current.unref();
+        idleTimer = setTimeout(() => retire(current), READER_IDLE_MS);
+        idleTimer.unref();
+      }
+      return;
+    }
+    clearTimeout(idleTimer);
+    active = { ...queue.shift(), id: ++sequence };
+    try {
+      worker ||= spawn();
       const current = worker;
-      current?.removeAllListeners('message'); current?.removeAllListeners('error'); current?.removeAllListeners('exit');
-      if (stopped) { worker = null; current?.terminate(); }
-      else current?.unref();
-      if (error) job.reject(error); else job.resolve(result);
-      busy = false; next();
-    };
-    worker.once('message', message => finish(message.error ? new Error(message.error) : null, message.result));
-    worker.once('error', error => finish(error, null, true));
-    worker.once('exit', () => finish(new Error('File reader stopped. Retry this item.'), null, true));
-    timer = setTimeout(() => finish(new Error('File reading timed out. Make cloud files available offline and retry.'), null, true), timeout);
-    worker.postMessage({ ...job.task, id: ++sequence });
+      current.ref();
+      active.timer = setTimeout(() => retire(current, new Error('File reading timed out. Make cloud files available offline and retry.')), timeout);
+      current.postMessage({ ...active.task, id: active.id });
+    } catch (error) {
+      if (worker) retire(worker, error); else finish(error);
+    }
   }
   return task => new Promise((resolve, reject) => { queue.push({ task, resolve, reject }); next(); });
 }
@@ -60,7 +89,9 @@ async function documentPreview(rec, compact) {
   if (!pending.has(key)) {
     const run = compact ? documentCards : documentReader;
     pending.set(key, run({ ...rec, dirs: dirsFor(rec), action: 'document-preview', compact, ocrPages: 0 }).then(result => {
-      if (compact) {
+      // Embedded covers are already cached by the dashboard's HTTP response.
+      // Keep just the small text/cell excerpts in the capture engine.
+      if (compact && !result.cover) {
         if (excerpts.size >= 512) excerpts.delete(excerpts.keys().next().value);
         excerpts.set(key, result);
       }

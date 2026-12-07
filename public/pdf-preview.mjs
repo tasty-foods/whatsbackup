@@ -55,6 +55,7 @@ const loading = getDocument({
   wasmUrl: '/pdfjs/wasm/', iccUrl: '/pdfjs/iccs/', isEvalSupported: false,
 });
 loading.onPassword = (unlock, reason) => {
+  document.documentElement.dataset.protected = 'true';
   node('message').textContent = reason === PasswordResponses.INCORRECT_PASSWORD ? 'That password didn’t unlock the PDF.' : 'This PDF is password protected.';
   node('password').hidden = false;
   node('secret').focus();

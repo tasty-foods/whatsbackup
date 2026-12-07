@@ -23,25 +23,60 @@ function clock() {
   }
   return { setTimeout, clearTimeout, advance, settle };
 }
-function harness(t) {
+function harness(t, { hiddenLaunch = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsbackup-shutdown-'));
   t.after(() => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('whatsbackup-shutdown-')); fs.rmSync(root, { recursive: true, force: true }); });
   const app = new EventEmitter(), timer = clock(); let quits = 0, starts = 0;
   Object.assign(app, { isPackaged: true, getVersion: () => '2.2.0', setPath() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => true, whenReady: () => ({ then() {} }), quit: () => { quits++; }, exit() {} });
+  const windows = [];
+  class TestWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.visible = this.minimized = this.destroyed = false;
+      this.snapshot = null;
+      this.scripts = [];
+      this.webContents = {
+        getURL: () => this.url,
+        setWindowOpenHandler() {}, setFrameRate() {},
+        executeJavaScript: async code => {
+          this.scripts.push(code);
+          if (code === 'window.DashboardResume?.snapshot()') return this.snapshot;
+          if (options.webPreferences.offscreen) return ['YQ=='];
+        },
+      };
+      windows.push(this);
+    }
+    async loadURL(url) { this.url = url; this.emit('ready-to-show'); }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    isMinimized() { return this.minimized; }
+    isMaximized() { return this.maximized || false; }
+    getNormalBounds() { return { x: 35, y: 50, width: 1100, height: 800 }; }
+    maximize() { this.maximized = true; }
+    show() { this.visible = true; this.emit('show'); }
+    minimize() { this.minimized = true; this.emit('minimize'); }
+    restore() { this.minimized = false; this.emit('restore'); }
+    hide() { this.visible = false; this.emit('hide'); }
+    focus() {}
+    destroy() { this.destroyed = true; this.emit('closed'); }
+    close() { this.emit('close', { preventDefault() {} }); }
+  }
   const directory = path.resolve(__dirname, '../electron');
   const context = vm.createContext({
     module: { exports: {} }, __dirname: directory, console, Buffer, URL,
-    process: { env: { LOCALAPPDATA: root }, resourcesPath: root, argv: [] },
+    process: { env: { LOCALAPPDATA: root }, resourcesPath: root, argv: hiddenLaunch ? ['--hidden'] : [] },
     setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout, setInterval: timer.setTimeout, setImmediate,
     countStart: () => { starts++; },
-    require: name => name === 'electron' ? { app, ipcMain: { handle() {} }, Notification: { isSupported: () => false } }
+    require: name => name === 'electron' ? { app, BrowserWindow: TestWindow, nativeImage: { createEmpty() {}, createFromPath() {} }, ipcMain: { handle() {} }, Notification: { isSupported: () => false } }
       : name === './updates' ? require('../electron/updates') : name === './migrate' ? { findOldInstall: () => null }
-      : name.endsWith('src' + path.sep + 'settings.js') ? { read: () => ({}) } : require(name),
+      : name.endsWith('src' + path.sep + 'settings.js') ? { read: () => ({ startMinimized: hiddenLaunch, closeToTray: true }) } : require(name),
   });
   vm.runInContext(fs.readFileSync(path.join(directory, 'main.js'), 'utf8') + `
     startEngine = () => countStart();
     module.exports = {
       stop: stopEngine, restart: restartEngine,
+      openWindow, engineListening, extractFrames,
       setChild(value) { child = value; value.on('exit', () => { if (child === value) child = null; }); },
       state() { return { suspended, quitting }; }
     };
@@ -49,7 +84,7 @@ function harness(t) {
   const child = new EventEmitter(), sent = []; let kills = 0;
   child.postMessage = message => { sent.push(message); }; child.kill = () => { kills++; return true; };
   context.module.exports.setChild(child);
-  return { ...context.module.exports, app, child, sent, timer, kills: () => kills, quits: () => quits, starts: () => starts };
+  return { ...context.module.exports, app, child, sent, timer, windows, kills: () => kills, quits: () => quits, starts: () => starts };
 }
 
 test('desktop shutdown waits for the engine prepared-stop reply before killing, then waits for exit and profile release', async t => {
@@ -84,6 +119,70 @@ test('desktop restart deduplicates requests and launches only after engine exit 
   h.child.emit('message', { type: 'prepared-stop' }); await h.timer.advance(3000); assert.equal(h.starts(), 0);
   h.child.emit('exit', 0); await h.timer.advance(1499); assert.equal(h.starts(), 0);
   await h.timer.advance(1); await first; assert.equal(h.starts(), 1); assert.equal(h.state().suspended, false);
+});
+
+test('tray startup and background engine restarts avoid loading a dashboard until requested', t => {
+  const h = harness(t, { hiddenLaunch: true });
+  h.engineListening(8788);
+  h.engineListening(8788);
+  assert.equal(h.windows.length, 0);
+  h.openWindow();
+  assert.equal(h.windows.length, 1);
+  assert.equal(h.windows[0].visible, true);
+});
+
+test('closing to the tray releases an idle dashboard and restores the window and browsing state', async t => {
+  const h = harness(t);
+  h.engineListening(8788);
+  const first = h.windows[0];
+  first.snapshot = { view: 'media', y: 400 };
+  first.maximize();
+  first.close();
+  await h.timer.advance(29999);
+  assert.equal(first.isDestroyed(), false);
+  await h.timer.advance(1);
+  assert.equal(first.isDestroyed(), true);
+  assert.equal(h.kills(), 0);
+  h.engineListening(8788);
+  assert.equal(h.windows.length, 1);
+  h.openWindow();
+  await h.timer.settle();
+  const reopened = h.windows[1];
+  assert.equal(reopened.options.x, 35);
+  assert.equal(reopened.isMaximized(), true);
+  assert.deepEqual(reopened.scripts, ['window.DashboardResume?.restore({"view":"media","y":400})']);
+});
+
+test('minimized dashboard retains playback or pending work and a reopened window cancels pending retirement', async t => {
+  const h = harness(t);
+  h.engineListening(8788);
+  const w = h.windows[0];
+  w.snapshot = { stayOpen: true };
+  w.minimize();
+  await h.timer.advance(30000);
+  assert.equal(w.isDestroyed(), false);
+  let resolveSnapshot;
+  w.snapshot = new Promise(resolve => { resolveSnapshot = resolve; });
+  await h.timer.advance(30000);
+  h.openWindow();
+  resolveSnapshot({ view: 'home' });
+  await h.timer.settle();
+  assert.equal(w.isDestroyed(), false);
+  assert.equal(w.isMinimized(), false);
+  assert.equal(h.windows.length, 1);
+});
+
+test('hidden frame decoder is reused within a burst and disposed when idle', async t => {
+  const h = harness(t, { hiddenLaunch: true });
+  const first = await h.extractFrames(__filename, 1, 400);
+  assert.equal(Buffer.from(first[0]).toString(), 'a');
+  await h.timer.advance(4000);
+  await h.extractFrames(__filename, 1, 400);
+  await h.timer.advance(4999);
+  assert.equal(h.windows.length, 1);
+  assert.equal(h.windows[0].isDestroyed(), false);
+  await h.timer.advance(1);
+  assert.equal(h.windows[0].isDestroyed(), true);
 });
 
 test('quitting prevents the first native quit until preparation completes and suppresses an already requested restart', async t => {

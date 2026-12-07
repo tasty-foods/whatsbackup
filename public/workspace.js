@@ -224,9 +224,9 @@ window.Workspace = (() => {
     try {
       const [settings,data]=await Promise.all([requestJson('/api/settings'),requestJson('/api/library')]);
       applyPreferences(settings.settings);setLibrary(data);ready=true;
-      if(currentView==='overview')setView(preferences.uiStartView);
+      if(currentView==='overview' && !window.DashboardResume?.restoring())setView(preferences.uiStartView);
     }catch(error){toast('Some workspace preferences could not load: '+error.message);}
   }
-  init();
-  return {toast,refreshFileActions:updateSelection,applyPreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready};
+  const whenReady = init();
+  return {toast,refreshFileActions:updateSelection,applyPreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
 })();

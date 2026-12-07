@@ -31,8 +31,10 @@ window.ArchiveTools=(()=>{
   $('duplicates-stop').onclick=async()=>{try{await post('/api/cleanup/exact/stop');await refreshDuplicates();}catch(e){toast(e.message);}};
   async function refreshDuplicates(){try{const s=await requestJson('/api/cleanup/exact');$('duplicates-scan').disabled=s.running;$('duplicates-stop').classList.toggle('hidden',!s.running);$('duplicates-progress').textContent=s.running?`Reading ${s.processed||0} of ${s.total||0} files…`:s.phase==='idle'?'Choose Find exact duplicates to compare complete files.':`Last scan: ${s.groups?.length||0} ${s.groups?.length===1?'group':'groups'} of identical files${s.cancelled?' · scan stopped':''}. Review extra copies below.`;if(wasScanning&&!s.running)$('cl-refresh').click();wasScanning=s.running;}catch(_) {}}
   const loadCloudOptions=async()=>{try{const s=await requestJson('/api/settings');$('cloud-layout').value=s.settings.cloudLayout||'source-date';}catch(_) {}};
-  $('open-settings').addEventListener('click',loadCloudOptions);document.querySelector('#settabs [data-t="storage"]').addEventListener('click',loadCloudOptions);
-  setInterval(()=>{if(document.hidden)return;if(currentView==='cleanup'||wasScanning)refreshDuplicates();if(!$('settings').classList.contains('hidden'))refreshCloud();},2500);
-  refreshCloud();
+  const storagePane = document.querySelector('[data-pane="storage"]');
+  function storageVisible() { return !$('settings').classList.contains('hidden') && !storagePane.classList.contains('hidden'); }
+  $('open-settings').addEventListener('click', () => { if (storageVisible()) { loadCloudOptions(); refreshCloud(); } });
+  document.querySelector('#settabs [data-t="storage"]').addEventListener('click', () => { loadCloudOptions(); refreshCloud(); });
+  pollWhenVisible(() => { if(currentView==='cleanup'||wasScanning)refreshDuplicates();if(storageVisible())refreshCloud(); }, 2500);
   return {fileType};
 })();

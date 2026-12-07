@@ -1,5 +1,11 @@
 # WhatsBackUp
 
+Version 2.4.6 uses less memory in the system tray. After 30 seconds hidden or
+minimized, the idle dashboard closes and restores your browsing view when you
+reopen it. Capture, notifications and scheduled work continue. The app also
+releases idle file readers and checks new cloud copies without rescanning the
+whole archive after every capture.
+
 Version 2.4.5 shows PDF pages, spreadsheet cells and document contents directly in
 Documents & files. Open a PDF at fit width, zoom or scroll through its pages, or
 switch worksheets in a workbook. Recordings with saved transcripts show an excerpt

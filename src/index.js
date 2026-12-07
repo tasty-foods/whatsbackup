@@ -105,11 +105,13 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   }, 600000);
 
   // Reflect cloud-drive drops/reappearance in the UI health status.
-  setInterval(async () => {
-    if (cfg.recheckCloud && await cfg.recheckCloud()) {
-      console.log('[cloud] availability changed → ' + (cfg.CLOUD_AVAILABLE ? 'available' : 'UNAVAILABLE'));
-    }
-  }, 15000);
+  if (cfg.CLOUD_CONFIGURED) {
+    setInterval(async () => {
+      if (await cfg.recheckCloud()) {
+        console.log('[cloud] availability changed → ' + (cfg.CLOUD_AVAILABLE ? 'available' : 'UNAVAILABLE'));
+      }
+    }, 15000).unref();
+  }
 });
 
 // Single-instance guard: if the dashboard is already running, don't start a

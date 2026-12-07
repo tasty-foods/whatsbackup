@@ -216,7 +216,7 @@ window.Connections = (() => {
       if (results[1].status === 'fulfilled') renderGmail(results[1].value); else note('gmail-status', 'Gmail status is unavailable. Update and restart the desktop app.', true);
     } finally { refreshing = false; }
   }
-  function start() { active = true; loadOptions(); refreshCounts(); refresh(); clearInterval(timer); timer = setInterval(() => { if (active) refresh(); }, 2500); }
+  function start() { if (active) return; active = true; loadOptions(); refreshCounts(); refresh(); timer = setInterval(() => { if (active) refresh(); }, 2500); }
   function stop() { active = false; clearInterval(timer); timer = null; if ($('gmail-client-secret')) $('gmail-client-secret').value = ''; }
   setupPhotos(); setupGmail();
   const shortcuts=document.createElement('nav');shortcuts.className='source-shortcuts row wrap';shortcuts.setAttribute('aria-label','Jump to a source');

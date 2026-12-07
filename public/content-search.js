@@ -14,7 +14,7 @@ window.ContentSearch = (() => {
   $('media-toolbar').after(panel, feedback);
   panel.querySelector('[data-settings-tab]').onclick = () => openSettingsTab('ai');
   const localButton = document.createElement('button'); localButton.className = 'btn'; localButton.textContent = 'Read document text locally'; localButton.title = 'No AI account or budget needed. Scanned pages can be added with AI later.'; $('content-index-run').after(localButton);
-  localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); refresh(); } catch (e) { Workspace.toast(e.message); } };
+  localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); else lastRunning = true; refresh(); } catch (e) { Workspace.toast(e.message); } };
   $('search').placeholder = 'Search files, chats or words inside…';
   $('search').setAttribute('aria-label', 'Search names and contents of saved files');
   const request = (url, body) => requestJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -42,7 +42,7 @@ window.ContentSearch = (() => {
   $('content-scope').onchange = () => query($('search').value);
   $('performance-check').onclick = async () => {
     const button = $('performance-check'); button.disabled = true;
-    try { const start = performance.now(), p = await requestJson('/api/performance'); $('performance-result').textContent = `Response: ${Math.round(performance.now() - start)} ms · engine delay: ${p.loopP95Ms} ms (95th percentile) · capture engine: ${p.engineMemoryMB} MB · PC memory free: ${(p.pcFreeMemoryMB / 1024).toFixed(1)} / ${(p.pcTotalMemoryMB / 1024).toFixed(1)} GB. Engine memory excludes the app window and source browsers.`; }
+    try { const start = performance.now(), p = await requestJson('/api/performance'); $('performance-result').textContent = `Sample: ${Math.round(performance.now() - start)} ms · engine delay: ${p.loopP95Ms} ms (95th percentile) · capture engine: ${p.engineMemoryMB} MB · PC memory free: ${(p.pcFreeMemoryMB / 1024).toFixed(1)} / ${(p.pcTotalMemoryMB / 1024).toFixed(1)} GB. Engine memory excludes the app window and source browsers.`; }
     catch (e) { $('performance-result').textContent = 'Could not measure: ' + e.message; }
     finally { button.disabled = false; }
   };
@@ -66,17 +66,20 @@ window.ContentSearch = (() => {
       $('content-index-run').textContent = s.paused ? 'Resume indexing' : 'Build content index';
       $('content-index-pause').disabled = !s.running && !s.jobs.queued;
       if (lastRunning && !working) {
-        await AI.loadLabels();
-        const open = lbId && (allItems.find(item => item.id === lbId) || lbRecord);
-        if (open && FilePreviews.isRecording(open)) {
-          els.lbMeta.querySelector('.content-viewer')?.remove();
-          viewer(open);
-        }
-        if (term) query(term);
+        await AI.loadLabels({ shared: true });
+        labelsChanged();
       }
       lastRunning = working;
     } catch (_) { $('content-coverage').textContent = 'Search index status unavailable · retrying'; }
     finally { statusBusy = false; }
+  }
+  function labelsChanged() {
+    const open = lbId && (allItems.find(item => item.id === lbId) || lbRecord);
+    if (open && FilePreviews.isRecording(open)) {
+      els.lbMeta.querySelector('.content-viewer')?.remove();
+      viewer(open);
+    }
+    if (term && currentView === 'media') query(term);
   }
   async function index(ids) {
     try {
@@ -160,6 +163,7 @@ window.ContentSearch = (() => {
       if (hit?.seconds != null) { const video = els.lbStage.querySelector('video'); if (video) { if (video.readyState) video.currentTime = hit.seconds; else video.addEventListener('loadedmetadata', () => { video.currentTime = hit.seconds; }, { once: true }); } }
     } catch (e) { const note = document.createElement('p'); note.textContent = 'Content details unavailable: ' + e.message; box.append(note); }
   }
-  refresh(); setInterval(() => { if (currentView === 'media' || lastRunning) refresh(); }, 5000);
-  return { query, current: q => q === term && !!term, matches: id => hits.has(id), hitFor: id => F.q === term ? hits.get(id) : null, score: id => hits.get(id)?.score || 0, decorate, viewer, refresh };
+  panel.addEventListener('toggle', () => { if (panel.open) refresh(); });
+  pollWhenVisible(() => { if ((currentView === 'media' && panel.open) || lastRunning) refresh(); }, 5000);
+  return { query, current: q => q === term && !!term, matches: id => hits.has(id), hitFor: id => F.q === term ? hits.get(id) : null, score: id => hits.get(id)?.score || 0, decorate, viewer, refresh, labelsChanged };
 })();

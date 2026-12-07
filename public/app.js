@@ -47,6 +47,10 @@ let lastDayRendered = null;
 let sentinel = null;
 let io = null;
 let newestTs = 0;
+let archiveRevision = null;
+let labelsRevision = null;
+let lastLabelRefresh = 0;
+let loadingItems = null;
 let lbId = null;           // id of the item currently open in the lightbox
 const CHUNK = 72;
 
@@ -182,7 +186,7 @@ function wireVideoPreview(el) {
     // A beat before starting, so sweeping the pointer across the grid doesn't
     // kick off a dozen downloads that are all abandoned immediately.
     hold = setTimeout(() => {
-      if (window.Workspace && !window.Workspace.videoPreview()) return;
+      if (document.hidden || (window.Workspace && !window.Workspace.videoPreview())) return;
       loadTileVideo(v);
       try { v.currentTime = 0; } catch (_) {}
       v.play().then(() => el.classList.add('previewing')).catch(() => {});
@@ -254,7 +258,6 @@ function render(all) {
   io = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting) && renderedCount < filteredCache.length) appendChunk();
   }, { rootMargin: '900px' });
-  appendChunk();
   fillViewport();
   if (window.Workspace) window.Workspace.onRender();
 }
@@ -294,7 +297,7 @@ let lightboxOpener = null;
 // count on finding the item in the filtered list: without this it opened
 // empty, beside the previous item's details and buttons.
 let lbRecord = null;
-function openLightbox(r) { lightboxOpener = document.activeElement; lbId = r.id; lbRecord = r; els.lightbox.classList.remove('hidden'); showCurrent(); els.lbClose.focus(); }
+function openLightbox(r, resumePage) { lightboxOpener = document.activeElement; lbId = r.id; lbRecord = r; els.lightbox.classList.remove('hidden'); showCurrent(resumePage); els.lbClose.focus(); }
 function closeLightbox() {
   const opener = lightboxOpener;
   els.lightbox.classList.add('hidden');
@@ -310,7 +313,7 @@ function closeLightbox() {
     }
   });
 }
-function showCurrent() {
+function showCurrent(resumePage) {
   const i = currentIndex();
   const r = i >= 0 ? filteredCache[i] : (lbRecord && lbRecord.id === lbId ? lbRecord : null);
   if (!r) return;
@@ -322,7 +325,7 @@ function showCurrent() {
   if (r.kind === 'image' || r.kind === 'sticker') { el = document.createElement('img'); el.src = r.serve; el.alt = r.caption || r.docName || `${r.chat || 'Saved'} photo`; }
   else if (r.kind === 'video') { el = document.createElement('video'); el.src = r.serve; el.controls = true; el.autoplay = true; el.playsInline = true; }
   else if (FilePreviews.isRecording(r)) el = FilePreviews.recording(r, l);
-  else if (r.kind === 'document') el = FilePreviews.documentViewer(r, window.ContentSearch?.hitFor(r.id));
+  else if (r.kind === 'document') el = FilePreviews.documentViewer(r, resumePage ? { page: resumePage } : window.ContentSearch?.hitFor(r.id));
   else {
     el = document.createElement('div');
     el.className = 'lb-file';
@@ -458,7 +461,11 @@ els.search.addEventListener('input', () => {
 });
 
 /* ---------- Data + live updates ---------- */
-async function loadState() {
+let stateReading = null;
+function loadState() {
+  return stateReading ||= readState().finally(() => { stateReading = null; });
+}
+async function readState() {
   try {
     const s = await requestJson('/api/state');
     lastStateSeen = s;                       // the backup card reads the link from here
@@ -467,16 +474,19 @@ async function loadState() {
     if (typeof showVersion === 'function') showVersion(s.version);
     const status = s.status;
     els.sub.title = s.lastError || '';
-    // An item can arrive carrying an older date than the newest one here — a
-    // Gemini picture dated by its file, say — and the incremental poll asks
-    // only for newer. When the engine's totals disagree with what is shown,
-    // fetch everything once rather than wait for a reload.
+    // Imports can add older files or change records without changing the count.
+    // The revision avoids rescanning and parsing the same archive while idle.
     const haveTotal = Number.isInteger(s.counts?.total);
     const haveNow = haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length;
     const wantNow = haveTotal ? s.counts.total : (s.counts?.images || 0) + (s.counts?.videos || 0);
-    if (s.counts && wantNow !== haveNow && !reloadingAll && typeof loadItems === 'function') {
-      reloadingAll = true;
-      loadItems(true).then(() => { renderSourceBar(); if (typeof Overview !== 'undefined' && currentView === 'overview') Overview.render(); }).finally(() => { reloadingAll = false; });
+    const changed = s.catalogRevision ? s.catalogRevision !== archiveRevision : s.counts && wantNow !== haveNow;
+    if (changed) {
+      loadItems(true).then(() => { renderSourceBar(); if (currentView === 'overview') Overview.render(); });
+    }
+    if (Number.isInteger(s.labelsRevision)) {
+      const revision = `${String(s.catalogRevision || '').split(':')[0]}:${s.labelsRevision}`;
+      if (labelsRevision === null) labelsRevision = revision;
+      else if (labelsRevision !== revision && Date.now() - lastLabelRefresh >= 20000) refreshArchiveLabels(revision);
     }
     if (status === 'ready') {
       els.link.classList.add('hidden');
@@ -500,15 +510,31 @@ async function loadState() {
   } catch (e) {
     els.sub.innerHTML = '<span class="dot bad"></span>Cannot reach the archive. Try opening the app again.';
     els.sub.title = '';
+    SourceOverview.noteState(null);
+    return null;
   }
-  if (typeof Backup !== 'undefined') Backup.noteState(lastStateSeen);
+  Backup.noteState(lastStateSeen);
+  SourceOverview.noteState(lastStateSeen);
+  return lastStateSeen;
 }
 
-async function loadItems(initial) {
+function loadItems(initial) {
+  if (loadingItems?.initial || (loadingItems && !initial)) return loadingItems.promise;
+  // An explicit full refresh must take precedence over an incremental poll.
+  const job = { initial };
+  const previous = loadingItems;
+  loadingItems = job;
+  return job.promise = Promise.resolve(previous?.promise).then(() => readItems(initial)).finally(() => {
+    if (loadingItems === job) loadingItems = null;
+  });
+}
+async function readItems(initial) {
   try {
     const url = initial ? '/api/list' : '/api/list?since=' + newestTs;
-    const rows = await requestJson(url);
+    let revision = null;
+    const rows = await requestJson(url, { readHeaders: headers => { revision = headers.get('X-Archive-Revision'); } });
     if (initial) {
+      archiveRevision = revision;
       allItems = rows;
       newestTs = allItems.length ? allItems[0].ts : 0;
       render(allItems);
@@ -566,16 +592,19 @@ function makeSourceCard(prefix, api, label) {
   const bStop = el(prefix + '-stop');
   const mediaNoun = prefix === 'gp' ? 'media files' : 'photos';
   if (!status) return { refresh() {}, start() {}, stop() {} };
-  let timer = null, lastImport = null;
+  let timer = null, lastImport = null, reading = false;
 
   const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : Math.round(m / 60) + " h ago"; };
   const inWhen = (ms) => { const m = Math.round((ms - Date.now()) / 60000); return m < 60 ? "in " + Math.max(1, m) + " min" : "in " + Math.round(m / 60) + " h"; };
   const span = (cls, text) => "<span class=" + String.fromCharCode(34) + cls + String.fromCharCode(34) + ">" + text + "</span>";
 
   async function refresh() {
+    if (document.hidden || reading) return;
     let s = null;
+    reading = true;
     try { s = await requestJson(api + '/state'); }
     catch (e) { status.textContent = 'Source status unavailable — try again shortly.'; return; }
+    finally { reading = false; }
     const busy = !!s.busy;
     let line;
     if (s.stopping) line = span('warn-text', '● Stopping import…');
@@ -629,7 +658,7 @@ function makeSourceCard(prefix, api, label) {
       lastImport = importAt;
     }
     clearTimeout(timer); timer = null;
-    if (busy) timer = setTimeout(refresh, 2500);
+    if (busy && modalTimer) timer = setTimeout(refresh, 2500);
   }
 
   const post = async (url) => {
@@ -645,7 +674,7 @@ function makeSourceCard(prefix, api, label) {
   });
 
   let modalTimer = null;
-  const start = () => { refresh(); clearInterval(modalTimer); modalTimer = setInterval(refresh, 8000); };
+  const start = () => { if (!modalTimer) { modalTimer = setInterval(refresh, 8000); refresh(); } };
   const stop = () => { clearInterval(modalTimer); modalTimer = null; clearTimeout(timer); timer = null; };
   return { refresh, start, stop };
 }
@@ -662,6 +691,7 @@ const CloudCard = (function () {
   let timer = null;
   const span = (cls, text) => "<span class=" + String.fromCharCode(34) + cls + String.fromCharCode(34) + ">" + text + "</span>";
   function refresh() {
+    if (document.hidden) return;
     const st = typeof Backup !== "undefined" ? Backup.status() : null;
     const d = typeof Backup !== "undefined" ? Backup.describe() : null;
     if (!st || !d) { status.innerHTML = span("muted", "\u25cf Checking\u2026"); return; }
@@ -678,13 +708,18 @@ const CloudCard = (function () {
     bSweep.textContent = sw.running ? "Working\u2026" : "Back up now";
     bOpen.disabled = !st.configured;
     clearTimeout(timer); timer = null;
-    if (sw.running) timer = setTimeout(async () => { await Backup.refresh(); refresh(); }, 3000);
+    if (sw.running && modalTimer) timer = setTimeout(async () => { if (!document.hidden) { await Backup.refresh(); refresh(); } }, 3000);
   }
   bSweep.addEventListener("click", async () => { bSweep.disabled = true; bSweep.textContent = "Working\u2026"; await Backup.sweep(); refresh(); });
   bOpen.addEventListener("click", () => { const st = Backup.status(); if (st && st.root && bridge) bridge.openPath(st.root); });
   bChange.addEventListener("click", () => { const tab = document.querySelector("#settabs [data-t=" + String.fromCharCode(34) + "storage" + String.fromCharCode(34) + "]"); if (tab) tab.click(); });
   let modalTimer = null;
-  const start = async () => { await Backup.refresh(); refresh(); clearInterval(modalTimer); modalTimer = setInterval(async () => { await Backup.refresh(); refresh(); }, 15000); };
+  const start = () => {
+    if (modalTimer) return;
+    const refreshCard = async () => { if (!document.hidden) { await Backup.refresh(); refresh(); } };
+    modalTimer = setInterval(refreshCard, 15000);
+    refreshCard();
+  };
   const stop = () => { clearInterval(modalTimer); modalTimer = null; clearTimeout(timer); timer = null; };
   return { refresh, start, stop };
 })();
@@ -928,7 +963,8 @@ function writeField(key, type, value) {
 }
 
 let settingsOpener = null;
-function openSettings() { if (!S.modal.classList.contains('hidden')) return; settingsOpener = document.activeElement; S.modal.classList.remove('hidden'); S.close.focus(); loadSettings(); if (typeof SourceCards !== 'undefined') SourceCards.forEach((c) => c.start()); if (typeof fillSourceWhere === 'function') fillSourceWhere(); }
+function openSettings() { if (!S.modal.classList.contains('hidden')) return; settingsOpener = document.activeElement; S.modal.classList.remove('hidden'); S.close.focus(); loadSettings(); if (S.tabs.querySelector('[data-t="connection"].active')) startSourceCards(); }
+function startSourceCards() { SourceCards.forEach(c => c.start()); fillSourceWhere(); }
 function closeSettings() { S.modal.classList.add('hidden'); if (typeof SourceCards !== 'undefined') SourceCards.forEach((c) => c.stop()); const opener = settingsOpener; requestAnimationFrame(() => { if (opener?.isConnected && document.activeElement === document.body) opener.focus(); }); }
 function openSettingsTab(name) {
   openSettings();
@@ -981,6 +1017,8 @@ S.tabs.addEventListener('click', (e) => {
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.t));
   S.save.classList.toggle('hidden', b.dataset.t === 'appearance');
   document.getElementById('appearance-save-hint').classList.toggle('hidden', b.dataset.t !== 'appearance');
+  if (b.dataset.t === 'connection') startSourceCards();
+  else SourceCards.forEach(c => c.stop());
   if (b.dataset.t === 'storage') loadStorage();
   if (b.dataset.t === 'ai') { AI.loadSettingsTab(); if (typeof Chain !== 'undefined') Chain.refresh(); }
 });
@@ -1153,6 +1191,7 @@ S.btnBackfill.addEventListener('click', async () => {
 function watchBackfill() {
   if (backfillPoll) clearInterval(backfillPoll);
   backfillPoll = setInterval(async () => {
+    if (document.hidden || S.modal.classList.contains('hidden') || document.querySelector('[data-pane="history"]').classList.contains('hidden')) return;
     try {
       const s = await (await fetch('/api/state')).json();
       const bf = s.backfill || {};
@@ -1167,7 +1206,7 @@ function watchBackfill() {
         else if (!bf.finishedAt) S.backfillStatus.innerHTML = '<span class="bad-text">Import was interrupted. Click “Import history now” to continue.</span>';
         else S.backfillStatus.innerHTML = `<span class="ok-text">Done — imported ${bf.saved} item(s) from ${bf.totalChats} chats${bf.skipped ? `, ${bf.skipped} skipped (mostly media WhatsApp no longer stores)` : ''}.</span>`;
         S.btnBackfill.disabled = false;
-        loadItems(true);
+        loadState();
       }
     } catch (e) { /* keep polling */ }
   }, 1500);
@@ -1479,10 +1518,12 @@ const V = {
   toggle: document.getElementById('viewtoggle'),
 };
 let currentView = 'media';
+let viewChanges = 0;
 V.toggle.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b?.dataset.v) { if (b.dataset.v === 'media' && (F.favorite||F.kind==='files')) { F.favorite = false; F.kind='';F.fileType='';syncKindUi();render(allItems); } setView(b.dataset.v); } });
 function setView(v) {
   if(v==='documents'){clearAll();F.kind='files';syncKindUi();render(allItems);v='media';}
   currentView = v;
+  viewChanges++;
   V.toggle.querySelectorAll('button[data-v]').forEach(button => {
     const active = button.dataset.v === v;
     button.classList.toggle('active', active);
@@ -1499,7 +1540,7 @@ function setView(v) {
   if (v === 'convo') Convo.enter();
   if (v === 'status' && typeof StatusView !== 'undefined') StatusView.enter();
   if (v === 'overview' && typeof Overview !== 'undefined') Overview.enter();
-  if (v === 'overview' && typeof SourceOverview !== 'undefined') SourceOverview.refresh();
+  if (v === 'overview' && typeof SourceOverview !== 'undefined') { if (lastStateSeen) SourceOverview.noteState(lastStateSeen); SourceOverview.refresh(); }
   if (v === 'cleanup' && typeof Cleanup !== 'undefined') Cleanup.enter();
   if (v === 'topics' && typeof Topics !== 'undefined') Topics.enter();
   if (v === 'finals' && typeof Finals !== 'undefined') Finals.enter();
@@ -1866,7 +1907,14 @@ const Convo = (function () {
 
   bodyEl.addEventListener('scroll', () => { if (bodyEl.scrollTop < 60) loadOlder(); });
 
-  return { enter, pollActive, refreshChats, setProject, openChat, openAt };
+  function snapshot() {
+    if (!activeChat) return null;
+    const atBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
+    const offset = bodyEl.getBoundingClientRect().top;
+    const message = !atBottom || activeChat.focused ? [...bodyEl.querySelectorAll('[data-ts]')].find(el => el.getBoundingClientRect().bottom > offset) : null;
+    return { chatId: activeChat.chatId, chatName: activeChat.chatName, timestamp: Number(message?.dataset.ts) || null };
+  }
+  return { enter, pollActive, refreshChats, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
 })();
 
 
@@ -2270,6 +2318,7 @@ const AI = (function () {
   function watch() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
+      if (document.hidden) return;
       let s;
       try { s = await (await fetch('/api/ai/status')).json(); } catch (e) { return; }
       state.status = s;
@@ -2380,13 +2429,27 @@ const AI = (function () {
 
 /* ---------- Boot + polling ---------- */
 maybeRunWizard();
-loadState();
 if (typeof bindFilters === 'function') bindFilters();
-setInterval(() => { if (!document.hidden) loadState(); }, 5000);
-setInterval(() => { if (!document.hidden && currentView === 'media') loadItems(false); }, 6000);
-setInterval(() => { if (!document.hidden) Convo.pollActive(); }, 6000);
-setInterval(() => { if (!document.hidden && currentView === 'convo') Convo.refreshChats(); }, 12000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) document.querySelectorAll('video,audio').forEach(media => media.pause()); else loadState(); });
+pollWhenVisible(loadState, 5000);
+pollWhenVisible(() => { if (!archiveRevision && lastStateSeen && currentView === 'media') loadItems(false); }, 60000);
+pollWhenVisible(() => { if (currentView === 'convo') Convo.pollActive(); }, 6000);
+pollWhenVisible(() => { if (currentView === 'convo') Convo.refreshChats(); }, 12000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) document.querySelectorAll('#gallery .tile-vid').forEach(media => media.pause()); });
+
+// Keep the dashboard dormant when minimized and refresh immediately on return.
+// Capture and scheduled jobs live in the engine and continue independently.
+function pollWhenVisible(task, interval) {
+  let timer;
+  function schedule() {
+    clearInterval(timer);
+    if (!document.hidden) {
+      task();
+      timer = setInterval(task, interval);
+    }
+  }
+  document.addEventListener('visibilitychange', schedule);
+  timer = document.hidden ? null : setInterval(task, interval);
+}
 
 /* ---------- Quick play ---------------------------------------------------
    A vertical feed of the videos currently on screen. Scroll-snap does the
@@ -2868,7 +2931,7 @@ function describeUpdate(u) {
   return `Version ${u.current}`;
 }
 
-async function refreshUpdateStatus() {
+async function refreshUpdateStatus(update) {
   const line = document.getElementById('version-line');
   const badge = document.getElementById('ver-badge');
   const install = document.getElementById('btn-install-update');
@@ -2878,7 +2941,7 @@ async function refreshUpdateStatus() {
     return;
   }
   let u = null;
-  try { u = await bridge.updateStatus(); } catch (e) { return; }
+  try { u = update || await bridge.updateStatus(); } catch (e) { return; }
   if (line) line.textContent = describeUpdate(u);
   const checked = document.getElementById('update-checked-at');
   if (checked) checked.textContent = u.checkedAt ? 'Last successful check: ' + new Date(u.checkedAt).toLocaleString() : 'No successful update check yet.';
@@ -2920,8 +2983,6 @@ async function refreshUpdateStatus() {
   if (install) install.addEventListener('click', async () => {
     if (bridge && bridge.installUpdate) { await bridge.installUpdate(); await refreshUpdateStatus(); }
   });
-  refreshUpdateStatus();
-  setInterval(refreshUpdateStatus, 15000);
 
   // One button in the header does the whole thing: asks, says what it found,
   // and installs from here. States are read from the shell, so what it says
@@ -2950,10 +3011,12 @@ async function refreshUpdateStatus() {
       }
     };
     const poll = async () => {
+      clearTimeout(watching);
+      if (document.hidden) return;
       if (!bridge || !bridge.updateStatus) return;
       let u = null; try { u = await bridge.updateStatus(); } catch (e) { return; }
       paint(u);
-      await refreshUpdateStatus();
+      await refreshUpdateStatus(u);
       if (u && (u.status === 'checking' || u.status === 'downloading')) { clearTimeout(watching); watching = setTimeout(poll, 1500); }
     };
     const checkOrInstall = async () => {
@@ -2972,8 +3035,8 @@ async function refreshUpdateStatus() {
     ub.addEventListener('click', checkOrInstall);
     if (settingsCheck) settingsCheck.addEventListener('click', checkOrInstall);
     poll();
-    setInterval(poll, 20000);
-  }
+    pollWhenVisible(poll, 15000);
+  } else pollWhenVisible(refreshUpdateStatus, 15000);
 })();
 
 /* ---------- Status Studio -------------------------------------------------
@@ -3246,7 +3309,7 @@ const StatusView = (function () {
     }
   }
 
-  setInterval(() => { if (currentView === 'status' && sum) refresh(); }, 30000);
+  pollWhenVisible(() => { if (currentView === 'status' && sum) refresh(); }, 30000);
   return { enter, refresh };
 })();
 
@@ -3450,15 +3513,16 @@ const Chain = (function () {
    it. This keeps that answer, marks the tiles, fills the card on the Overview,
    the pill in the header and the banner when the folder goes away. */
 let lastStateSeen = null;
-let reloadingAll = false;
 const Backup = (function () {
   let st = null;                 // last /api/backup/status
   let statusError = false;
   let only = new Set();
   let dismissed = false, wasUp = null;
+  let reading = null;
   const configured = () => !!(st && st.configured);
   const onlyHere = () => only;
-  async function refresh() {
+  function refresh() { return reading ||= readBackup().finally(() => { reading = null; }); }
+  async function readBackup() {
     try { st = await requestJson('/api/backup/status'); statusError = false; }
     catch (e) { statusError = true; renderPill(); if (typeof Overview !== 'undefined') Overview.renderBackup(); return; }
     const next = new Set(st.onlyHereIds || []);
@@ -3526,7 +3590,7 @@ const Backup = (function () {
   const chk = fEl('cloud-check'); if (chk) chk.addEventListener('click', sweep);
   const dis = fEl('cloud-dismiss'); if (dis) dis.addEventListener('click', () => { dismissed = true; renderBanner(); });
   const cs = fEl('cloud-settings'); if (cs) cs.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
-  setInterval(refresh, 60000);
+  pollWhenVisible(refresh, 60000);
   return { refresh, sweep, configured, onlyHere, describe, status: () => st, noteState };
 })();
 
@@ -4097,18 +4161,20 @@ const Search = (function () {
 })();
 
 
-async function requestJson(url, options = {}) {
+async function requestJson(url, { readHeaders, ...options } = {}) {
   const response = await fetch(url, { signal: AbortSignal.timeout(120000), ...options });
   let data;
   try { data = await response.json(); } catch (_) { throw new Error('The app returned an unreadable response. Try again.'); }
   if (!response.ok || data.ok === false) throw new Error(data.error || data.message || 'Request failed (' + response.status + ')');
   if (data.rejected && data.rejected.length) throw new Error('Some settings were not saved: ' + data.rejected.join(', '));
+  if (readHeaders) readHeaders(response.headers);
   return data;
 }
 
 // The overview exposes connection state without starting imports or changing consent.
 const SourceOverview = (() => {
   const root = $('ov-connections'), next = $('ov-next');
+  const connections = $('home-connections');
   let running = false;
   const ago = (at) => at ? new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
   const update = (el, html) => { if (el.innerHTML !== html) el.innerHTML = html; };
@@ -4137,15 +4203,21 @@ const SourceOverview = (() => {
     return card(name, status, detail, 'connection', tone);
   }
   async function refresh() {
-    if (running || currentView !== 'overview') return;
+    if (running || document.hidden || currentView !== 'overview' || !connections.open) return;
     running = true;
     try {
-      const [wa, cg, gm, gp, mail] = await Promise.all(['/api/state', '/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state'].map((url) => requestJson(url).catch(() => null)));
+      const [wa, cg, gm, gp, mail] = await Promise.all([stateReading || Promise.resolve(lastStateSeen), ...['/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state'].map((url) => requestJson(url).catch(() => null))]);
       const ready = wa && wa.status === 'ready';
       const broken = wa && wa.health && !wa.health.ok;
-      const syncing = wa && ['starting', 'authenticated'].includes(wa.status);
       update(root, card('WhatsApp', !wa ? 'Unavailable' : broken ? 'Needs attention' : ready ? 'Capturing' : wa.status === 'qr' ? 'Scan QR code' : 'Not connected',
         !wa ? 'The capture engine is unavailable. Check the app or try again.' : broken ? 'Downloads are failing. Open Sources to check the connection.' : ready ? 'New messages and selected media are saved while this app runs.' : 'Link your phone to start saving WhatsApp messages and media.', !wa ? 'app' : ready || broken ? 'connection' : 'link', ready && !broken ? 'ok' : 'warn') + source('ChatGPT', cg) + source('Gemini', gm) + card('Google Photos',gp?.busy?'Importing':'Export import','Import a Google Takeout folder with original photos and videos. Browser connection remains experimental.','connection',gp?.busy?'warn':'') + card('Gmail',mail?.linked?'Connected':mail?.configured?'Connect account':'Setup needed',mail?.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail?.linked?'ok':'warn'));
+    } finally { running = false; }
+  }
+  function noteState(wa) {
+      if (currentView !== 'overview') return;
+      const ready = wa?.status === 'ready';
+      const broken = wa?.health && !wa.health.ok;
+      const syncing = ['starting', 'authenticated'].includes(wa?.status);
       let title, detail, action, button;
       if (!wa) { title = 'The capture engine is unavailable'; detail = 'Open App settings to restart capture. Your saved files remain in their folders.'; action = 'app'; button = 'Open app settings'; }
       else if (broken) { title = 'WhatsApp capture needs attention'; detail = 'Some downloads are failing. Check the connection before relying on new captures.'; action = 'connection'; button = 'Check connection'; }
@@ -4156,7 +4228,6 @@ const SourceOverview = (() => {
       else if (!(wa.backfill && wa.backfill.lastImportAt)) { title = 'Bring in your older WhatsApp chats'; detail = 'New messages are being saved. You can also import older chats that are still available.'; action = 'history'; button = 'Import older chats'; }
       else { title = 'WhatsApp is connected'; detail = 'New messages and selected files are being saved.'; action = 'connection'; button = 'Connection settings'; }
       update(next, '<div><h2>' + escapeHtml(title) + '</h2><p>' + escapeHtml(detail) + '</p></div><button class="btn primary" data-source-action="' + action + '">' + button + '</button>');
-    } finally { running = false; }
   }
   document.addEventListener('click', (e) => {
     const button = e.target.closest('[data-source-action]'); if (!button) return;
@@ -4164,23 +4235,111 @@ const SourceOverview = (() => {
     if (action === 'link' || action === 'gallery') { setView('media'); if (action === 'link') $('link').scrollIntoView({ block: 'center' }); }
     else openSettingsTab(action);
   });
-  setInterval(refresh, 5000);
-  return { refresh };
+  connections.addEventListener('toggle', refresh);
+  pollWhenVisible(refresh, 10000);
+  return { refresh, noteState };
 })();
 
 /* Start-up, last: every module above is defined by this point, and a const
    that has not been reached yet cannot be tested for with typeof. */
-loadItems(true).then(async () => {
+const dashboardLoaded = loadItems(true).then(async () => {
   if (typeof Finals !== 'undefined') await Finals.refreshMarks();
   await AI.loadLabels({ shared: true });
   await AI.loadChatGroups();
   renderSourceBar();
-  Backup.refresh();
+  await Backup.refresh();
   // The overview counts photos and videos out of the loaded library, so it is
   // drawn once that exists rather than showing zeroes for a moment.
-  if (typeof Overview !== 'undefined') Overview.enter();
+  if (currentView === 'overview') Overview.render();
 });
 // Start on the overview: the tab marked active in the markup and the view
 // actually shown have to be the same one, and this is also the first moment
 // every module above exists to be called.
 setView('overview');
+loadState();
+
+let readingArchiveLabels = false;
+async function refreshArchiveLabels(revision) {
+  if (readingArchiveLabels) return;
+  readingArchiveLabels = true;
+  try {
+    await dashboardLoaded;
+    if (document.hidden) return;
+    lastLabelRefresh = Date.now();
+    await Promise.all([AI.loadLabels(), AI.loadChatGroups()]);
+    labelsRevision = revision;
+    window.ContentSearch?.labelsChanged();
+  } finally { readingArchiveLabels = false; }
+}
+
+// The desktop shell can discard a long-hidden dashboard once its safe view
+// state has been copied into the shell's memory. Never persist this to disk.
+window.DashboardResume = (() => {
+  let restoring = false;
+  const views = new Set(['overview', 'media', 'convo', 'status', 'cleanup', 'topics', 'finals', 'search']);
+  const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
+  function snapshot() {
+    if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox), #reels:not(.hidden), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
+    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'ask-q', 'gsearch'].some(id => $(id)?.value)) return { stayOpen: true };
+    const scrollTop = window.scrollY;
+    const state = { view: currentView, scrollTop };
+    if (currentView === 'overview') state.connectionsOpen = $('home-connections').open;
+    if (currentView === 'convo') state.conversation = Convo.snapshot();
+    if (!els.lightbox.classList.contains('hidden')) {
+      // Media with playback controls keeps its position. Document reader pages
+      // can be rebuilt cheaply when the window is next shown.
+      if (!lbId || els.lbStage.querySelector('audio,video')) return { stayOpen: true };
+      const pdf = els.lbStage.querySelector('.pdf-frame')?.contentDocument;
+      if (pdf?.documentElement.dataset.protected === 'true') return { stayOpen: true };
+      state.preview = { id: lbId, page: pdf?.getElementById('page')?.valueAsNumber || null };
+    }
+    if (currentView === 'media') {
+      state.filters = { ...F };
+      state.search = els.search.value;
+      if (scrollTop > 0) {
+        const tile = [...els.gallery.querySelectorAll('.tile')].find(node => node.getBoundingClientRect().bottom > 0);
+        if (tile) state.anchor = { id: tile.dataset.id, top: tile.getBoundingClientRect().top };
+      }
+    }
+    return state;
+  }
+  async function restore(state) {
+    if (!state || !views.has(state.view)) return;
+    restoring = true;
+    const start = viewChanges;
+    try {
+      await Promise.all([dashboardLoaded, window.Workspace?.whenReady]);
+      if (start !== viewChanges) return;
+      if (state.view === 'media' && state.filters) {
+        for (const key of Object.keys(F)) if (state.filters[key] !== undefined) F[key] = state.filters[key];
+        els.search.value = typeof state.search === 'string' ? state.search : F.q;
+        for (const [key, id] of Object.entries(filterFields)) if ($(id)) $(id).value = F[key];
+        syncKindUi();
+        renderSourceBar();
+        if (window.ContentSearch && (F.q || els.search.value)) await window.ContentSearch.query(els.search.value);
+        else render(allItems);
+      }
+      if (start !== viewChanges) return;
+      setView(state.view);
+      if (state.view === 'overview') $('home-connections').open = !!state.connectionsOpen;
+      const resumed = viewChanges;
+      const jump = state.view === 'media' && state.anchor ? filteredCache.findIndex(item => item.id === state.anchor.id) : -1;
+      for (let frame = 0; jump >= renderedCount && frame < 40; frame++) {
+        await new Promise(requestAnimationFrame);
+        if (viewChanges !== resumed || document.hidden) return;
+        for (let n = 0; n < 3 && jump >= renderedCount; n++) appendChunk();
+      }
+      const tile = jump >= 0 && els.gallery.querySelector(`.tile[data-id="${CSS.escape(state.anchor.id)}"]`);
+      const top = tile ? window.scrollY + tile.getBoundingClientRect().top - state.anchor.top : state.scrollTop;
+      if (Number.isFinite(top) && top > 0) window.scrollTo({ top, behavior: 'instant' });
+      if (state.view === 'convo' && state.conversation?.chatId) {
+        const chat = state.conversation;
+        if (chat.timestamp) Convo.openAt(chat.chatId, chat.timestamp, chat.chatName);
+        else Convo.openChat(chat);
+      }
+      const preview = state.preview && allItems.find(item => item.id === state.preview.id);
+      if (preview) openLightbox(preview, state.preview.page);
+    } finally { restoring = false; }
+  }
+  return { snapshot, restore, restoring: () => restoring };
+})();

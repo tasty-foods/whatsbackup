@@ -12,7 +12,7 @@ const messages = require('./messages');
 const exporter = require('./exporter');
 const contacts = require('./contacts');
 const logger = require('./logger');
-const { getState, runBackfill, unlink, reconnectNow } = require('./whatsapp');
+const { getState, getHealth, runBackfill, unlink, reconnectNow } = require('./whatsapp');
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
 
@@ -199,7 +199,7 @@ async function folderSize(dir, ttlMs = 60000) {
 function createApp() {
   const app = express();
   const performance = require('./performance');
-  app.get('/api/performance', localHostOnly, (req, res) => res.json(performance()));
+  app.get('/api/performance', localHostOnly, (req, res, next) => performance().then(sample => res.json(sample), next));
   app.disable('x-powered-by');
   app.use(localHostOnly);
   // Routes that take a list of ids take thousands of them: "select all" in
@@ -296,12 +296,14 @@ function createApp() {
 
   // So the dashboard can show which version it is, with or without the desktop
   // bridge — the engine is told WB_VERSION when the shell starts it.
-  app.get('/api/state', (req, res) => res.json({ ...getState(), version: process.env.WB_VERSION || null }));
+  app.get('/api/state', (req, res) => res.json({ ...getState(), labelsRevision: ai.store.revision(), version: process.env.WB_VERSION || null }));
+  app.get('/api/health', (req, res) => res.json(getHealth()));
 
   app.get('/api/list', (req, res) => {
     const { kind, dir, chat } = req.query;
     const since = req.query.since ? parseInt(req.query.since, 10) : 0;
-    res.json(store.listRecords({ kind: kind || undefined, direction: dir || undefined, chat: chat || undefined, since: since || undefined }));
+    const records = store.listRecords({ kind: kind || undefined, direction: dir || undefined, chat: chat || undefined, since: since || undefined });
+    res.set('X-Archive-Revision', store.catalogRevision()).json(records);
   });
 
   const library = require('./library');

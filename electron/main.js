@@ -8,6 +8,7 @@ const { app, BrowserWindow, Tray, Menu, dialog, ipcMain, shell, Notification, na
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const { pathToFileURL } = require('url');
 
 const APP_NAME = 'WhatsBackUp';
 const HOME = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), APP_NAME);
@@ -36,6 +37,8 @@ let childRestarts = 0;
 let quitting = false;
 let suspended = false;      // engine deliberately stopped (migration) — don't auto-restart
 let serverPort = null;
+let engineHasStarted = false;
+let dashboardRequested = false;
 let lastHealthy = true;
 let restartTimer = null;    // pending crash-restart backoff timer, so it can be cancelled
 let portConflict = false;   // engine can't bind the port — surface the dialog only once
@@ -142,13 +145,10 @@ function startEngine() {
       return;
     }
     if (msg.type === 'listening') {
-      serverPort = msg.port;
       childRestarts = 0;
       portConflict = false;
       sendAiKey();
-      // First start opens and shows the window; an engine restart keeps the
-      // existing one as the user left it (no surprise show / focus steal).
-      if (!win || win.isDestroyed()) openWindow();
+      engineListening(msg.port);
     }
     // The engine has no image decoder of its own: a utilityProcess gets only
     // { net, systemPreferences } out of require('electron'). Chromium's is here,
@@ -214,6 +214,7 @@ function startEngine() {
 
   child.on('exit', (code) => {
     child = null;
+    serverPort = null;
     if (quitting || suspended) return;
     // Back off so a permanently broken engine doesn't spin the CPU.
     const delay = Math.min(60000, 2000 * Math.pow(2, childRestarts));
@@ -258,12 +259,14 @@ function stopEngine() {
 
 // ---------- video frames for the engine ----------
 // A hidden window that loads nothing remote: it is handed a local file path,
-// seeks a <video> to a few moments and hands back JPEG frames. Kept open once
-// made (creating a window costs more than the frames do) and serialised, so
-// a burst of requests decodes one video at a time.
+// seeks a <video> to a few moments and hands back JPEG frames. Reuse it during
+// a burst, then release Chromium's decoder and renderer while it's idle.
 let framesWin = null;
+let framesReady = null;
+let framesIdleTimer = null;
 let framesQueue = Promise.resolve();
 const FRAMES_TIMEOUT_MS = 40000;
+const FRAMES_IDLE_MS = 5000;
 
 function framesWindow() {
   if (framesWin && !framesWin.isDestroyed()) return framesWin;
@@ -279,16 +282,25 @@ function framesWindow() {
   });
   framesWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   framesWin.webContents.setFrameRate(5);
-  framesWin.loadURL('data:text/html,<!doctype html><title>frames</title>');
+  framesReady = framesWin.loadURL('data:text/html,<!doctype html><title>frames</title>');
   return framesWin;
+}
+
+function closeFramesWindow(w) {
+  if (framesWin !== w) return;
+  clearTimeout(framesIdleTimer);
+  framesIdleTimer = null;
+  framesWin = framesReady = null;
+  if (!w.isDestroyed()) w.destroy();
 }
 
 function extractFrames(file, count, max) {
   const run = async () => {
-    if (!file || !fs.existsSync(file)) return null;
+    if (quitting || !file || !fs.existsSync(file)) return null;
+    clearTimeout(framesIdleTimer);
+    framesIdleTimer = null;
     const w = framesWindow();
-    if (w.webContents.isLoading()) await new Promise((r) => w.webContents.once('did-finish-load', r));
-    const url = 'file:///' + file.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+    const url = pathToFileURL(file).href;
     const script = `(async () => {
       const v = document.createElement('video');
       v.muted = true; v.playsInline = true; v.preload = 'auto';
@@ -300,7 +312,7 @@ function extractFrames(file, count, max) {
       if (!d) { v.currentTime = 1e9; await new Promise((r) => { v.onseeked = r; setTimeout(r, 3000); }); d = isFinite(v.duration) ? v.duration : 0; }
       const want = ${Math.max(1, Math.min(6, count))};
       let times = d <= 1.5 ? [Math.min(0.3, d / 2)] : want === 1 ? [Math.min(1.0, d * 0.1)] : Array.from({ length: want }, (_, i) => Math.min(d - 0.2, 0.6 + (d - 1.2) * i / (want - 1)));
-      const scale = Math.min(1, ${max} / Math.max(v.videoWidth || 1, v.videoHeight || 1));
+      const scale = Math.min(1, ${Math.max(1, Math.min(4096, Number(max) || 768))} / Math.max(v.videoWidth || 1, v.videoHeight || 1));
       const c = document.createElement('canvas');
       c.width = Math.max(1, Math.round((v.videoWidth || 320) * scale)); c.height = Math.max(1, Math.round((v.videoHeight || 240) * scale));
       const ctx = c.getContext('2d');
@@ -313,11 +325,21 @@ function extractFrames(file, count, max) {
       v.removeAttribute('src'); v.load();
       return out;
     })()`;
-    const result = await Promise.race([
-      w.webContents.executeJavaScript(script, true),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('frames timeout')), FRAMES_TIMEOUT_MS)),
-    ]);
-    return (result || []).map((b64) => new Uint8Array(Buffer.from(b64, 'base64')));
+    let deadline;
+    try {
+      const result = await Promise.race([
+        framesReady.then(() => w.webContents.executeJavaScript(script, true)),
+        new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('frames timeout')), FRAMES_TIMEOUT_MS); }),
+      ]);
+      framesIdleTimer = setTimeout(() => closeFramesWindow(w), FRAMES_IDLE_MS);
+      framesIdleTimer.unref();
+      return (result || []).map((b64) => new Uint8Array(Buffer.from(b64, 'base64')));
+    } catch (error) {
+      closeFramesWindow(w);
+      throw error;
+    } finally {
+      clearTimeout(deadline);
+    }
   };
   const job = framesQueue.then(run, run);
   framesQueue = job.catch(() => {});
@@ -325,13 +347,65 @@ function extractFrames(file, count, max) {
 }
 
 // ---------- window ----------
-function openWindow() {
-  if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
-  if (!serverPort) return;   // engine isn't listening yet — don't build a window pointed at http://127.0.0.1:null/
-  const startHidden = settings.read().startMinimized && process.argv.includes('--hidden');
+const DASHBOARD_IDLE_MS = 30000;
+let dashboardSession = null, dashboardBounds = null;
 
-  win = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 900, minHeight: 600,
+function engineListening(port) {
+  serverPort = port;
+  const showOnLaunch = !engineHasStarted && !(settings.read().startMinimized && process.argv.includes('--hidden'));
+  engineHasStarted = true;
+  updateTray();
+  // A hidden launch and an engine restart can both run without a dashboard.
+  if (showOnLaunch || dashboardRequested) openWindow();
+}
+
+function watchDashboardIdle(w, url) {
+  let timer, generation = 0;
+  const cancel = () => {
+    clearTimeout(timer);
+    generation++;
+  };
+  const inactive = () => !quitting && !w.isDestroyed() && (!w.isVisible() || w.isMinimized());
+  const schedule = () => {
+    cancel();
+    const scheduled = generation;
+    timer = setTimeout(async () => {
+      if (!inactive()) return;
+      if (w.webContents.getURL() !== url) { schedule(); return; }
+      let snapshot;
+      try { snapshot = await w.webContents.executeJavaScript('window.DashboardResume?.snapshot()'); }
+      catch (_) { /* Page is reloading or closing. Recheck on the next idle interval. */ }
+      if (scheduled !== generation || !inactive()) return;
+      if (snapshot === undefined || snapshot?.stayOpen) { schedule(); return; }
+      dashboardSession = snapshot;
+      dashboardBounds = { ...w.getNormalBounds(), maximized: w.isMaximized() };
+      w.destroy();
+    }, DASHBOARD_IDLE_MS);
+    timer.unref();
+  };
+  w.on('hide', schedule);
+  w.on('minimize', schedule);
+  w.on('show', cancel);
+  w.on('restore', cancel);
+  w.once('closed', cancel);
+}
+
+function openWindow() {
+  if (quitting) return;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return;
+  }
+  if (!serverPort) { dashboardRequested = true; return; }
+  dashboardRequested = false;
+  const url = `http://127.0.0.1:${serverPort}/`;
+  const { maximized, ...bounds } = dashboardBounds || {};
+  const snapshot = dashboardSession;
+
+  const w = win = new BrowserWindow({
+    width: 1280, height: 860, ...bounds, minWidth: 900, minHeight: 600,
     show: false,
     backgroundColor: '#f7f8f5',
     title: APP_NAME,
@@ -344,25 +418,38 @@ function openWindow() {
     },
   });
 
-  win.loadURL(`http://127.0.0.1:${serverPort}/`);
-  win.once('ready-to-show', () => { if (!startHidden) win.show(); });
+  watchDashboardIdle(w, url);
+  w.once('closed', () => { if (win === w) win = null; });
+  w.once('ready-to-show', () => {
+    if (maximized) w.maximize();
+    w.show();
+  });
+  w.loadURL(url).then(async () => {
+    if (snapshot && !w.isDestroyed() && w.webContents.getURL() === url) {
+      await w.webContents.executeJavaScript(`window.DashboardResume?.restore(${JSON.stringify(snapshot)})`);
+      if (dashboardSession === snapshot) dashboardSession = null;
+    }
+  }).catch(error => { if (!w.isDestroyed()) console.warn('[dashboard]', error.message); });
 
   // Links to anywhere else open in the real browser, never in this window.
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 
-  win.on('close', (e) => {
+  w.on('close', (e) => {
     if (quitting || !settings.read().closeToTray) return;
     e.preventDefault();
-    win.hide();
+    w.hide();
     notifyOnce('closeToTray', APP_NAME, 'Still running in the background — find it in the system tray.');
   });
 }
 
 // ---------- tray ----------
+let trayLabel;
 function updateTray() {
   if (!tray) return;
-  const engineUp = !!child;
+  const engineUp = !!child && serverPort !== null;
   const label = !engineUp ? 'Starting…' : lastHealthy ? 'Capturing' : 'Capture may be broken';
+  if (label === trayLabel) return;
+  trayLabel = label;
   tray.setToolTip(`${APP_NAME} — ${label}`);
   tray.setImage(icon(!engineUp ? 'tray-off.ico' : lastHealthy ? 'tray-ok.ico' : 'tray-warn.ico'));
   tray.setContextMenu(Menu.buildFromTemplate([
@@ -470,9 +557,10 @@ function post(route, body) {
 function get(route) {
   return new Promise((resolve) => {
     if (!serverPort) return resolve(null);
-    http.get({ host: '127.0.0.1', port: serverPort, path: route }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port: serverPort, path: route, timeout: 8000 }, (res) => {
       let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (_) { resolve(null); } });
     }).on('error', () => resolve(null));
+    req.on('timeout', () => req.destroy());
   });
 }
 
@@ -497,7 +585,7 @@ function notify(title, body, force) {
 // and nothing tells anyone for weeks.
 function watchHealth() {
   setInterval(async () => {
-    const st = await get('/api/state');
+    const st = await get('/api/health');
     if (!st) return;
     const healthy = !st.health || st.health.ok !== false;
     if (healthy !== lastHealthy) {
@@ -705,7 +793,6 @@ if (!ownsInstance) {
 
     startEngine();
     watchHealth();
-    setInterval(updateTray, 15000);
     updates.startAutomatic(() => settings.read().autoUpdate);
   });
 
@@ -714,6 +801,7 @@ if (!ownsInstance) {
   let exitPrepared=false;
   app.on('before-quit', event => {
     quitting = true;
+    if (framesWin) closeFramesWindow(framesWin);
     updates.stopAutomatic();
     if(child&&!exitPrepared){event.preventDefault();stopEngine().finally(()=>{exitPrepared=true;app.quit();});}
   });

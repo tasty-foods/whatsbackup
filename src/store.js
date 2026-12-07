@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const cfg = require('./config');
 
 // In-memory, parsed index — loaded once, kept in sync on append. Avoids
@@ -7,6 +8,11 @@ const cfg = require('./config');
 let records = [];
 const seen = new Set();
 const byId = new Map();
+const session = randomUUID();
+let revision = 0;
+let cachedCounts = null;
+function catalogChanged() { revision++; cachedCounts = null; }
+const catalogRevision = () => `${session}:${revision}`;
 
 // Items moved to quarantine by the cleanup pass. Kept beside the index rather
 // than in it: the index is append-only, and a hidden record is still a record
@@ -20,8 +26,16 @@ function loadHidden() {
 function saveHidden() {
   try { fs.writeFileSync(hiddenFile(), JSON.stringify([...hidden])); } catch (_) {}
 }
-function hide(ids) { for (const id of ids) hidden.add(id); saveHidden(); }
-function unhide(ids) { for (const id of ids) hidden.delete(id); saveHidden(); }
+function hide(ids) {
+  const before = hidden.size;
+  for (const id of ids) hidden.add(id);
+  if (hidden.size !== before) { catalogChanged(); saveHidden(); }
+}
+function unhide(ids) {
+  const before = hidden.size;
+  for (const id of ids) hidden.delete(id);
+  if (hidden.size !== before) { catalogChanged(); saveHidden(); }
+}
 const hiddenIds = () => new Set(hidden);
 
 function ensureDirs() {
@@ -35,6 +49,7 @@ function ensureDirs() {
 }
 
 function loadAll() {
+  catalogChanged();
   records = [];
   seen.clear();
   byId.clear();
@@ -62,6 +77,7 @@ const hasFilename = (name) => records.some((r) => r.filename === name);
 // that then takes the index's place, so a crash mid-write cannot leave half
 // of it.
 function rewriteIndex() {
+  catalogChanged();
   const tmp = cfg.INDEX_FILE + '.tmp';
   fs.writeFileSync(tmp, records.slice().sort((a, b) => a.ts - b.ts).map((r) => JSON.stringify(r)).join('\n') + '\n');
   fs.renameSync(tmp, cfg.INDEX_FILE);
@@ -74,6 +90,7 @@ function addRecord(rec) {
   seen.add(rec.id);
   byId.set(rec.id, rec);
   records.push(rec);
+  catalogChanged();
   return true;
 }
 
@@ -93,6 +110,7 @@ function listRecords({ kind, since, direction, chat } = {}) {
 }
 
 function counts() {
+  if (cachedCounts) return { ...cachedCounts };
   let images = 0, videos = 0, total = 0;
   for (const r of records) {
     if (hidden.has(r.id)) continue;
@@ -100,7 +118,8 @@ function counts() {
     if (r.kind === 'image') images++;
     else if (r.kind === 'video') videos++;
   }
-  return { images, videos, total };
+  cachedCounts = { images, videos, total };
+  return { ...cachedCounts };
 }
 
 // The index is append-only, so a name learned later is written by rewriting
@@ -173,4 +192,4 @@ function renameFile(id, newName, dir) {
   return true;
 }
 
-module.exports = { renameChat, retitleChat, ensureDirs, loadAll, has, get, everyRecord, hasFilename, addRecord, removeRecords, clearCaptions, renameFile, listRecords, counts, hide, unhide, hiddenIds };
+module.exports = { renameChat, retitleChat, ensureDirs, loadAll, has, get, everyRecord, hasFilename, addRecord, removeRecords, clearCaptions, renameFile, listRecords, counts, catalogRevision, hide, unhide, hiddenIds };

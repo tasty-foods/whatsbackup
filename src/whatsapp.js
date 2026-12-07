@@ -67,6 +67,7 @@ function noteCaptureFail(e) {
   health.lastErrorAt = Date.now();
 }
 const captureBroken = () => health.consecutiveFailures >= UNHEALTHY_AFTER;
+const getHealth = () => ({ needsRelink: state.needsRelink, health: { ...health, ok: !captureBroken() } });
 
 // Guard against calls that never resolve (whatsapp-web.js can hang on a bad
 // chat or a stalled media download) — skip the item instead of freezing.
@@ -114,6 +115,7 @@ function getState() {
   return {
     ...rest,
     counts: store.counts(),
+    catalogRevision: store.catalogRevision(),
     conversations,
     conversationsEnabled: captureConversations(),
     cloudConfigured: cfg.CLOUD_CONFIGURED,
@@ -121,7 +123,7 @@ function getState() {
     cloudRoot: cfg.CLOUD_ROOT,
     qr: qrDataUrl,
     backfill: { ...backfill, lastImportAt: settings.read().lastImportAt || backfill.finishedAt || 0 },
-    health: { ...health, ok: !captureBroken() },
+    health: getHealth().health,
     sync: { ...sync, contacts: contacts.size() },
   };
 }
@@ -416,7 +418,6 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
       messages.noteSynced(t.id, newest);
       sync.done++;
     }
-    if (sync.newMedia) { try { require('./backup').nudge(); } catch (_) {} }
     if (sync.lastError && sync.done) console.warn(`[sync] ${reason}: last problem — ${sync.lastError}`);
     if (sync.newMessages || sync.newMedia) console.log(`[sync] ${reason}: ${sync.done} chats checked, ${sync.newMessages} messages and ${sync.newMedia} files that were missing`);
     else console.log(`[sync] ${reason}: ${sync.done} chats checked, nothing was missing`);
@@ -590,6 +591,7 @@ async function saveMediaMessage(msg, chatObj) {
   // The index not taking the record (disk full, drive gone) is a storage
   // problem like the file write above, not a sign that WhatsApp changed.
   try { store.addRecord(rec); } catch (e) { e.storage = true; throw e; }
+  try { require('./backup').nudge(rec); } catch (_) {}
   return rec;
 }
 
@@ -605,7 +607,6 @@ async function handleMessage(msg) {
       noteCaptureOk();
       console.log(`[capture] ${new Date(rec.ts).toLocaleString()}  ${rec.kind.toUpperCase()} ${rec.dir === 'out' ? '→sent' : '←recv'}  ${rec.chat}  (${(rec.size / 1024).toFixed(0)} KB)`);
       try { require('./ai').noteNewMedia(rec); } catch (_) {}
-      try { require('./backup').nudge(); } catch (_) {}
     }
   } catch (e) {
     if (e && e.storage) {
@@ -836,6 +837,8 @@ function buildClient() {
     state.needsRelink = false;
     reconnecting = false;
     reconnectAttempts = 0;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     try { const i = c.info; state.me = (i && (i.pushname || (i.wid && i.wid.user))) || 'linked'; } catch (_) { state.me = 'linked'; }
     console.log(`[link] Ready. Linked as ${state.me}. Capturing images & videos now.`);
     // The address book first, so names resolve; then the chat list; then the
@@ -878,7 +881,14 @@ function buildClient() {
 // Reconnect with exponential backoff (capped), a single-flight guard, and a
 // reschedule if the attempt itself fails — so a transient failure doesn't
 // permanently kill capture.
-function scheduleReconnect(c) {
+async function closeClient(c, label) {
+  try { await withTimeout(c.destroy(), 15000, label); }
+  catch (_) {
+    try { c.pupBrowser?.process()?.kill(); } catch (_) {}
+  }
+}
+
+function scheduleReconnect(c, { force = false } = {}) {
   if (c !== client) return;                              // not the one that is running any more
   if (reconnecting) return;
   reconnecting = true;
@@ -886,11 +896,25 @@ function scheduleReconnect(c) {
   reconnectAttempts++;
   console.warn(`[link] Reconnecting in ${Math.round(delay / 1000)}s (attempt ${reconnectAttempts})…`);
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => {
+  reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    c.initialize()
-      .then(() => { reconnecting = false; })
-      .catch((e) => { reconnecting = false; console.error('[link] reconnect failed:', e.message); scheduleReconnect(c); });
+    if (c !== client) return;
+    if (!force && (state.status === 'ready' || state.needsRelink)) { reconnecting = false; return; }
+    // Initialization can reject after launching Chromium. Close that browser
+    // first so a retry cannot strand another browser and profile in memory.
+    state.status = 'starting';
+    await closeClient(c, 'closing interrupted WhatsApp browser');
+    if (c !== client) return;
+    watchStart();
+    try { await c.initialize(); if (c === client) reconnecting = false; }
+    catch (e) {
+      if (c !== client) return;
+      reconnecting = false;
+      state.status = 'error';
+      state.lastError = describeError(e);
+      console.error('[link] reconnect failed:', e.message);
+      scheduleReconnect(c);
+    }
   }, delay);
 }
 
@@ -916,9 +940,9 @@ function watchStart(ms = START_WATCHDOG_MS) {
     // between tries grows to five minutes instead.
     console.error(`[link] not ready after ${Math.round(ms / 1000)}s (stuck at ${state.status}) — restarting the link (attempt ${startAttempts})`);
     clearTimeout(reconnectTimer); reconnectTimer = null;
+    reconnecting = false;
     const old = client; client = null;                  // nothing may reconnect the old one now
-    try { if (old) await withTimeout(old.destroy(), 15000, 'closing stalled WhatsApp'); }
-    catch (_) { try { old && old.pupBrowser && old.pupBrowser.process() && old.pupBrowser.process().kill(); } catch (_) {} }
+    if (old) await closeClient(old, 'closing stalled WhatsApp');
     setTimeout(() => startClient({ retry: true }), Math.min(5 * 60000, 5000 * startAttempts));
   }, ms);
   if (startWatchdog.unref) startWatchdog.unref();
@@ -971,10 +995,11 @@ async function unlink() {
 // Ask for a reconnect now instead of waiting out the backoff.
 function reconnectNow() {
   if (!client) { startClient({ retry: true }); return { ok: true }; }
+  if (reconnecting && !reconnectTimer) return { ok: true };
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   reconnecting = false;
   reconnectAttempts = 0;
-  scheduleReconnect(client);
+  scheduleReconnect(client, { force: true });
   return { ok: true };
 }
 
@@ -987,5 +1012,5 @@ module.exports = {
   catchUp: (opts) => whenLinked((c) => catchUp(c, { reason: 'manual', ...(opts || {}) })),
   syncChat: (chatId, limit) => whenLinked((c) => catchUp(c, { reason: 'chat', chatIds: [chatId], limit: Math.min(1000, Math.max(20, limit || 200)) })),
   getSyncState: () => ({ ...sync }),
-  startClient, getState, runBackfill, unlink, reconnectNow, sendStatus, getBrowser,
+  startClient, getState, getHealth, runBackfill, unlink, reconnectNow, sendStatus, getBrowser,
 };
