@@ -68,7 +68,11 @@ function addLidMappings(pairs) {
     const name = byNum.get(digits) || '';
     rows.push({ id: p.pn, number: digits, name, lid: p.lid });
   }
-  if (rows.length) { try { messages.upsertContacts(rows); } catch (_) {} loadFromDb(); }
+  // Only the number, name and lid: a contact's saved/business flags are left as they are.
+  if (rows.length) {
+    try { if (typeof messages.upsertLidMappings === 'function') messages.upsertLidMappings(rows); else messages.upsertContacts(rows); } catch (_) {}
+    loadFromDb();
+  }
   return rows.length;
 }
 

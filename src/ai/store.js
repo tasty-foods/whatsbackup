@@ -10,6 +10,16 @@ let ftsOk = false;
 // Bumped on every write to a label, so caches keyed on it (the census, the
 // content index) know when to look again.
 let revision = 0;
+// Bumped on every write to an album, project or theme and to who is in it, so
+// the dashboard can tell "nothing moved" without reading the lists again.
+let groupsRev = 0;
+// Label writes counted per kind. A chat label is written every few messages;
+// the pass that looks for versions of one thing only cares whether a photo or
+// document label changed. The epoch moves when everything may have (a wipe,
+// another archive folded in).
+const kindRevs = new Map();
+let epoch = 0;
+const kindRevision = (kinds) => epoch + ':' + (kinds || []).map((k) => kindRevs.get(k) || 0).join('.');
 
 // Two things the dashboard and search ask for constantly are kept in memory
 // rather than re-read from the database each time. Both belong to one open
@@ -27,7 +37,15 @@ let marksOf = null;
 let vectors = null;
 const VECTORS_IDLE_MS = 60000;
 const markKey = (kind, refId) => kind + '\n' + refId;
-const markFor = (kind, label) => ({ kind, label: label && typeof label === 'object' ? { index_version: label.index_version, index_profile: label.index_profile } : null });
+// Beyond the reader's marks: whether a document's facts were made, and how
+// far the reading got, so a changed limit only re-reads what it would change.
+const MARK_EXTRAS = ['facts', 'totalPages', 'truncated', 'ocrPages', 'unreadPages', 'sampledFrames', 'duration'];
+const markFor = (kind, label) => {
+  if (!label || typeof label !== 'object') return { kind, label: null };
+  const out = { index_version: label.index_version, index_profile: label.index_profile };
+  for (const f of MARK_EXTRAS) if (label[f] !== undefined && label[f] !== null) out[f] = label[f];
+  return { kind, label: out };
+};
 function forgetVectors() {
   if (vectors && vectors.timer) clearTimeout(vectors.timer);
   vectors = null;
@@ -143,11 +161,23 @@ function db() {
       );
     `);
     handle.exec('CREATE INDEX IF NOT EXISTS idx_labels_hash ON ai_labels(kind, content_hash)');
+    // The spend of a month is summed on every status poll; claiming reads the
+    // queue by state and type for every batch.
+    handle.exec('CREATE INDEX IF NOT EXISTS idx_runs_started ON ai_runs(started_at)');
+    handle.exec('CREATE INDEX IF NOT EXISTS idx_jobs_claim ON ai_jobs(state, type, id)');
     // Databases written before albums could be renamed.
     const cols = handle.prepare('PRAGMA table_info(ai_groups)').all().map((c) => c.name);
     if (!cols.includes('prev_names')) handle.exec('ALTER TABLE ai_groups ADD COLUMN prev_names TEXT');
     const runCols = handle.prepare('PRAGMA table_info(ai_runs)').all().map((c) => c.name);
     if (!runCols.includes('cost_cap_usd')) handle.exec('ALTER TABLE ai_runs ADD COLUMN cost_cap_usd REAL DEFAULT 0');
+    // Topics are read forward from a cursor; history imported later sits
+    // before it. first_ts is how far back the reading has reached.
+    const curCols = handle.prepare('PRAGMA table_info(ai_topic_cursor)').all().map((c) => c.name);
+    if (!curCols.includes('first_ts')) {
+      handle.exec('ALTER TABLE ai_topic_cursor ADD COLUMN first_ts INTEGER');
+      handle.exec('ALTER TABLE ai_topic_cursor ADD COLUMN first_id TEXT');
+      handle.exec('UPDATE ai_topic_cursor SET first_ts = (SELECT MIN(from_ts) FROM ai_topics t WHERE t.chat_id = ai_topic_cursor.chat_id)');
+    }
     // Words the AI wrote about things, searchable. Not external-content: the
     // text is small and lives only here, rebuilt per item when a label changes.
     try {
@@ -220,6 +250,7 @@ function putLabel({ kind, refId, contentHash, label, model, provider, usage, cos
     .run(kind, refId, contentHash, JSON.stringify(label), model || '', provider || '',
       (usage && usage.in) || 0, (usage && usage.out) || 0, cost == null ? null : cost, Date.now());
   revision++;
+  kindRevs.set(kind, (kindRevs.get(kind) || 0) + 1);
   if (marks) marks.set(markKey(kind, refId), markFor(kind, label));
   indexText(kind, refId, labelText(label));
 }
@@ -243,7 +274,23 @@ const labelMark = (kind, refId) => labelMarks().get(markKey(kind, refId)) || nul
 // another archive in): what is held in memory is no longer the whole truth.
 function changedOutside() {
   revision++;
+  groupsRev++;
+  epoch++;
   marks = null;
+  forgetVectors();
+}
+// One item is gone for good (deleted for ever): nothing the AI wrote about
+// it is kept either.
+function forget(kind, refId) {
+  const handle = db();
+  handle.prepare('DELETE FROM ai_labels WHERE kind = ? AND ref_id = ?').run(kind, refId);
+  handle.prepare('DELETE FROM ai_group_members WHERE kind = ? AND ref_id = ?').run(kind, refId);
+  handle.prepare('DELETE FROM ai_embeddings WHERE kind = ? AND ref_id = ?').run(kind, refId);
+  indexText(kind, refId, '');
+  revision++;
+  groupsRev++;
+  kindRevs.set(kind, (kindRevs.get(kind) || 0) + 1);
+  if (marks) marks.delete(markKey(kind, refId));
   forgetVectors();
 }
 // The same bytes already read under another id (a forward, a copy): its
@@ -260,9 +307,41 @@ const labelsOfKinds = (kinds) => db()
   .map((r) => { try { return { kind: r.kind, refId: r.ref_id, label: JSON.parse(r.label_json) }; } catch (_) { return null; } })
   .filter(Boolean);
 
-// Every label with its album in one query, for the dashboard.
+// A few named fields of every label of these kinds, read by SQLite itself:
+// nothing is parsed here but the short lists. Keyed like the marks. A document
+// label carries the document's whole text, so parsing every label to learn
+// its title was most of what a pass over the library cost.
+function labelFields(kinds, fields = [], lists = []) {
+  const names = [...fields, ...lists].filter((f) => /^[A-Za-z_]\w*$/.test(f));
+  const cols = names.map((f, i) => `json_extract(label_json, '$.${f}') AS f${i}`).join(', ');
+  const out = new Map();
+  if (!kinds.length) return out;
+  const rows = db().prepare(`SELECT kind, ref_id${cols ? ', ' + cols : ''} FROM ai_labels
+    WHERE kind IN (${kinds.map(() => '?').join(',')}) AND json_valid(label_json)`).all(...kinds);
+  for (const r of rows) {
+    const o = {};
+    names.forEach((f, i) => {
+      let v = r['f' + i];
+      if (lists.includes(f)) { try { v = typeof v === 'string' ? JSON.parse(v) : []; } catch (_) { v = []; } if (!Array.isArray(v)) v = []; }
+      o[f] = v;
+    });
+    out.set(markKey(r.kind, r.ref_id), o);
+  }
+  return out;
+}
+// Which labels exist and when each was last written, without their text.
+const labelStamps = (kinds) => db()
+  .prepare(`SELECT kind, ref_id, content_hash, created_at FROM ai_labels WHERE kind IN (${kinds.map(() => '?').join(',')})`)
+  .all(...kinds);
+
+// Every label with its album in one query, for the dashboard. A document's
+// label holds its text (up to 200,000 characters); the dashboard never shows
+// it, so SQLite leaves it out before anything is parsed. The json_valid guard
+// matters: json_remove on one damaged row would fail the whole query.
 const labelsWithGroups = (kinds, groupKind) => db()
-  .prepare(`SELECT l.kind, l.ref_id, l.label_json, m.group_id, m.source, g.name AS group_name, g.emoji AS group_emoji
+  .prepare(`SELECT l.kind, l.ref_id,
+      CASE WHEN l.kind = 'document' AND json_valid(l.label_json) THEN json_remove(l.label_json, '$.chunks', '$.text_excerpt') ELSE l.label_json END AS label_json,
+      m.group_id, m.source, g.name AS group_name, g.emoji AS group_emoji
     FROM ai_labels l
     LEFT JOIN ai_group_members m ON m.kind = l.kind AND m.ref_id = l.ref_id
     LEFT JOIN ai_groups g ON g.id = m.group_id AND g.kind = ?
@@ -288,7 +367,28 @@ function createGroup({ kind, name, description, emoji, pinned = 0 }) {
   const id = newId('grp');
   db().prepare('INSERT INTO ai_groups (id, kind, name, description, emoji, pinned, created_at) VALUES (?,?,?,?,?,?,?)')
     .run(id, kind, name, description || '', emoji || '', pinned ? 1 : 0, Date.now());
+  groupsRev++;
   return id;
+}
+
+// Removes an album, project or theme and empties it. Returns what it was, or
+// null when there was no such group.
+function deleteGroup(id) {
+  const row = db().prepare('SELECT kind, name FROM ai_groups WHERE id = ?').get(id);
+  if (!row) return null;
+  db().prepare('DELETE FROM ai_group_members WHERE group_id = ?').run(id);
+  db().prepare('DELETE FROM ai_groups WHERE id = ?').run(id);
+  groupsRev++;
+  return row;
+}
+
+// What an arrange may change about an existing group: its description and
+// emoji always, its name only when the user has not chosen one.
+function describeGroup(id, { name, description, emoji }) {
+  db().prepare(`UPDATE ai_groups SET description = ?, emoji = COALESCE(NULLIF(?, ''), emoji),
+    name = CASE WHEN pinned = 1 THEN name ELSE ? END WHERE id = ?`)
+    .run(description || '', emoji || '', name, id);
+  groupsRev++;
 }
 
 // The old name is kept so a later arrange can still recognise the album it is
@@ -302,6 +402,7 @@ function renameGroup(id, name) {
   if (!prev.includes(row.name)) prev.push(row.name);
   db().prepare('UPDATE ai_groups SET name = ?, pinned = 1, prev_names = ? WHERE id = ?')
     .run(name, JSON.stringify(prev.slice(-5)), id);
+  groupsRev++;
   addCorrection('group', 'rename', JSON.stringify({ id, name }));
 }
 
@@ -313,7 +414,15 @@ const aliasesOf = (g) => { try { return JSON.parse(g.prev_names) || []; } catch 
 // No group ever has this id, so it shows as unsorted everywhere else.
 const UNFILED = '-';
 
+const MEDIA_KINDS = ['image', 'video', 'document', 'audio'];
 function setMember(kind, refId, groupId, source = 'ai') {
+  groupsRev++;
+  // A file has one kind. A row filed under another one (a voice note once
+  // sent as 'image') never matched its label and only inflated the album's
+  // count, so it goes whenever the file is placed again.
+  if (MEDIA_KINDS.includes(kind)) {
+    db().prepare(`DELETE FROM ai_group_members WHERE ref_id = ? AND kind <> ? AND kind IN ('image','video','document','audio')`).run(refId, kind);
+  }
   if (!groupId) {
     db().prepare('DELETE FROM ai_group_members WHERE kind = ? AND ref_id = ?').run(kind, refId);
     return;
@@ -327,6 +436,7 @@ function setMember(kind, refId, groupId, source = 'ai') {
 // survives a re-arrange, which is the whole point of the source column.
 function clearAiMembers(kind) {
   db().prepare(`DELETE FROM ai_group_members WHERE source = 'ai' AND kind = ?`).run(kind);
+  groupsRev++;
 }
 
 // Two albums with the same name are never what anyone wants. They can arise
@@ -344,6 +454,7 @@ function mergeDuplicateNames(kind) {
     db().prepare('DELETE FROM ai_groups WHERE id = ?').run(r.id);
     merged++;
   }
+  if (merged) groupsRev++;
   return merged;
 }
 
@@ -351,8 +462,9 @@ function mergeDuplicateNames(kind) {
 // they chose is remembered in the corrections ledger and replayed into the next
 // arrange, so nothing is actually lost by dropping the empty shell.
 function pruneEmptyGroups(kind) {
-  db().prepare(`DELETE FROM ai_groups WHERE kind = ?
-    AND id NOT IN (SELECT group_id FROM ai_group_members)`).run(kind);
+  const gone = db().prepare(`DELETE FROM ai_groups WHERE kind = ?
+    AND id NOT IN (SELECT group_id FROM ai_group_members)`).run(kind).changes;
+  if (gone) groupsRev++;
 }
 
 /* ---------------- corrections (the house rules) ---------------- */
@@ -376,6 +488,15 @@ function enqueue(type, refId) {
     WHERE ai_jobs.state NOT IN ('queued', 'running')`).run(type, refId, Date.now());
 }
 
+// For work found by a background pass: queue it once. Unlike enqueue() a job
+// that already failed or was skipped is left as it is, so the same set of
+// pictures or the same vector is not tried, and paid for, every ten minutes.
+// Returns true when a new job was added.
+function enqueueNew(type, refId) {
+  return db().prepare(`INSERT INTO ai_jobs (type, ref_id, state, updated_at) VALUES (?,?, 'queued', ?)
+    ON CONFLICT(type, ref_id) DO NOTHING`).run(type, refId, Date.now()).changes > 0;
+}
+
 function enqueueMany(jobs) {
   const handle = db();
   handle.exec('BEGIN IMMEDIATE');
@@ -392,6 +513,31 @@ function enqueueMany(jobs) {
 // must not pick up the rest of the queue.
 const PRIORITY = { label_chat: 0, label_document: 1, topics_chat: 2, label_image: 3, label_video: 4, transcribe_audio: 5, embed: 6, finals_set: 7 };
 function claim(n, { ids = null, types = null } = {}) {
+  // Without an id selection the queue is read one type at a time, in order,
+  // along the (state, type, id) index: the same order as sorting the whole
+  // queue, without sorting it for every batch of one to three jobs.
+  if (!ids) {
+    const wanted = types ? [...types] : null;
+    if (wanted && !wanted.length) return [];
+    const known = Object.keys(PRIORITY);
+    const rows = [];
+    const byType = db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type = ? ORDER BY id LIMIT ?`);
+    for (const type of known) {
+      if (rows.length >= n) break;
+      if (wanted && !wanted.includes(type)) continue;
+      rows.push(...byType.all(type, n - rows.length));
+    }
+    const others = wanted ? wanted.filter((t) => !known.includes(t)) : null;
+    if (rows.length < n && (!wanted || others.length)) {
+      const list = others || known;
+      rows.push(...db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type ${others ? 'IN' : 'NOT IN'} (${list.map(() => '?').join(',')})
+        ORDER BY id LIMIT ?`).all(...list, n - rows.length));
+    }
+    const mark = db().prepare(`UPDATE ai_jobs SET state = 'running', updated_at = ? WHERE id = ?`);
+    const now = Date.now();
+    for (const r of rows) mark.run(now, r.id);
+    return rows;
+  }
   const where = ["state = 'queued'"], args = [];
   for (const [column, values] of [['ref_id', ids], ['type', types]]) {
     if (!values) continue;
@@ -434,6 +580,12 @@ function retryJob(id, error) {
   db().prepare(`UPDATE ai_jobs SET state = 'queued', attempts = attempts + 1, error = ?, updated_at = ? WHERE id = ?`)
     .run(error || null, Date.now(), id);
 }
+// Set aside without counting a failure: the file sits on a drive that is not
+// connected right now. unpark() brings every such job back when it is.
+function parkJob(id, why) {
+  db().prepare(`UPDATE ai_jobs SET state = 'parked', error = ?, updated_at = ? WHERE id = ?`).run(why || null, Date.now(), id);
+}
+const unpark = () => db().prepare(`UPDATE ai_jobs SET state = 'queued', attempts = 0, error = NULL, updated_at = ? WHERE state = 'parked'`).run(Date.now()).changes;
 const jobCounts = () => {
   const rows = db().prepare('SELECT state, COUNT(*) c FROM ai_jobs GROUP BY state').all();
   const out = { queued: 0, done: 0, error: 0, skipped: 0 };
@@ -463,6 +615,10 @@ function updateRun(id, patch) {
   db().prepare(`UPDATE ai_runs SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
     .run(...keys.map((k) => patch[k]), id);
 }
+// A pass that found nothing to do leaves no row: 144 empty rows a day were
+// what every status poll summed. A row with any item, token or cost stays.
+const dropEmptyRun = (id) => db().prepare(`DELETE FROM ai_runs WHERE id = ? AND COALESCE(items,0) = 0
+  AND COALESCE(tokens_in,0) = 0 AND COALESCE(tokens_out,0) = 0 AND COALESCE(cost_usd,0) = 0 AND COALESCE(cost_cap_usd,0) = 0`).run(id).changes > 0;
 const lastRun = () => db().prepare('SELECT * FROM ai_runs ORDER BY id DESC LIMIT 1').get() || null;
 // What was actually spent, as far as we can price it.
 const spendSince = (ts) => (db().prepare('SELECT SUM(cost_usd) s FROM ai_runs WHERE started_at >= ?').get(ts) || {}).s || 0;
@@ -473,11 +629,13 @@ const spendSince = (ts) => (db().prepare('SELECT SUM(cost_usd) s FROM ai_runs WH
 const spendCapSince = (ts, excludeRunId = -1) => (db().prepare('SELECT SUM(MAX(COALESCE(cost_usd,0), COALESCE(cost_cap_usd,0))) s FROM ai_runs WHERE started_at >= ? AND id != ?').get(ts, excludeRunId || -1) || {}).s || 0;
 
 /* ---------------- embeddings ---------------- */
+let embeddingsRev = 0;
 function putEmbedding({ kind, refId, model, contentHash, vec }) {
   const f32 = vec instanceof Float32Array ? vec : Float32Array.from(vec);
   db().prepare(`INSERT INTO ai_embeddings (kind, ref_id, model, dims, content_hash, vec, created_at) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(kind, ref_id) DO UPDATE SET model=excluded.model, dims=excluded.dims, content_hash=excluded.content_hash, vec=excluded.vec, created_at=excluded.created_at`)
     .run(kind, refId, model, f32.length, contentHash, Buffer.from(f32.buffer, f32.byteOffset, f32.byteLength), Date.now());
+  embeddingsRev++;
   forgetVectors();
 }
 const hasEmbedding = (kind, refId, contentHash) => {
@@ -538,6 +696,12 @@ function setTopicCursor(chatId, lastTs, lastId) {
     ON CONFLICT(chat_id) DO UPDATE SET last_ts = excluded.last_ts, last_id = excluded.last_id, updated_at = excluded.updated_at`)
     .run(chatId, lastTs, lastId || null, Date.now());
 }
+// How far back the reading has reached, for history that arrives later with
+// older dates. Only ever moves towards the past.
+function setTopicFirst(chatId, firstTs, firstId) {
+  db().prepare(`UPDATE ai_topic_cursor SET first_ts = ?, first_id = ?, updated_at = ? WHERE chat_id = ?
+    AND (first_ts IS NULL OR first_ts >= ?)`).run(firstTs, firstId || null, Date.now(), chatId, firstTs);
+}
 function deleteTopicsOf(chatId) {
   for (const t of db().prepare('SELECT id FROM ai_topics WHERE chat_id = ?').all(chatId)) {
     indexText('topic', t.id, '');
@@ -545,6 +709,7 @@ function deleteTopicsOf(chatId) {
   }
   db().prepare('DELETE FROM ai_topics WHERE chat_id = ?').run(chatId);
   db().prepare('DELETE FROM ai_topic_cursor WHERE chat_id = ?').run(chatId);
+  groupsRev++;
 }
 
 /* ---------------- finals ---------------- */
@@ -582,6 +747,21 @@ const getFinalSetById = (id) => { const r = db().prepare('SELECT * FROM ai_final
 function decideFinalSet(id, status, decidedId) {
   db().prepare('UPDATE ai_finals SET status = ?, decided_id = ?, updated_at = ? WHERE id = ?').run(status, decidedId || null, Date.now(), id);
 }
+// A set that grew or shrank keeps its row, and with it what was decided:
+// only its members and the key made from them change.
+function updateFinalSetMembers(id, setKey, members) {
+  db().prepare('UPDATE ai_finals SET set_key = ?, members = ?, updated_at = ? WHERE id = ?').run(setKey, JSON.stringify(members), Date.now(), id);
+}
+// A set folded into another: the row and its judging job both go.
+function deleteFinalSet(id) {
+  const row = db().prepare('SELECT set_key FROM ai_finals WHERE id = ?').get(id);
+  if (!row) return;
+  db().prepare(`DELETE FROM ai_jobs WHERE type = 'finals_set' AND ref_id = ? AND state <> 'running'`).run(row.set_key);
+  db().prepare('UPDATE finals_marks SET set_id = NULL WHERE set_id = ?').run(id);
+  db().prepare('DELETE FROM ai_finals WHERE id = ?').run(id);
+}
+const finalSetCount = (status) => (db().prepare('SELECT COUNT(*) c FROM ai_finals WHERE status = ?').get(status) || {}).c || 0;
+const finalMarkCount = () => (db().prepare('SELECT COUNT(*) c FROM finals_marks').get() || {}).c || 0;
 // Which sets already exist, so detection can skip what it already asked about.
 const finalSetKeys = () => new Set(db().prepare('SELECT set_key FROM ai_finals').all().map((r) => r.set_key));
 
@@ -605,12 +785,18 @@ function searchLabels(q, limit = 100, { mode = 'all' } = {}) {
   } catch (_) { return []; }
 }
 
+// Everything the AI wrote goes. What was spent does not: ai_runs is the
+// ledger the monthly cap is counted from, and deleting it let a second 5 USD
+// be spent in a month capped at 5. Files kept as finals stay on their shelf.
 function wipe() {
   revision++;
+  groupsRev++;
+  epoch++;
+  embeddingsRev++;
   marks = null;
   forgetVectors();
   db().exec(`DELETE FROM ai_labels; DELETE FROM ai_group_members; DELETE FROM ai_groups;
-             DELETE FROM ai_corrections; DELETE FROM ai_jobs; DELETE FROM ai_runs;
+             DELETE FROM ai_corrections; DELETE FROM ai_jobs;
              DELETE FROM ai_embeddings; DELETE FROM ai_topics; DELETE FROM ai_topic_cursor; DELETE FROM ai_finals;`);
   try { db().exec('DELETE FROM ai_fts'); } catch (_) {}
 }
@@ -618,15 +804,17 @@ function wipe() {
 module.exports = {
   db, sha1, newId, UNFILED, labelText,
   getLabel, isLabelled, putLabel, labelsOfKinds, labelsWithGroups, labelCount, labelByHash, revision: () => revision,
-  labelMark, labelMarks, markKey, changedOutside,
+  groupsRevision: () => groupsRev, kindRevision, embeddingsRevision: () => embeddingsRev, labelFields, labelStamps,
+  labelMark, labelMarks, markKey, changedOutside, forget,
   listGroups, groupOf, membersOf, createGroup, renameGroup, aliasesOf, setMember, clearAiMembers,
-  pruneEmptyGroups, mergeDuplicateNames,
+  pruneEmptyGroups, mergeDuplicateNames, deleteGroup, describeGroup,
   addCorrection, recentCorrections,
-  enqueue, enqueueMany, claim, claimType, releaseJobs, requeueStale, finishJob, retryJob, jobCounts, queuedByType, clearJobs, clearJobsOfType,
-  startRun, updateRun, lastRun, spendSince, spendCapSince,
+  enqueue, enqueueNew, enqueueMany, claim, claimType, releaseJobs, requeueStale, finishJob, retryJob, parkJob, unpark, jobCounts, queuedByType, clearJobs, clearJobsOfType,
+  startRun, updateRun, dropEmptyRun, lastRun, spendSince, spendCapSince,
   putEmbedding, hasEmbedding, embeddingHashes, allEmbeddings, embeddingCount, embeddingModels,
-  putTopics, topicsOf, allTopics, getTopic, topicCount, topicCursor, setTopicCursor, deleteTopicsOf,
+  putTopics, topicsOf, allTopics, getTopic, topicCount, topicCursor, setTopicCursor, setTopicFirst, deleteTopicsOf,
   setKeyFor, getFinalSet, getFinalSetById, putFinalSet, listFinalSets, decideFinalSet, finalSetKeys,
+  updateFinalSetMembers, deleteFinalSet, finalSetCount, finalMarkCount,
   markFinal, unmarkFinal, finalMark, allFinalMarks,
   searchLabels, hasFts: () => ftsOk,
   wipe,

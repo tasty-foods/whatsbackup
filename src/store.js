@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const { randomUUID } = require('node:crypto');
 const cfg = require('./config');
 
@@ -11,20 +12,76 @@ const byId = new Map();
 const session = randomUUID();
 let revision = 0;
 let cachedCounts = null;
-function catalogChanged() { revision++; cachedCounts = null; }
+let byName = null;                     // filename -> its records, built on first use
+
+// What was added since a revision, for a dashboard that only wants the new
+// items. Only plain additions are remembered. Anything else - a rename, a
+// rewrite, set aside, restored, a reload - moves the floor, and a token from
+// before the floor is answered with "ask for the whole list".
+const ADD_LOG_MAX = 2000;
+let addLog = [];                       // the records added since the floor, oldest first
+let floorRev = 0;
+function catalogChanged(added) {
+  revision++; cachedCounts = null;
+  if (added) {
+    addLog.push(added);
+    if (addLog.length > ADD_LOG_MAX) addLog.splice(0, addLog.length - ADD_LOG_MAX);
+    if (byName) { const list = byName.get(added.filename); if (list) list.push(added); else byName.set(added.filename, [added]); }
+  } else { floorRev = revision; addLog = []; byName = null; }
+}
 const catalogRevision = () => `${session}:${revision}`;
+
+// { token, added } when everything since `token` was a plain addition, else
+// null (another session, a change that was not an addition, or too long ago).
+function addedSince(token) {
+  const text = String(token == null ? '' : token), cut = text.lastIndexOf(':');
+  if (cut < 0 || text.slice(0, cut) !== session || !/^\d+$/.test(text.slice(cut + 1))) return null;
+  const from = Number(text.slice(cut + 1));
+  if (from < floorRev || from > revision) return null;
+  const count = revision - from;             // every revision past the floor is one added record
+  if (count > addLog.length) return null;
+  const added = addLog.slice(addLog.length - count).filter((r) => !hidden.has(r.id) && !r.purged);
+  return { token: catalogRevision(), added: added.sort((a, b) => b.ts - a.ts) };
+}
 
 // Items moved to quarantine by the cleanup pass. Kept beside the index rather
 // than in it: the index is append-only, and a hidden record is still a record
 // - it comes back with one click.
 const hidden = new Set();
-const hiddenFile = () => require('path').join(cfg.DATA_DIR, 'quarantine.json');
+const hiddenFile = () => path.join(cfg.DATA_DIR, 'quarantine.json');
+// What the Clean up log says is set aside or deleted, for when quarantine.json
+// itself is gone or cannot be read: the last word about an item wins. The
+// paths module is asked for only here, because not every caller has one.
+function hiddenFromLog() {
+  const last = new Map();
+  try {
+    const log = path.join(require('./paths').APP_HOME, 'quarantine', 'manifest.ndjson');
+    for (const line of fs.readFileSync(log, 'utf8').split('\n')) {
+      try { const entry = JSON.parse(line); if (entry && entry.id && entry.op) last.set(entry.id, entry.op); } catch (_) {}
+    }
+  } catch (_) {}
+  const ids = [];
+  for (const [id, op] of last) if (op === 'in' || op === 'purge') ids.push(id);
+  return ids;
+}
 function loadHidden() {
   hidden.clear();
-  try { for (const id of JSON.parse(fs.readFileSync(hiddenFile(), 'utf8'))) hidden.add(id); } catch (_) {}
+  let ids = null;
+  try { const held = JSON.parse(fs.readFileSync(hiddenFile(), 'utf8')); if (Array.isArray(held)) ids = held; } catch (_) {}
+  const rebuilt = !ids;
+  if (rebuilt) ids = hiddenFromLog();
+  for (const id of ids) hidden.add(id);
+  if (rebuilt && hidden.size) {
+    console.warn(`[store] the list of set-aside items was missing or unreadable - ${hidden.size} put back from the Clean up log`);
+    saveHidden();
+  }
 }
+// Written beside the old list and then swapped in, so a write cut short
+// cannot leave half a list (which would bring every set-aside item back).
 function saveHidden() {
-  try { fs.writeFileSync(hiddenFile(), JSON.stringify([...hidden])); } catch (_) {}
+  const file = hiddenFile(), tmp = file + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify([...hidden])); fs.renameSync(tmp, file); }
+  catch (e) { console.error('[store] the list of set-aside items could not be saved:', e.message); }
 }
 function hide(ids) {
   const before = hidden.size;
@@ -48,20 +105,118 @@ function ensureDirs() {
   if (!fs.existsSync(cfg.INDEX_FILE)) fs.writeFileSync(cfg.INDEX_FILE, '');
 }
 
+/* ---------------- reading the index ---------------- */
+// How the file was found at the last load. The index is the only list of what
+// every saved file is, so nothing here may leave it emptier than it was.
+const UNREADABLE = 'The list of saved files could not be read, so it was left unchanged. Restart WhatsBackUp and try again.';
+const BAK_EVERY_MS = 60 * 60 * 1000;   // how old the kept copy may get before a rewrite refreshes it
+const DAMAGED_KEEP = 500;              // damaged lines held in memory until they are put aside
+let loadFailed = '';                   // why the file could not be read; while set, it is never rewritten
+let needsNewline = false;              // the file ends in half a line: the next append starts a new one
+let indexSound = false;                // the file on disk is a whole, readable index worth keeping a copy of
+let damaged = [];                      // lines that would not parse, until they are written to index.damaged.ndjson
+let damagedCount = 0;
+let recovery = null;                   // set when the index had to be restored: { at, fromCopy, restored, readable, kept }
+const sideFile = (tail) => cfg.INDEX_FILE.replace(/\.ndjson$/, '') + tail;
+const bakFile = () => cfg.INDEX_FILE + '.bak';
+
+const parseRecord = (text) => {
+  try { const r = JSON.parse(text); return r && typeof r === 'object' && !Array.isArray(r) ? r : null; } catch (_) { return null; }
+};
+// One record per line. A line that does not parse is counted and kept as
+// evidence instead of vanishing. When a whole record sits behind a torn
+// fragment on the same line (an append that followed a write cut short), the
+// record is still read.
+function parseIndex(raw) {
+  const good = [], bad = [];
+  let lost = 0;
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let rec = parseRecord(line), fragment = '';
+    if (!rec) {
+      const at = line.lastIndexOf('{"id":');
+      if (at > 0) rec = parseRecord(line.slice(at));
+      fragment = rec ? line.slice(0, at) : line;
+      if (!rec) lost++;
+      // Runs of empty bytes say nothing; anything else is kept, cut to a sane length.
+      if (bad.length < DAMAGED_KEEP && /[^\0\s]/.test(fragment)) bad.push(fragment.slice(0, 8192));
+    }
+    if (rec) good.push(rec);
+  }
+  return { good, bad, lost };
+}
+
+// The index came back unreadable, or mostly so. The copy kept from before an
+// earlier rewrite is loaded instead, together with whatever the damaged file
+// still held, and the damaged file itself is kept beside it.
+function recover(readable) {
+  const at = Date.now();
+  let kept = '';
+  try {
+    // Named after the damaged file's own date, so the same damaged file is
+    // kept once however many times the app starts on it.
+    let stamp = at;
+    try { stamp = Math.round(fs.statSync(cfg.INDEX_FILE).mtimeMs) || at; } catch (_) {}
+    const bad = sideFile('.bad-' + stamp + '.ndjson');
+    if (!fs.existsSync(bad)) fs.copyFileSync(cfg.INDEX_FILE, bad);
+    kept = bad;
+  } catch (_) {}
+  let prior = [];
+  try { prior = parseIndex(fs.readFileSync(bakFile(), 'utf8')).good; } catch (_) {}
+  const have = new Set(readable.map((r) => r.id));
+  const list = readable.concat(prior.filter((r) => !have.has(r.id)));
+  recovery = { at, fromCopy: prior.length > 0, restored: list.length, readable: readable.length, kept };
+  console.error(prior.length
+    ? `[store] THE INDEX WAS DAMAGED - ${list.length} records restored from the copy kept beside it (${readable.length} could still be read from the damaged file).${kept ? ' The damaged file is kept as ' + kept + '.' : ''} Items saved since that copy may be missing from the Library; their files are still in the media folder.`
+    : `[store] THE INDEX IS DAMAGED and there is no earlier copy to restore from - ${readable.length} records could be read.${kept ? ' The damaged file is kept as ' + kept + '.' : ''} The saved files themselves are still in the media folder.`);
+  return list;
+}
+
 function loadAll() {
+  let raw = '';
+  try { raw = fs.readFileSync(cfg.INDEX_FILE, 'utf8'); }
+  catch (e) {
+    if (!e || e.code !== 'ENOENT') {
+      // Locked, or a disk that will not answer. What is in memory stays, and
+      // nothing is written over a file that could not be read - an empty
+      // index in memory used to be written back as the whole archive.
+      loadFailed = String((e && e.message) || e);
+      console.error('[store] the index could not be read - what is loaded stays and the file is left alone:', loadFailed);
+      return false;
+    }
+  }
+  loadFailed = '';
   catalogChanged();
-  records = [];
+  loadHidden();
+  const parsed = parseIndex(raw);
+  // An index emptied on purpose is '' or a bare newline. One that has content
+  // but no records, or more damaged lines than good ones, is not that.
+  const broken = /\S/.test(raw) && (!parsed.good.length || parsed.lost > parsed.good.length);
+  damaged = parsed.bad; damagedCount = parsed.lost;
+  needsNewline = raw.length > 0 && !raw.endsWith('\n');
+  indexSound = parsed.good.length > 0 && !broken;
+  recovery = null;
+  if (parsed.lost && !broken) console.warn(`[store] ${parsed.lost} line${parsed.lost === 1 ? '' : 's'} of the index could not be read and ${parsed.lost === 1 ? 'was' : 'were'} skipped`);
+  records = broken ? recover(parsed.good) : parsed.good;
   seen.clear();
   byId.clear();
-  loadHidden();
-  try {
-    const raw = fs.readFileSync(cfg.INDEX_FILE, 'utf8');
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      try { const r = JSON.parse(line); records.push(r); seen.add(r.id); byId.set(r.id, r); } catch (_) {}
-    }
-  } catch (_) {}
+  for (const r of records) { seen.add(r.id); byId.set(r.id, r); }
   records.sort((a, b) => b.ts - a.ts);
+  if (broken && recovery.fromCopy) {
+    try { rewriteIndex(); } catch (e) { console.error('[store] the restored index could not be written back yet:', e.message); }
+  }
+  return true;
+}
+
+// For the health line: whether the index is whole, and one plain sentence
+// when it is not.
+function health() {
+  let message = '';
+  if (loadFailed) message = 'The list of saved files could not be read. Nothing was changed - restart WhatsBackUp.';
+  else if (recovery && recovery.fromCopy) message = 'The list of saved files was damaged and was restored from an earlier copy. The newest items may be missing from the Library - their files are still in the media folder.';
+  else if (recovery) message = 'The list of saved files was damaged and no earlier copy was found. The files themselves are still in the media folder.';
+  else if (damagedCount) message = damagedCount === 1 ? 'One entry in the list of saved files could not be read.' : damagedCount + ' entries in the list of saved files could not be read.';
+  return { ok: !loadFailed && !recovery, records: records.length, damagedLines: damagedCount, loadFailed, recovered: recovery ? { ...recovery } : null, message };
 }
 
 function has(id) { return seen.has(id); }
@@ -72,25 +227,77 @@ function get(id) { return byId.get(id) || null; }
 const everyRecord = () => records.slice();
 // Whether any record, set aside or not, is already saved under this name.
 const hasFilename = (name) => records.some((r) => r.filename === name);
+const listed = (r) => !hidden.has(r.id) && !r.purged;
+// The first listed record a test accepts, without copying or sorting the index.
+const findRecord = (test) => records.find((r) => listed(r) && test(r)) || null;
+// The same by file name, for the media routes, which ask once per request.
+function findByFilename(name, test) {
+  if (!byName) {
+    byName = new Map();
+    for (const r of records) { const list = byName.get(r.filename); if (list) list.push(r); else byName.set(r.filename, [r]); }
+  }
+  return (byName.get(name) || []).find((r) => listed(r) && (!test || test(r))) || null;
+}
+
+/* ---------------- writing the index ---------------- */
+// Lines that could not be read are written to a file of their own at the
+// moment a rewrite would otherwise erase them.
+function keepDamagedLines() {
+  if (!damaged.length) return;
+  try { fs.appendFileSync(sideFile('.damaged.ndjson'), damaged.join('\n') + '\n'); }
+  catch (e) { console.warn('[store] damaged index lines could not be put aside:', e.message); }
+  damaged = [];
+}
+// The file about to be replaced is kept as index.ndjson.bak - at most once an
+// hour, and only when it was read as a whole index, so a damaged or emptied
+// file never takes the place of a good copy.
+function keepPreviousCopy() {
+  if (!indexSound) return;
+  const bak = bakFile();
+  try {
+    let at = 0;
+    try { at = fs.statSync(bak).mtimeMs; } catch (_) {}
+    const age = Date.now() - at;
+    if (at && age >= 0 && age < BAK_EVERY_MS) return;
+    fs.copyFileSync(cfg.INDEX_FILE, bak + '.tmp');
+    const now = new Date();
+    try { fs.utimesSync(bak + '.tmp', now, now); } catch (_) {}   // a copy keeps the original's date on Windows
+    fs.renameSync(bak + '.tmp', bak);
+  } catch (e) { console.warn('[store] the previous copy of the index could not be kept:', e.message); }
+}
 
 // The one way the index is written anew: oldest first, to a temporary file
-// that then takes the index's place, so a crash mid-write cannot leave half
-// of it.
+// that is flushed to the disk and only then takes the index's place. Without
+// the flush a power cut shortly after could leave the new name pointing at
+// data that never reached the disk - an index of nothing.
 function rewriteIndex() {
+  if (loadFailed) throw new Error(UNREADABLE);
   catalogChanged();
   const tmp = cfg.INDEX_FILE + '.tmp';
-  fs.writeFileSync(tmp, records.slice().sort((a, b) => a.ts - b.ts).map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const body = records.slice().sort((a, b) => a.ts - b.ts).map((r) => JSON.stringify(r)).join('\n') + '\n';
+  const fd = fs.openSync(tmp, 'w');
+  try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  keepDamagedLines();
+  keepPreviousCopy();
   fs.renameSync(tmp, cfg.INDEX_FILE);
+  needsNewline = false;
+  indexSound = records.length > 0;
 }
 
 function addRecord(rec) {
   if (seen.has(rec.id)) return false;
   // A failed append must remain retryable; never mark an unsaved row as held.
-  fs.appendFileSync(cfg.INDEX_FILE, JSON.stringify(rec) + '\n');
+  // After a torn line (or a failed append, which may have left part of one)
+  // the record starts on a line of its own, or it would be glued to the
+  // fragment and lost with it at the next start.
+  try { fs.appendFileSync(cfg.INDEX_FILE, (needsNewline ? '\n' : '') + JSON.stringify(rec) + '\n'); }
+  catch (e) { needsNewline = true; throw e; }
+  needsNewline = false;
   seen.add(rec.id);
   byId.set(rec.id, rec);
   records.push(rec);
-  catalogChanged();
+  catalogChanged(rec);
   return true;
 }
 
@@ -98,6 +305,7 @@ function listRecords({ kind, since, direction, chat } = {}) {
   const q = chat ? chat.toLowerCase() : null;
   const out = records.filter((r) => {
     if (hidden.has(r.id)) return false;      // in quarantine
+    if (r.purged) return false;              // deleted for good; the line stays so it is never imported again
     if (kind && r.kind !== kind) return false;
     if (direction && r.dir !== direction) return false;
     // `<` (not `<=`) so items sharing the newest whole-second timestamp are still
@@ -113,7 +321,7 @@ function counts() {
   if (cachedCounts) return { ...cachedCounts };
   let images = 0, videos = 0, total = 0;
   for (const r of records) {
-    if (hidden.has(r.id)) continue;
+    if (hidden.has(r.id) || r.purged) continue;
     total++;
     if (r.kind === 'image') images++;
     else if (r.kind === 'video') videos++;
@@ -122,31 +330,50 @@ function counts() {
   return { ...cachedCounts };
 }
 
+/* ---------------- chat names ---------------- */
 // The index is append-only, so a name learned later is written by rewriting
-// the file once. Only records still called "unknown" that belong to the chat
-// are touched; the id carries the chat id between its underscores.
-// Every photo of a chat shown under its current name, whatever it was saved
-// as. The chat id sits between underscores in a record's id.
-function retitleChat(chatId, name) {
-  if (!chatId || !name) return 0;
-  const needle = '_' + chatId + '_';
+// the file once. The chat a WhatsApp record belongs to sits between
+// underscores in its id (true_<chat>_<message>, false_<group>_<message>_<author>),
+// so it is read off the id once per record: naming a thousand chats is one
+// pass over the records and one rewrite, not a thousand of each.
+const isWhatsApp = (r) => !r.source || r.source === 'whatsapp';
+const numberish = (s) => /^[+\d][\d\s()+\-]{5,}$/.test(String(s || '').trim());
+// Accepts [{ chatId, name }], [[chatId, name]], a Map or a plain object.
+function chatNames(pairs) {
+  const names = new Map();
+  const put = (id, name) => { if (id && name) names.set(String(id), String(name)); };
+  if (!pairs) return names;
+  if (Array.isArray(pairs)) { for (const p of pairs) { if (Array.isArray(p)) put(p[0], p[1]); else if (p) put(p.chatId || p.id, p.name); } }
+  else if (typeof pairs.forEach === 'function' && typeof pairs.get === 'function') pairs.forEach((name, id) => put(id, name));
+  else if (typeof pairs === 'object') for (const id of Object.keys(pairs)) put(id, pairs[id]);
+  return names;
+}
+function nameChats(pairs, wants) {
+  const names = chatNames(pairs);
+  if (!names.size) return 0;
+  const odd = [...names].filter(([id]) => id.includes('_'));   // an id with an underscore of its own: looked for the old way
   let changed = 0;
   for (const r of records) {
-    if (r.chat !== name && String(r.id).includes(needle) && (!r.source || r.source === 'whatsapp')) { r.chat = name; changed++; }
+    const id = String(r.id), parts = id.split('_');
+    let name;
+    for (let i = 1; i < parts.length - 1 && name === undefined; i++) name = names.get(parts[i]);
+    if (name === undefined) for (const [chatId, n] of odd) if (id.includes('_' + chatId + '_')) { name = n; break; }
+    if (name !== undefined && wants(r, name)) { r.chat = name; changed++; }
   }
-  if (!changed) return 0;
-  rewriteIndex();
+  if (changed) rewriteIndex();
   return changed;
 }
-function renameChat(chatId, name) {
-  const needle = '_' + chatId + '_';
-  let changed = 0;
-  for (const r of records) {
-    if (r.chat === 'unknown' && String(r.id).includes(needle)) { r.chat = name; changed++; }
-  }
-  if (!changed) return 0;
-  rewriteIndex();
-  return changed;
+// Every photo of these chats shown under its current name, whatever it was
+// saved as. One rewrite for the whole list, none when nothing changed.
+const retitleChats = (pairs) => nameChats(pairs, (r, name) => r.chat !== name && isWhatsApp(r));
+function retitleChat(chatId, name) { return chatId && name ? retitleChats([[chatId, name]]) : 0; }
+// Only records still called "unknown" that belong to the chat are touched.
+function renameChat(chatId, name) { return nameChats([[chatId, name]], (r, to) => r.chat === 'unknown' && to !== 'unknown'); }
+// Many chats named at once. A record still called "unknown" always takes the
+// name; one saved under another name takes it too, unless the new name is only
+// a phone number - a number never replaces a real name.
+function renameChats(pairs, { onlyUnknown = false } = {}) {
+  return nameChats(pairs, (r, name) => r.chat !== name && (r.chat === 'unknown' || (!onlyUnknown && isWhatsApp(r) && !numberish(name))));
 }
 
 // Records taken out for good — the one case the append-only index is
@@ -154,6 +381,7 @@ function renameChat(chatId, name) {
 // existed (the same picture saved twice), not for anything a person might
 // want back: that is what quarantine is for.
 function removeRecords(ids) {
+  if (loadFailed) throw new Error(UNREADABLE);
   const drop = new Set(ids);
   const before = records.length;
   records = records.filter((r) => !drop.has(r.id));
@@ -182,7 +410,9 @@ function clearCaptions(source) {
 function renameFile(id, newName, dir) {
   const rec = byId.get(id);
   if (!rec || !newName || newName === rec.filename) return false;
-  const path = require('path');
+  // The index cannot be rewritten while it is unreadable; renaming the file
+  // anyway would leave the index pointing at a name that no longer exists.
+  if (loadFailed) return false;
   const from = path.join(dir, rec.filename), to = path.join(dir, newName);
   if (!fs.existsSync(from) || fs.existsSync(to)) return false;
   fs.renameSync(from, to);
@@ -192,4 +422,60 @@ function renameFile(id, newName, dir) {
   return true;
 }
 
-module.exports = { renameChat, retitleChat, ensureDirs, loadAll, has, get, everyRecord, hasFilename, addRecord, removeRecords, clearCaptions, renameFile, listRecords, counts, catalogRevision, hide, unhide, hiddenIds };
+// Items deleted for good in Clean up. The line stays, so the same item is
+// never imported again, but it loses its caption and file title and is left
+// out of every list - whatever happens to the set-aside list beside it.
+function markPurged(ids) {
+  const at = Date.now();
+  let changed = 0;
+  for (const id of ids || []) {
+    const r = byId.get(id);
+    if (!r || r.purged) continue;
+    r.purged = at;
+    if (r.caption) r.caption = '';
+    if (r.docName) r.docName = '';
+    changed++;
+  }
+  if (changed) rewriteIndex();
+  return changed;
+}
+
+// Fields changed on several records, the index rewritten once:
+// [{ id, field: value, ... }].
+function updateRecords(patches) {
+  let changed = 0;
+  for (const patch of patches || []) {
+    const r = patch && byId.get(patch.id);
+    if (!r) continue;
+    let touched = false;
+    for (const key of Object.keys(patch)) {
+      if (key === 'id' || r[key] === patch[key]) continue;
+      r[key] = patch[key]; touched = true;
+    }
+    if (touched) changed++;
+  }
+  if (changed) rewriteIndex();
+  return changed;
+}
+// One field learned later (a file's hash, say). Held in memory at once and
+// written with the next rewrite, at most a few seconds on, so a pass that
+// fills in hundreds of them rewrites the index once.
+let fieldTimer = null;
+function setField(id, field, value) {
+  const r = byId.get(id);
+  if (!r || field === 'id' || r[field] === value) return false;
+  r[field] = value;
+  if (!fieldTimer) {
+    fieldTimer = setTimeout(() => {
+      fieldTimer = null;
+      try { rewriteIndex(); } catch (e) { console.error('[store] a learned detail could not be written to the index:', e.message); }
+    }, 3000);
+    if (fieldTimer.unref) fieldTimer.unref();
+  }
+  return true;
+}
+
+module.exports = { renameChat, retitleChat, renameChats, retitleChats, retitleMany: retitleChats,
+  ensureDirs, loadAll, has, get, everyRecord, hasFilename, findRecord, findByFilename,
+  addRecord, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField,
+  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds };

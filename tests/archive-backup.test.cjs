@@ -26,6 +26,8 @@ function freshHome({ on = true, cloud = true } = {}) {
   const count = (file) => { const db = new DatabaseSync(file, { readOnly: true }); try { return db.prepare('SELECT COUNT(*) c FROM messages').get().c; } finally { db.close(); } };
   return { root, dir, messages, backup, count, done: () => { console.log = quiet; messages.close(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
+// Makes a file look as if it was written `hours` ago.
+const age = (file, hours) => { const t = new Date(Date.now() - hours * 3600 * 1000); fs.utimesSync(file, t, t); };
 const msg = (i) => ({ id: 'm' + i, chatId: 'c1@c.us', chatName: 'Supplier', ts: 1000 + i, fromMe: false, body: 'message number ' + i + ' ' + 'x'.repeat(200) });
 
 test('the cloud copy holds every message and the index, and yesterday\'s copy is kept', async () => {
@@ -38,10 +40,17 @@ test('the cloud copy holds every message and the index, and yesterday\'s copy is
   assert.ok(fs.existsSync(path.join(h.dir, 'READ ME.txt')));
   assert.equal(fs.existsSync(path.join(h.dir, 'conversations.previous.db')), false);
 
-  h.messages.addMany([msg(4), msg(5)]);
+  // Run again the same day: today's copy is replaced, nothing becomes "previous".
+  h.messages.addMany([msg(4)]);
+  assert.equal((await h.backup.run()).ok, true);
+  assert.equal(h.count(path.join(h.dir, 'conversations.db')), 4);
+  assert.equal(fs.existsSync(path.join(h.dir, 'conversations.previous.db')), false);
+  // A day later the copy in the cloud becomes the previous one.
+  age(path.join(h.dir, 'conversations.db'), 25);
+  h.messages.addMany([msg(5)]);
   assert.equal((await h.backup.run()).ok, true);
   assert.equal(h.count(path.join(h.dir, 'conversations.db')), 5);
-  assert.equal(h.count(path.join(h.dir, 'conversations.previous.db')), 3);
+  assert.equal(h.count(path.join(h.dir, 'conversations.previous.db')), 4);
   assert.equal(fs.readdirSync(h.dir).some((f) => /whatsbackup-part|snapshot/.test(f)), false);
   assert.equal(fs.existsSync(path.join(h.root, 'data', 'archive-backup-snapshot.db')), false);
   assert.ok(h.backup.status().lastAt > 0);
@@ -93,4 +102,72 @@ test('without a cloud folder, or with it away, the answer says so', async () => 
   fs.rmSync(path.join(away.root, 'cloud'), { recursive: true });
   assert.match((await away.backup.run()).error, /not reachable/);
   away.done();
+});
+
+test('a cut-down index does not replace a whole one in the cloud unless told to', async () => {
+  const h = freshHome();
+  h.messages.addMany([msg(1)]);
+  fs.mkdirSync(h.dir, { recursive: true });
+  const whole = Buffer.alloc(200 * 1024, 'x');
+  fs.writeFileSync(path.join(h.dir, 'index.ndjson'), whole);
+  const r = await h.backup.run();
+  assert.equal(r.ok, false);
+  assert.match(r.error, /list of saved files/);
+  assert.equal(fs.statSync(path.join(h.dir, 'index.ndjson')).size, whole.length);
+  assert.equal(fs.existsSync(path.join(h.dir, 'conversations.db')), false);   // nothing was placed at all
+  assert.equal((await h.backup.run({ force: true })).ok, true);
+  assert.match(fs.readFileSync(path.join(h.dir, 'index.ndjson'), 'utf8'), /"id":"a"/);
+  assert.equal(fs.statSync(path.join(h.dir, 'index.previous.ndjson')).size, whole.length);
+  h.done();
+});
+
+test('a copy that fails half way leaves the cloud folder as it was, and the daily check waits before trying again', async () => {
+  const h = freshHome();
+  h.messages.addMany([msg(1), msg(2)]);
+  assert.equal((await h.backup.run()).ok, true);
+  age(path.join(h.dir, 'conversations.db'), 25);
+  const before = fs.readFileSync(path.join(h.dir, 'conversations.db'));
+  h.messages.addMany([msg(3)]);
+  const realCopy = fs.promises.copyFile;
+  fs.promises.copyFile = async (from, to) => {
+    if (String(to).endsWith('index.ndjson.whatsbackup-part')) throw new Error('ENOSPC: no space left on device');
+    return realCopy(from, to);
+  };
+  let r;
+  try { r = await h.backup.run(); } finally { fs.promises.copyFile = realCopy; }
+  assert.equal(r.ok, false);
+  assert.deepEqual(fs.readFileSync(path.join(h.dir, 'conversations.db')), before);
+  assert.equal(fs.existsSync(path.join(h.dir, 'conversations.previous.db')), false);
+  assert.equal(fs.readdirSync(h.dir).some((f) => /whatsbackup-part/.test(f)), false);
+  assert.equal(fs.readdirSync(path.join(h.root, 'data')).some((f) => /^archive-backup-/.test(f)), false);
+  // A day has passed since the last good copy, but the failure was just now.
+  const settingsFile = path.join(h.root, 'data', 'settings.json');
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')), lastArchiveBackupAt: 1 }));
+  const handle = h.messages.handle;
+  let snapshots = 0;
+  h.messages.handle = (...a) => { snapshots++; return handle(...a); };
+  try { await h.backup.check(); } finally { h.messages.handle = handle; }
+  assert.equal(snapshots, 0);
+  h.done();
+});
+
+test('what was set aside in Clean up goes along', async () => {
+  const h = freshHome();
+  h.messages.addMany([msg(1)]);
+  fs.mkdirSync(path.join(h.root, 'quarantine'), { recursive: true });
+  fs.writeFileSync(path.join(h.root, 'quarantine', 'manifest.ndjson'), '{"op":"in","id":"a"}\n');
+  assert.equal((await h.backup.run()).ok, true);
+  assert.equal(fs.readFileSync(path.join(h.dir, 'quarantine-manifest.ndjson'), 'utf8'), '{"op":"in","id":"a"}\n');
+  h.done();
+});
+
+test('an index that has not changed for days is still a fresh copy in the cloud, so a second run the same day keeps yesterday\'s', async () => {
+  const h = freshHome();
+  // The live index was last written days ago (a quiet archive). A copy keeps that date on Windows.
+  age(path.join(h.root, 'data', 'index.ndjson'), 72);
+  assert.equal((await h.backup.run()).ok, true);
+  assert.ok(Date.now() - fs.statSync(path.join(h.dir, 'index.ndjson')).mtimeMs < 3600 * 1000);
+  assert.equal((await h.backup.run()).ok, true);
+  assert.equal(fs.existsSync(path.join(h.dir, 'index.previous.ndjson')), false);
+  h.done();
 });

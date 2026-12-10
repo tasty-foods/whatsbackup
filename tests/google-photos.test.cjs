@@ -121,6 +121,30 @@ test('a download timeout cancels the original and clears listeners for a later r
   await downloader.close();
 });
 
+test('a download that keeps receiving data outlasts the timeout; only silence ends it', async t => {
+  const browser = downloadBrowser(), root = temporary(t);
+  const downloader = await createDownloader(browser, root, 60);
+  const page = {
+    waitForSelector: async () => ({ click: async () => {} }), waitForFunction: async () => {},
+    evaluate: async () => {
+      browser.session.emit('Browser.downloadWillBegin', { guid: 'slow-guid', suggestedFilename: 'clip.mp4' });
+      // Data for five times the timeout, a little at a time.
+      (async () => {
+        for (let received = 1; received <= 15; received++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          browser.session.emit('Browser.downloadProgress', { guid: 'slow-guid', state: 'inProgress', receivedBytes: received * 1000 });
+        }
+        fs.writeFileSync(path.join(root, 'slow-guid'), 'video bytes');
+        browser.session.emit('Browser.downloadProgress', { guid: 'slow-guid', state: 'completed', receivedBytes: 16000 });
+      })();
+    },
+  };
+  const result = await downloader.download(page);
+  assert.equal(result.kind, 'video');
+  assert.equal(browser.session.listenerCount('Browser.downloadProgress'), 0);
+  await downloader.close();
+});
+
 function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIndexOnce = false } = {}) {
   const root = temporary(t), data = path.join(root, 'data'), profile = path.join(root, 'google-photos-session');
   fs.mkdirSync(data); fs.mkdirSync(profile); fs.writeFileSync(path.join(profile, 'linked.json'), '{}');
@@ -222,6 +246,34 @@ test('failures retain successful downloads and stop a broken connector after thr
   assert.deepEqual(fixture.downloads, ['good', 'bad1', 'bad2', 'bad3']);
   assert.equal(fixture.summaries[0].firstError, 'Download failed for bad1');
   assert.equal(fixture.api.getState().busy, false);
+});
+
+test('files that failed before are remembered: they no longer stop the import, and automatic looks pass them over', async t => {
+  const fixture = connector(t, { fail: ['bad1', 'bad2', 'bad3'] });
+  fixture.setItems(['good', 'bad1', 'bad2', 'bad3', 'later'].map(mediaId => ({ mediaId, url: 'https://photos.google.com/photo/' + mediaId })));
+  const first = await fixture.api.scan();
+  assert.equal(first.ok, false, 'three fresh failures in a row still stop the import');
+  assert.ok(!fixture.downloads.includes('later'));
+  const failedFile = path.join(fixture.data, 'googlephotos-failed.json');
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(failedFile, 'utf8'))).length, 3);
+  fixture.downloads.length = 0;
+  const second = await fixture.api.scan({ reason: 'manual' });
+  assert.equal(second.ok, true);
+  assert.deepEqual(fixture.downloads, ['bad1', 'bad2', 'bad3', 'later'], 'Import now tries them again and reads on past them');
+  assert.equal(second.itemFailures, 3); assert.equal(second.fatal, false);
+  const state = fixture.api.getState();
+  assert.equal(state.status, 'linked', 'single files failing do not turn the card red');
+  assert.match(state.lastError, /3 files could not be downloaded/);
+  fixture.downloads.length = 0;
+  const third = await fixture.api.scan({ reason: 'scheduled' });
+  assert.equal(third.knownFailures, 3);
+  assert.ok(!fixture.downloads.some(name => name.startsWith('bad')), 'an automatic look does not download them a third time');
+  // A run where only single files failed does not cancel the start-up look.
+  fixture.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 6 });
+  fixture.setLastRun(fixture.summaries.at(-2));
+  const before = fixture.timers.length;
+  fixture.api.init();
+  assert.ok(fixture.timers.slice(before).some(timer => timer.ms === 180000));
 });
 
 test('automatic imports default off, rearm when enabled, and discard startup scans when disabled', t => {

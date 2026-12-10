@@ -14,3 +14,11 @@ build/
 google-photos-session/
 output/playwright/
 .playwright-cli/
+chatgpt-session/
+gemini-session/
+session/
+quarantine/
+thumbs/
+status-inbox/
+*.lnk
+*.bak

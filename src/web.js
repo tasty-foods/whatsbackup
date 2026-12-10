@@ -1,6 +1,5 @@
 'use strict';
 const express = require('express');
-const archiver = require('archiver');
 const fs = require('fs');
 const path = require('path');
 const cfg = require('./config');
@@ -14,7 +13,7 @@ const contacts = require('./contacts');
 const logger = require('./logger');
 const { getState, getHealth, runBackfill, unlink, reconnectNow } = require('./whatsapp');
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0']);
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 // Reject requests whose Host header isn't a loopback name — defeats DNS-rebinding
 // even though we also bind to 127.0.0.1.
@@ -39,11 +38,75 @@ function sameOrigin(req, res, next) {
   next();
 }
 
+// The API, thumbnails and the set-aside files answer only to the dashboard's
+// own pages. A browser says where a request comes from: another site, or a
+// page on another port of this PC, is refused here whatever the method. A
+// request with neither header (the desktop shell, a tool on this PC) passes.
+function sameSiteOnly(req, res, next) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return res.status(403).json({ error: 'bad origin' });
+  const origin = req.headers.origin;
+  if (origin) {
+    let own = false;
+    // The Host header was already proven to be a loopback name, so comparing
+    // with it checks the port too, whichever port the engine listens on.
+    try { const from = new URL(origin); own = from.protocol === 'http:' && from.host === String(req.headers.host || '').toLowerCase(); } catch (_) {}
+    if (!own) return res.status(403).json({ error: 'bad origin' });
+  }
+  next();
+}
+
+// A file name and nothing else. Two dots in a row are fine ("Mom...", "v2..final");
+// what is refused is anything that could name another folder, a drive, or an
+// alternate stream of a file ("a.txt:stream").
 function safeName(name) {
-  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) return null;
-  if (path.basename(name) !== name) return null;
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/:\0]/.test(name) || path.basename(name) !== name) return null;
   return name;
 }
+
+// True when `child` is `parent` itself or sits inside it. On Windows this
+// compares without regard to case, and a trailing slash changes nothing.
+function isInside(parent, child) {
+  if (!parent || !child) return false;
+  const rel = path.relative(path.resolve(String(parent)), path.resolve(String(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+// A folder on this PC, by drive letter. A network address (\\server\share) is
+// not accepted: files would be sent to another computer.
+const isLocalDir = (value) => /^[A-Za-z]:[\\/]/.test(value) && !value.includes('\0');
+
+// Anything in the media folders came from outside - a chat, an email, an
+// import - so none of it may run as a page of the dashboard. The browser is
+// told not to guess the type, the response is sandboxed, and a file that is
+// not a known picture, video or sound is sent as a download.
+const INLINE_MEDIA = new Set(('jpg jpeg jpe jfif png gif webp avif heic heif bmp tif tiff dng '
+  + 'mp4 m4v mov webm 3gp mkv avi ogg oga opus mp3 m4a aac wav flac amr weba').split(' '));
+const MEDIA_TYPES = { jfif: 'image/jpeg', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif', opus: 'audio/ogg', amr: 'audio/amr' };
+function mediaHeaders(res, filePath) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', 'sandbox');
+  const ext = path.extname(String(filePath || '')).slice(1).toLowerCase();
+  if (INLINE_MEDIA.has(ext)) { if (MEDIA_TYPES[ext]) res.setHeader('Content-Type', MEDIA_TYPES[ext]); return; }
+  // attachment() also sets a type from the extension, so the plain type goes on after it.
+  res.attachment(path.basename(String(filePath || '')) || 'file');
+  res.type('application/octet-stream');
+}
+
+// The dashboard's own pages, for now only reported by the browser, not enforced.
+const DASHBOARD_POLICY = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+  + "media-src 'self' blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self' blob:; object-src 'none'; "
+  + "base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
+
+// Express 4 does not notice a promise that rejects inside a handler: the
+// request would simply never be answered. Every handler is passed through
+// this, so a failure reaches the error answer at the end of createApp.
+const guarded = (fn) => (typeof fn !== 'function' || fn.length > 3 ? fn : function (req, res, next) {
+  try {
+    const result = fn.call(this, req, res, next);
+    if (result && typeof result.catch === 'function') result.catch(next);
+  } catch (error) { next(error); }
+});
 
 // One place that says what each setting is, so the POST handler can validate
 // generically instead of growing an if-branch per field.
@@ -56,9 +119,9 @@ const SETTING_SPEC = {
   uiVideoPreview: { type: 'bool' },
   uiShowCaptions: { type: 'bool' },
   performanceMode: { type: 'enum', values: ['quiet', 'balanced', 'fast'] },
-  port: { type: 'int', min: 1, max: 65535, restart: true },
-  mediaRoot: { type: 'path', restart: true },
-  cloudRoot: { type: 'path', restart: true },
+  port: { type: 'int', min: 1024, max: 65535, restart: true },
+  mediaRoot: { type: 'dir', restart: true },
+  cloudRoot: { type: 'dir', restart: true },
   cloudLayout: {type:'enum',values:['flat','source-date']},
   gmailEnabled:{type:'bool'},
   gmailQuery:{type:'path'},
@@ -87,14 +150,13 @@ const SETTING_SPEC = {
   notifyOnProblem: { type: 'bool' },
   autoUpdate: { type: 'bool' },
   logMaxMB: { type: 'int', min: 1, max: 100, restart: true },
-  retentionDays: { type: 'int', min: 0, max: 3650 },
   setupComplete: { type: 'bool' },
   consentAccepted: { type: 'bool' },
   aiEnabled: { type: 'bool' },
   aiConsent: { type: 'bool' },
-  aiProvider: { type: 'path', restart: false },
+  aiProvider: { type: 'provider', restart: false },
   aiModel: { type: 'model' },
-  aiBaseUrl: { type: 'path' },
+  aiBaseUrl: { type: 'url' },
   aiOpenaiApiMode: { type: 'enum', values: ['auto', 'responses', 'chat'] },
   aiOpenaiModelMode: { type: 'enum', values: ['manual', 'auto'] },
   aiOpenaiStrength: { type: 'enum', values: ['light', 'balanced', 'strong'] },
@@ -107,13 +169,14 @@ const SETTING_SPEC = {
   aiVideoFrames: { type: 'int', min: 2, max: 12 },
   aiDocumentPages: { type: 'int', min: 1, max: 200 },
   aiOcrPages: { type: 'int', min: 0, max: 12 },
+  aiSendDocumentText: { type: 'bool' },
   aiPaused: { type: 'bool' },
   aiResumeOnLaunch: { type: 'bool' },
   aiTranscribeAudio: { type: 'bool' },
   aiTopics: { type: 'bool' },
   aiEmbeddings: { type: 'bool' },
   aiFinals: { type: 'bool' },
-  aiMonthlyBudget: { type: 'int', min: 0, max: 10000 },
+  aiMonthlyBudget: { type: 'money', min: 0, max: 10000 },
   aiJsonSchema: { type: 'bool' },
   aiChain: { type: 'list' },
   aiChainModels: { type: 'map' },
@@ -127,7 +190,7 @@ const SETTING_SPEC = {
   statusCatchupMin: { type: 'int', min: 5, max: 720 },
   statusQuietFrom: { type: 'path' },
   statusQuietTo: { type: 'path' },
-  statusFolder: { type: 'path' },
+  statusFolder: { type: 'dir' },
   statusFooter: { type: 'path' },
   statusAiPrompt: { type: 'path' },
   statusAiChatAware: { type: 'bool' },
@@ -156,6 +219,37 @@ function coerce(spec, value) {
     return n;
   }
   if (spec.type === 'path') return typeof value === 'string' ? value.trim() : undefined;
+  // A folder: empty, or a drive-letter path on this PC.
+  if (spec.type === 'dir') {
+    if (typeof value !== 'string') return undefined;
+    const dir = value.trim();
+    return !dir || isLocalDir(dir) ? dir : undefined;
+  }
+  // An amount of money: decimals are allowed (0.5 is fifty cents), kept to the cent.
+  if (spec.type === 'money') {
+    const n = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() ? Number(value) : NaN);
+    if (!Number.isFinite(n) || n < spec.min || n > spec.max) return undefined;
+    return Math.round(n * 100) / 100;
+  }
+  // A provider the app knows. An empty one would leave the AI with nothing to call.
+  if (spec.type === 'provider') {
+    if (typeof value !== 'string' || !value.trim() || value.length > 40) return undefined;
+    let known = null;
+    try { known = require('./ai/presets').PRESETS; } catch (_) {}
+    return !known || Object.hasOwn(known, value.trim()) ? value.trim() : undefined;
+  }
+  // The address of an AI service: https, or http for a model on this PC only,
+  // and never with a name and password inside it.
+  if (spec.type === 'url') {
+    if (typeof value !== 'string') return undefined;
+    const text = value.trim();
+    if (!text) return '';
+    let url;
+    try { url = new URL(text); } catch (_) { return undefined; }
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname.toLowerCase());
+    if (url.username || url.password || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) return undefined;
+    return text;
+  }
   if (spec.type === 'list') return Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(0, 500) : undefined;
   // A plain string->string map, e.g. provider -> model name. Anything else in
   // there is dropped rather than trusted.
@@ -198,10 +292,16 @@ async function folderSize(dir, ttlMs = 60000) {
 
 function createApp() {
   const app = express();
+  for (const verb of ['get', 'post']) {
+    const add = app[verb].bind(app);
+    app[verb] = (route, ...handlers) => add(route, ...handlers.map(guarded));
+  }
   const performance = require('./performance');
-  app.get('/api/performance', localHostOnly, (req, res, next) => performance().then(sample => res.json(sample), next));
+  app.get('/api/performance', localHostOnly, sameSiteOnly, (req, res, next) => performance().then(sample => res.json(sample), next));
   app.disable('x-powered-by');
   app.use(localHostOnly);
+  app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
+  app.use(['/api', '/thumb', '/quarantine'], sameSiteOnly);
   // Routes that take a list of ids take thousands of them: "select all" in
   // Clean up sends up to 5,000, which is three times the default 100 KB limit
   // and was refused before the route ever saw it.
@@ -211,19 +311,34 @@ function createApp() {
   // Images: static (fast, safe). Videos and files: dynamic so we always serve
   // from the current folder and fall back to the local folder if the cloud
   // drive isn't reachable — instead of a silent 404.
-  app.use('/media/images', express.static(cfg.IMAGES_DIR, { maxAge: '1h' }));
-  const serveFrom = (dirs, kind) => async (req, res) => {
+  app.use('/media/images', express.static(cfg.IMAGES_DIR, { maxAge: '1h', setHeaders: mediaHeaders }));
+  const firstFile = async (options) => {
+    for (const p of [...new Set(options)]) { try { if ((await fs.promises.stat(p)).isFile()) return p; } catch (_) {} }
+    return null;
+  };
+  const serveFrom = (dirs, kind, allowed) => async (req, res) => {
     const name = safeName(req.params.name); // express already URL-decodes params
     if (!name) return res.status(400).end();
-    let candidate;
-    const record = kind && store.listRecords({}).find(rec => rec.filename === name && (kind === 'file' ? !['image','sticker','video'].includes(rec.kind) : rec.kind === kind));
-    const options = [...dirs.map(dir => path.join(dir, name)), ...(record ? require('./backup').pathsFor(record) : [])];
-    for (const p of [...new Set(options)]) { try { if ((await fs.promises.stat(p)).isFile()) { candidate = p; break; } } catch (_) {} }
+    if (allowed && !allowed.test(name)) return res.status(404).end();
+    const wanted = rec => rec.filename === name && (kind === 'file' ? !['image','sticker','video'].includes(rec.kind) : rec.kind === kind);
+    const lookup = () => !kind ? null
+      : typeof store.findByFilename === 'function' ? store.findByFilename(name, wanted)
+      : typeof store.findRecord === 'function' ? store.findRecord(wanted)
+      : store.listRecords({}).find(wanted);
+    // A document's saved name and type decide how it is sent, so its record is
+    // read first. A picture or video is looked for in its folder, and the
+    // index is searched only when it is not there.
+    let record = kind === 'file' ? lookup() : null;
+    let candidate = await firstFile(dirs.filter(Boolean).map(dir => path.join(dir, name)));
+    if (!candidate) {
+      if (kind && kind !== 'file') record = lookup();
+      if (record) candidate = await firstFile(require('./backup').pathsFor(record));
+    }
     if (!candidate) return res.status(404).end();
     if(kind==='file') {
       res.set('X-Content-Type-Options','nosniff');res.set('Content-Security-Policy',"sandbox; default-src 'none'");
       if(/\.(html?|xhtml|svg|xml|mhtml?|js|mjs|css)$/i.test(record?.docName||name)||/^(text\/html|image\/svg\+xml|application\/(xhtml\+xml|javascript))/.test(record?.mimetype||''))res.attachment(record?.docName||name);
-    }
+    } else mediaHeaders(res, name);
     res.sendFile(candidate, (err) => { if (err && !res.headersSent) res.status(404).end(); });
   };
   app.get('/media/videos/:name', (req, res) => serveFrom([cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR], 'video')(req, res));
@@ -233,22 +348,30 @@ function createApp() {
   // placeholder for a clip that can be decoded.
   const imaging = require('./imaging');
   const previewFormat = require('../public/preview-format');
+  const placeholder = (res, cache = 'no-cache') => res.type('svg').set('Cache-Control', cache).send('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="300"><rect width="440" height="300" fill="#20392e"/><path d="m202 117 53 33-53 33z" fill="#acc5b5"/></svg>');
   app.get(['/api/thumbnail/:id', '/thumb/:id'], async (req, res) => {
     const rec = store.get(req.params.id);
     const document = rec?.kind === 'document' && ['pdf', 'image', 'video'].includes(previewFormat.of(rec));
-    if (!rec || (!document && !['image', 'sticker', 'video'].includes(rec.kind))) return res.status(404).end();
+    if (!rec || rec.purged || (!document && !['image', 'sticker', 'video'].includes(rec.kind))) return res.status(404).end();
     try {
       const large = document && previewFormat.of(rec) === 'image' && req.query.size === 'large';
       let file = await require('./content/files').thumbnail(rec, large);
       if (!file && rec.kind === 'video') {
-        const local = await require('./backup').localPathFor(rec);
+        // A poster made earlier is used as it is, without looking for the video first.
+        if (typeof imaging.cachedThumbnail === 'function') { try { file = await imaging.cachedThumbnail(rec.id); } catch (_) { file = null; } }
+        // A poster that could not be made a short while ago is not tried again
+        // on every view: the placeholder is sent, and the browser may keep it briefly.
+        if (!file && imaging.thumbnailFailed?.(rec.id)) return placeholder(res, 'private, max-age=600');
+        const local = file ? null : await require('./backup').localPathFor(rec);
         if (local) { try { file = await imaging.thumbnail(rec, local); } catch (_) { file = null; } }
       }
-      if (!file) return res.type('svg').set('Cache-Control', 'no-cache').send('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="300"><rect width="440" height="300" fill="#20392e"/><path d="m202 117 53 33-53 33z" fill="#acc5b5"/></svg>');
+      if (!file) return placeholder(res);
       res.set('Cache-Control', 'private, max-age=86400').sendFile(file);
     }
     catch (_) {
       if (document) return res.status(422).set('Cache-Control', 'no-store').end();
+      // Only a picture can stand in for its own thumbnail.
+      if (rec.kind !== 'image' && rec.kind !== 'sticker') return placeholder(res);
       res.redirect('/media/images/' + encodeURIComponent(rec.filename));
     }
   });
@@ -282,7 +405,9 @@ function createApp() {
     res.json({ chunks: compact ? [{ text: chunks[0].text.slice(0, 500) }] : chunks, truncated: !!label.truncated, savedText: true });
   });
   app.get('/media/files/:name', (req, res) => serveFrom([cfg.FILES_DIR], 'file')(req, res));
-  app.get('/media/status/:name', (req, res) => serveFrom([require('./status/renderer').STATUS_DIR])(req, res));
+  // Only the cards and history copies the app itself wrote, and only as pictures or videos.
+  const STATUS_FILE = /^(card|hist)-[A-Za-z0-9._-]+\.(jpe?g|png|webp|gif|mp4|mov|3gp)$/i;
+  app.get('/media/status/:name', (req, res) => serveFrom([require('./status/renderer').STATUS_DIR], null, STATUS_FILE)(req, res));
 
   // The dashboard's own files must never be served from a stale cache: after an
   // update the browser could hold yesterday's app.js against today's index.html,
@@ -291,16 +416,38 @@ function createApp() {
   app.use(express.static(cfg.PUBLIC_DIR, {
     etag: true,
     maxAge: 0,
-    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+    setHeaders: (res, filePath) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      if (/\.html?$/i.test(filePath)) res.setHeader('Content-Security-Policy', DASHBOARD_POLICY);
+    },
   }));
 
   // So the dashboard can show which version it is, with or without the desktop
   // bridge — the engine is told WB_VERSION when the shell starts it.
-  app.get('/api/state', (req, res) => res.json({ ...getState(), labelsRevision: ai.store.revision(), version: process.env.WB_VERSION || null }));
-  app.get('/api/health', (req, res) => res.json(getHealth()));
+  app.get('/api/state', (req, res) => res.json({ ...getState(), labelsRevision: ai.store.revision(), groupsRevision: ai.store.groupsRevision?.(), version: process.env.WB_VERSION || null }));
+  // The link and capture health, plus a flag when the settings file could not be read.
+  app.get('/api/health', (req, res) => {
+    const health = getHealth();
+    const out = settings.unreadable?.() ? { ...health, settingsUnreadable: true } : { ...health };
+    // Whether the list of saved files and the message database are whole.
+    try { if (typeof store.health === 'function') out.indexHealth = store.health(); } catch (_) {}
+    try { if (typeof messages.health === 'function') out.databaseHealth = messages.health(); } catch (_) {}
+    res.json(out);
+  });
 
   app.get('/api/list', (req, res) => {
     const { kind, dir, chat } = req.query;
+    // With ?after=<token> only what was added since that token is sent, when
+    // the store can vouch that nothing else changed. Otherwise the whole list.
+    if (req.query.after && typeof store.addedSince === 'function') {
+      const delta = store.addedSince(String(req.query.after));
+      if (delta && Array.isArray(delta.added)) {
+        const q = chat ? String(chat).toLowerCase() : null;
+        const added = delta.added.filter(r => (!kind || r.kind === kind) && (!dir || r.dir === dir) && (!q || (r.chat || '').toLowerCase().includes(q)));
+        const token = delta.token || store.catalogRevision();
+        return res.set('X-Archive-Revision', token).json({ added, token });
+      }
+    }
     const since = req.query.since ? parseInt(req.query.since, 10) : 0;
     const records = store.listRecords({ kind: kind || undefined, direction: dir || undefined, chat: chat || undefined, since: since || undefined });
     res.set('X-Archive-Revision', store.catalogRevision()).json(records);
@@ -330,21 +477,6 @@ function createApp() {
     },
   });
 
-  // Download every image as a single zip. (Videos may live on a cloud drive.)
-  app.get('/api/zip', (req, res) => {
-    const recs = store.listRecords({ kind: 'image' });
-    if (!recs.length) return res.status(404).json({ error: 'No images to download yet.' });
-    res.attachment(`whatsapp-images-${new Date().toISOString().slice(0, 10)}.zip`);
-    const archive = archiver('zip', { zlib: { level: 5 } });
-    archive.on('error', (err) => { console.error('zip error', err); try { res.status(500).end(); } catch (_) {} });
-    archive.pipe(res);
-    for (const r of recs) {
-      const p = path.join(cfg.IMAGES_DIR, r.filename);
-      if (fs.existsSync(p)) archive.file(p, { name: r.filename });
-    }
-    archive.finalize();
-  });
-
   // The stored key is DPAPI ciphertext, but it has no business in the settings
   // payload or a support report either.
   const publicSettings = () => {
@@ -367,6 +499,7 @@ function createApp() {
       cloudConfigured: cfg.CLOUD_CONFIGURED,
       cloudAvailable: cfg.CLOUD_AVAILABLE,
       effectiveCloudRoot: cfg.CLOUD_ROOT,
+      effectiveMediaRoot: cfg.MEDIA_ROOT,
       packaged: cfg.PACKAGED,
       paths: {
         home: cfg.APP_HOME, images: cfg.IMAGES_DIR, videos: cfg.VIDEO_DIR, files: cfg.FILES_DIR,
@@ -394,12 +527,28 @@ function createApp() {
       patch[key] = clean;
       if (spec.restart && JSON.stringify(clean) !== JSON.stringify(current[key])) restartRequired = true;
     }
+    // Every update replaces the program folder, so nothing the owner keeps may be put inside it.
+    const programDir = process.env.WB_INSTALL_DIR;
+    if (programDir && ['mediaRoot', 'cloudRoot'].some(key => patch[key] && patch[key] !== current[key] && isInside(programDir, patch[key]))) {
+      return res.status(400).json({ ok: false, error: 'Choose a folder outside the WhatsBackUp program folder - updates replace that folder.' });
+    }
+    // An address belongs to the provider it was typed for: it does not follow to the next one.
+    if (patch.aiProvider && patch.aiProvider !== current.aiProvider && !('aiBaseUrl' in patch)) patch.aiBaseUrl = '';
     if (patch.aiProvider && patch.aiProvider !== current.aiProvider && current.aiKeyEnc) {
       patch.aiKeysEnc = { ...(current.aiKeysEnc || {}) };
       if (!patch.aiKeysEnc[current.aiProvider]) patch.aiKeysEnc[current.aiProvider] = current.aiKeyEnc;
       patch.aiKeyEnc = '';
     }
+    // A new address for a self-chosen service: the key saved for the old
+    // address is not sent to the new one. It has to be entered again.
+    let forgetCustomKey = false;
+    if ((patch.aiProvider || current.aiProvider) === 'custom' && 'aiBaseUrl' in patch && patch.aiBaseUrl !== (current.aiBaseUrl || '')) {
+      if (current.aiProvider === 'custom' && current.aiKeyEnc && patch.aiKeyEnc !== '') { patch.aiKeyEnc = ''; forgetCustomKey = true; }
+      const keys = patch.aiKeysEnc || current.aiKeysEnc;
+      if (keys && keys.custom) { patch.aiKeysEnc = { ...keys }; delete patch.aiKeysEnc.custom; forgetCustomKey = true; }
+    }
     settings.write(patch);
+    if (forgetCustomKey && typeof ai.forgetKey === 'function') { try { ai.forgetKey('custom'); } catch (_) {} }
     if('cloudLayout' in patch)cfg.CLOUD_LAYOUT=patch.cloudLayout;
     if ('aiOpenaiModelMode' in patch) { try { Promise.resolve(ai.prepareAutoRouting?.()).catch(() => {}); } catch (_) {} }
     if(Object.keys(patch).some(key=>key.startsWith('gmail'))) {try{require('./gmail').schedule();}catch(_) {}}
@@ -451,8 +600,25 @@ function createApp() {
   });
 
   app.get('/api/storage', async (req, res) => {
-    const videoStats=async()=>{let bytes=0,files=0;const seen=new Set();for(const rec of store.listRecords({kind:'video'})){const file=await require('./backup').localPathFor(rec);if(!file||seen.has(file.toLowerCase()))continue;try{const info=await fs.promises.stat(file);bytes+=info.size;files++;seen.add(file.toLowerCase());}catch(_){}}return {bytes,files};};
-    const [images, files, videos, data] = await Promise.all([folderSize(cfg.IMAGES_DIR),folderSize(cfg.FILES_DIR),videoStats(),folderSize(cfg.DATA_DIR)]);
+    // Each video is looked up where it really is. The answer is kept for a
+    // minute, like the folder sizes, and the files are checked sixteen at a time.
+    const videoStats = async () => {
+      const hit = sizeCache.get('videos');
+      if (hit && Date.now() - hit.at < 60000) return hit.value;
+      let bytes = 0, files = 0;
+      const seen = new Set(), backupMod = require('./backup'), recs = store.listRecords({ kind: 'video' });
+      for (let i = 0; i < recs.length; i += 16) {
+        const found = await Promise.all(recs.slice(i, i + 16).map(async rec => {
+          try { const file = await backupMod.localPathFor(rec); return file ? { key: file.toLowerCase(), size: (await fs.promises.stat(file)).size } : null; }
+          catch (_) { return null; }
+        }));
+        for (const item of found) { if (!item || seen.has(item.key)) continue; seen.add(item.key); bytes += item.size; files++; }
+      }
+      const value = { bytes, files };
+      sizeCache.set('videos', { at: Date.now(), value });
+      return value;
+    };
+    const [images, files, videos, data] = await Promise.all([folderSize(cfg.IMAGES_DIR),folderSize(cfg.FILES_DIR),videoStats().catch(() => ({ bytes: 0, files: 0 })),folderSize(cfg.DATA_DIR)]);
     res.json({
       images: { ...images, dir: cfg.IMAGES_DIR },
       files: { ...files, dir: cfg.FILES_DIR },
@@ -472,6 +638,15 @@ function createApp() {
     res.json({ ok: true, started: true });
   });
 
+  // Stops a running history import. It ends after the chat it is reading.
+  app.post('/api/backfill/cancel', sameOrigin, (req, res) => {
+    const wa = require('./whatsapp');
+    const cancel = wa.cancelBackfill || wa.stopBackfill;
+    if (typeof cancel !== 'function') return res.status(501).json({ ok: false, message: 'Stopping an import is not available in this version.' });
+    const result = cancel();
+    res.json(result && typeof result === 'object' ? result : { ok: true });
+  });
+
   // ---- Status Studio ----
   const statusMod = () => require('./status/scheduler');
   const statusStore = () => require('./status/store');
@@ -480,14 +655,41 @@ function createApp() {
     try { res.json(statusMod().summary()); } catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.get('/api/status/slots', (req, res) => res.json(statusStore().listSlots()));
+  // A schedule row is drawn in Status Studio and read by the scheduler, so
+  // only the shapes those two understand are stored. Returns null for the rest.
+  const cleanSlot = (b) => {
+    if (!['daily', 'weekly', 'interval'].includes(b.kind) || !['queue', 'folder', 'album', 'ai'].includes(b.source)) return null;
+    const at = b.at == null || b.at === '' ? null : b.at;
+    if (at === null ? b.kind !== 'interval' : (typeof at !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(at))) return null;
+    const whole = (v, min, max) => (v == null || v === '' ? null : (Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max ? Number(v) : undefined));
+    const weekday = whole(b.weekday, 0, 6), everyHours = whole(b.everyHours ?? b.every_hours, 1, 168);
+    if (weekday === undefined || everyHours === undefined) return null;
+    const given = b.config && typeof b.config === 'object' && !Array.isArray(b.config) ? b.config : {};
+    const names = require('./status/renderer').TEMPLATE_NAMES;
+    const config = {};
+    for (const [key, max] of [['albumId', 80], ['albumName', 80], ['prompt', 2000], ['caption', 700], ['footer', 120]]) {
+      if (typeof given[key] === 'string' || typeof given[key] === 'number') config[key] = String(given[key]).slice(0, max);
+    }
+    if (typeof given.template === 'string' && (given.template === 'native' || (Array.isArray(names) ? names.includes(given.template) : /^[\w-]{1,40}$/.test(given.template)))) config.template = given.template;
+    return { kind: b.kind, at, weekday, everyHours, source: b.source, config };
+  };
   app.post('/api/status/slots', sameOrigin, (req, res) => {
     const b = req.body || {};
+    const invalid = () => res.status(400).json({ ok: false, error: 'That schedule entry is not valid. Check the time, the days and the source.' });
     try {
       if (b.id) {
-        statusStore().updateSlot(b.id, { ...b, nextRunAt: null });   // times changed: recompute on next tick
+        const stored = statusStore().getSlot(b.id);
+        if (!stored) return res.status(404).json({ ok: false, error: 'That schedule entry no longer exists.' });
+        // The switch in the list posts the whole row back, so what is checked
+        // is the row as it will be, not only the fields that were sent.
+        const slot = cleanSlot({ ...stored, ...b, config: b.config || stored.config });
+        if (!slot) return invalid();
+        statusStore().updateSlot(b.id, { ...slot, every_hours: slot.everyHours, enabled: 'enabled' in b ? !!b.enabled : !!stored.enabled, nextRunAt: null });   // times changed: recompute on next tick
         return res.json({ ok: true, id: b.id });
       }
-      const id = statusStore().addSlot(b);
+      const slot = cleanSlot(b);
+      if (!slot) return invalid();
+      const id = statusStore().addSlot({ ...slot, enabled: b.enabled !== false });
       res.json({ ok: true, id });
     } catch (e) { res.status(400).json({ ok: false, error: e.message }); }
   });
@@ -497,7 +699,7 @@ function createApp() {
   });
 
   app.get('/api/status/queue', (req, res) => res.json(statusStore().listQueue()));
-  app.post('/api/status/queue', sameOrigin, (req, res) => {
+  app.post('/api/status/queue', sameOrigin, async (req, res) => {
     const b = req.body || {};
     try {
       let item = null;
@@ -505,8 +707,17 @@ function createApp() {
         const rec = store.get(b.recordId);
         if (!rec) return res.status(404).json({ ok: false, error: 'No such gallery item.' });
         if (rec.kind !== 'image' && rec.kind !== 'video') return res.status(400).json({ ok: false, error: 'Only photos and videos can be queued.' });
-        const base = rec.kind === 'video' ? cfg.VIDEO_DIR : cfg.IMAGES_DIR;
-        item = { type: rec.kind, body: path.join(base, rec.filename), caption: b.caption || '' };
+        // Where the file really is: a video may sit in a dated cloud folder,
+        // or on this PC while the drive is away. The record id goes along so
+        // the scheduler can look again at posting time.
+        const file = await require('./backup').localPathFor(rec);
+        if (!file) return res.status(409).json({ ok: false, error: 'This file is not on this PC or the cloud drive right now.' });
+        // Already waiting: a second click must not post it twice.
+        // A row that was set aside after a failed post is not "waiting": queueing
+        // it again gives it another try (enqueue clears the failure).
+        const waiting = statusStore().listQueue().find(row => !row.failed_at && row.type === rec.kind && (row.body === file || (row.record_id != null && String(row.record_id) === String(rec.id))));
+        if (waiting) return res.json({ ok: true, id: waiting.id, already: true });
+        item = { type: rec.kind, body: file, caption: String(b.caption || '').slice(0, 700), recordId: rec.id };
       } else if (b.text) {
         item = { type: 'text', body: String(b.text).slice(0, 700), template: b.template || 'gradient' };
       } else {
@@ -551,9 +762,10 @@ function createApp() {
   app.post('/api/reconnect', sameOrigin, (req, res) => res.json(reconnectNow()));
 
   // ---- Maintenance ----
+  // Only the sample pictures, whatever the request says. Clearing everything
+  // is not something a web request may ask for.
   app.post('/api/reset', sameOrigin, (req, res) => {
-    const all = !!(req.body && req.body.all);
-    res.json({ ok: true, ...maintenance.clearGallery({ all }) });
+    res.json({ ok: true, ...maintenance.clearGallery({ all: false }) });
   });
 
   // Restarting is the shell's job — it owns the process. From source there is
@@ -565,29 +777,54 @@ function createApp() {
   });
 
   // A single blob of everything useful for support, without asking anyone to
-  // find a log file. Paths only — no message content.
+  // find a log file. No message content, and no chat or contact names: the
+  // names in the log are replaced by [chat], the user's folder by %HOME%, and
+  // the settings that hold names or words the owner typed are left out.
   app.get('/api/diagnostics', (req, res) => {
     const st = getState();
+    const homes = [cfg.APP_HOME, require('os').homedir()].filter((h) => typeof h === 'string' && h.length > 3).sort((a, b) => b.length - a.length);
+    let names = [];
+    try { names = [...new Set(messages.listChats().map((c) => String(c.chatName || '')).filter((n) => n.trim().length >= 3))].sort((a, b) => b.length - a.length); } catch (_) {}
+    const scrub = (text) => {
+      if (typeof text !== 'string' || !text) return text;
+      for (const h of homes) text = text.split(h).join('%HOME%');
+      for (const n of names) text = text.split(n).join('[chat]');
+      return text;
+    };
     let tail = '';
     try {
       const raw = fs.readFileSync(logger.FILE, 'utf8');
-      tail = raw.slice(-8000);
+      tail = scrub(raw.slice(-8000));
     } catch (_) {}
+    const shownSettings = publicSettings();
+    for (const key of ['excludedChats', 'gmailQuery', 'gmailClientId', 'statusAiPrompt', 'statusFooter', 'statusFolder']) delete shownSettings[key];
+    for (const key of ['mediaRoot', 'cloudRoot']) if (typeof shownSettings[key] === 'string') shownSettings[key] = scrub(shownSettings[key]);
+    // Which files this engine really uses, with their sizes, so a copy of the
+    // data folder in the wrong place shows up in the same report.
+    const fileInfo = (f) => { try { const s = fs.statSync(f); return { size: s.size, mtime: new Date(s.mtimeMs).toISOString(), real: scrub(fs.realpathSync.native(f)) }; } catch (e) { return { error: e.code || e.message }; } };
     res.json({
-      app: { version: process.env.WB_VERSION || 'dev', packaged: cfg.PACKAGED, home: cfg.APP_HOME },
+      app: { version: process.env.WB_VERSION || 'dev', packaged: cfg.PACKAGED, home: scrub(cfg.APP_HOME) },
       versions: { node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null },
-      state: { status: st.status, me: st.me ? 'linked' : null, lastError: st.lastError, needsRelink: st.needsRelink, health: st.health },
+      state: { status: st.status, me: st.me ? 'linked' : null, lastError: scrub(st.lastError), needsRelink: st.needsRelink, health: st.health },
       counts: st.counts,
       conversations: st.conversations,
-      cloud: { configured: cfg.CLOUD_CONFIGURED, available: cfg.CLOUD_AVAILABLE, root: cfg.CLOUD_ROOT },
-      settings: publicSettings(),
+      cloud: { configured: cfg.CLOUD_CONFIGURED, available: cfg.CLOUD_AVAILABLE, root: scrub(cfg.CLOUD_ROOT) },
+      files: { index: fileInfo(cfg.INDEX_FILE), db: fileInfo(path.join(cfg.DATA_DIR, 'messages.db')), log: fileInfo(logger.FILE), recordsInMemory: store.listRecords({}).length },
+      settings: shownSettings,
       logTail: tail,
     });
   });
 
   // ---- ChatGPT as a source ----
+  // Stops a running import. What was read so far is kept; the rest follows on the next look.
+  const cancelSource = (source) => async (req, res) => {
+    if (typeof source.cancel !== 'function') return res.status(501).json({ ok: false, error: 'Stopping is not available for this source in this version.' });
+    const result = await source.cancel();
+    res.json(result && typeof result === 'object' ? result : { ok: true });
+  };
   const chatgpt = require('./chatgpt');
   app.get('/api/chatgpt/state', (req, res) => res.json(chatgpt.getState()));
+  app.post('/api/chatgpt/cancel', sameOrigin, cancelSource(chatgpt));
   // Connecting opens a real window for the person to sign in; nothing is typed
   // for them. It runs to completion in the background and state says how it went.
   app.post('/api/chatgpt/connect', sameOrigin, (req, res) => { chatgpt.connect(); res.json({ ok: true, started: true }); });
@@ -598,6 +835,7 @@ function createApp() {
   // ---- Gemini as a source ----
   const gemini = require('./gemini');
   app.get('/api/gemini/state', (req, res) => res.json(gemini.getState()));
+  app.post('/api/gemini/cancel', sameOrigin, cancelSource(gemini));
   app.post('/api/gemini/connect', sameOrigin, (req, res) => { gemini.connect(); res.json({ ok: true, started: true }); });
   app.post('/api/gemini/scan', sameOrigin, (req, res) => { gemini.scan({ reason: 'manual' }); res.json({ ok: true, started: true }); });
   app.post('/api/gemini/disconnect', sameOrigin, async (req, res) => res.json(await gemini.disconnect()));
@@ -613,11 +851,26 @@ function createApp() {
   });
   app.post('/api/google-photos/picker/import',sameOrigin,(_req,res)=>{
     const s=photosPicker.getState();if(googlePhotos.getState().busy||s.busy||!s.linked||!s.session?.ready)return res.status(409).json({ok:false,error:'Finish other imports, connect Google Photos and finish choosing media first.'});
+    if(Date.now()>=(s.session.expiresAt||Infinity))return res.status(409).json({ok:false,error:'This photo selection expired. Choose photos again.'});
     photosPicker.importSelected().catch(e=>console.error('[photos-picker]',e.message));res.json({ok:true,started:true});
   });
   app.post('/api/google-photos/import-folder',sameOrigin,async(req,res)=>{
     if(photosPicker.getState().busy)return res.status(409).json({ok:false,error:'Finish or cancel the current Google Photos selection import first.'});
-    try {const result=await googlePhotos.importFolder({folder:String(req.body?.folder||''),reason:'takeout'});res.status(result.ok?200:400).json(result);}
+    const folder=String(req.body?.folder||'').trim();
+    if(folder&&!isLocalDir(folder))return res.status(400).json({ok:false,error:'Choose a folder on this PC. A network address cannot be imported.'});
+    // The folder is checked first, so a wrong one is refused at once. The
+    // import itself can take hours: it runs on, and the card shows how far it is.
+    const takeout=require('./google-photos/takeout');
+    const check=typeof googlePhotos.validateTakeoutFolder==='function'?googlePhotos.validateTakeoutFolder
+      :typeof takeout.validateFolder==='function'?(dir=>takeout.validateFolder(dir,[cfg.IMAGES_DIR,cfg.LOCAL_VIDEO_DIR,cfg.FILES_DIR,cfg.DATA_DIR,paths.GOOGLE_PHOTOS_DIR])):null;
+    try {
+      if(!check){const result=await googlePhotos.importFolder({folder,reason:'takeout'});return res.status(result.ok?200:400).json(result);}
+      if(googlePhotos.getState().busy)return res.status(409).json({ok:false,error:'Google Photos is already busy.'});
+      const verdict=await check(folder);
+      if(verdict&&typeof verdict==='object'&&verdict.ok===false)return res.status(400).json({ok:false,error:verdict.error||'This folder cannot be imported.'});
+      googlePhotos.importFolder({folder,reason:'takeout'}).then(result=>{if(result&&result.ok===false)console.warn('[google-photos] import:',result.error);},error=>console.error('[google-photos]',error.message));
+      res.json({ok:true,started:true});
+    }
     catch(error){res.status(400).json({ok:false,error:error.message});}
   });
   const gmail=require('./gmail');
@@ -627,7 +880,7 @@ function createApp() {
     if(state.busy||!state.linked)return res.status(409).json({ok:false,error:state.busy?'Gmail is already busy.':'Connect Gmail first.'});
     gmail.sync({reason:'manual'}).catch(error=>console.error('[gmail]',error.message));res.json({ok:true,started:true});
   });
-  for(const [route,method] of [['connect','beginConnect'],['cancel','stop'],['disconnect','disconnect']])app.post('/api/gmail/'+route,sameOrigin,async(req,res)=>{
+  for(const [route,method] of [['connect','beginConnect'],['cancel','stop'],['disconnect','disconnect'],['retry-skipped','retrySkipped']])app.post('/api/gmail/'+route,sameOrigin,async(req,res)=>{
     try{const result=await gmail[method]();res.status(result.ok?200:409).json(result);}catch(error){res.status(400).json({ok:false,error:error.message});}
   });
   app.get('/api/google-photos/state', (req, res) => res.json(googlePhotos.getState()));
@@ -636,7 +889,7 @@ function createApp() {
       const current = googlePhotos.getState();
       if(photosPicker.getState().busy)return res.status(409).json({error:'Finish or cancel the current Google Photos selection import first.'});
       if (current.busy) return res.status(409).json({ error: 'Google Photos is already busy.' });
-      if (action === 'scan' && !current.linked) return res.status(409).json({ error: 'Connect Google Photos first.' });
+      if (action === 'scan' && !current.linked && !current.hasSavedSession) return res.status(409).json({ error: 'Connect Google Photos first.' });
       googlePhotos[action]({ reason: 'manual' }).catch(error => console.error('[google-photos]', error.message));
       res.json({ ok: true, started: true });
     });
@@ -654,7 +907,18 @@ function createApp() {
   // ---- Backup: what is actually on pCloud ----
   const backup = require('./backup');
   app.get('/api/backup/status', async (req, res) => { try { res.json(await backup.status({ ids: req.query.ids !== '0' })); } catch (e) { res.status(500).json({ error: e.message }); } });
-  app.post('/api/backup/sweep', sameOrigin, async (req, res) => res.json(await backup.sweep({ reason: 'manual' })));
+  app.get('/api/backup/progress', (req, res) => res.json(typeof backup.progress === 'function' ? backup.progress() : { running: !!backup.statusBusy?.() }));
+  // The copy can take a long time, so it is started and answered at once;
+  // /api/backup/progress says how far it is.
+  app.post('/api/backup/sweep', sameOrigin, async (req, res) => {
+    if (!cfg.CLOUD_ROOT) return res.status(400).json({ ok: false, error: 'No cloud folder is set. Choose one in Settings first.' });
+    if (backup.statusBusy?.()) return res.json({ ok: true, running: true });
+    if (cfg.CLOUD_ORGANIZING) return res.status(409).json({ ok: false, error: 'Cloud folders are being organized. Try backup again afterward.' });
+    if (!await backup.available()) return res.status(409).json({ ok: false, error: 'The cloud folder cannot be reached right now. Check that the drive is connected.' });
+    Promise.resolve().then(() => backup.sweep({ reason: 'manual' }))
+      .then(result => { if (result && result.ok === false) console.warn('[backup] sweep:', result.error); }, error => console.error('[backup] sweep failed:', error.message));
+    res.json({ ok: true, running: true });
+  });
   const organizer=require('./cloud-organizer');
   app.get('/api/backup/organize/status',(_req,res)=>res.json(organizer.status()));
   app.post('/api/backup/organize/preview',sameOrigin,async(_req,res)=>{try{res.json(await organizer.preview());}catch(e){res.status(400).json({error:e.message});}});
@@ -676,7 +940,7 @@ function createApp() {
   app.get('/api/cleanup/suggest', async (req, res) => { try { res.json(await cleanup.suggest()); } catch (e) { res.status(500).json({ error: e.message }); } });
   app.get('/api/cleanup/list', (req, res) => res.json(cleanup.list()));
   // Quarantined files are still shown, so a choice can be checked before it is final.
-  app.use('/quarantine', express.static(cleanup.QUARANTINE_DIR, { index: false, dotfiles: 'ignore' }));
+  app.use('/quarantine', express.static(cleanup.QUARANTINE_DIR, { index: false, dotfiles: 'ignore', setHeaders: mediaHeaders }));
   const ids = (req) => (req.body && Array.isArray(req.body.ids)) ? req.body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : [];
   app.post('/api/cleanup/quarantine', sameOrigin, async (req, res) => {try{res.json(await cleanup.quarantine(ids(req), req.body && req.body.reason));}catch(e){res.status(400).json({error:e.message});}});
   app.post('/api/cleanup/restore', sameOrigin, async (req, res) => {try{res.json(await cleanup.restore(ids(req)));}catch(e){res.status(400).json({error:e.message});}});
@@ -687,6 +951,8 @@ function createApp() {
   const ai = require('./ai');
 
   app.get('/api/ai/status', (req, res) => res.json(ai.status()));
+  // The few numbers a progress bar needs, cheap enough to ask for every second.
+  app.get('/api/ai/progress', (req, res) => res.json(typeof ai.progress === 'function' ? ai.progress() : ai.status()));
   app.get('/api/ai/auto-routing', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try { const preview = req.query.preview === '1'; await ai.prepareAutoRouting(req.query.refresh === '1', preview); res.json({ autoRouting: ai.autoRoutingStatus(preview) }); }
@@ -738,12 +1004,19 @@ function createApp() {
   });
   app.get('/api/content/issues', (req, res) => res.json([...require('./content/documents').status().issues, ...ai.store.db().prepare("SELECT type,ref_id,state,error FROM ai_jobs WHERE state IN ('error','skipped') ORDER BY updated_at DESC LIMIT 25").all().map(row => ({ ...row, name: store.get(row.ref_id)?.docName || store.get(row.ref_id)?.chat || 'Archived item' }))].slice(0, 25)));
   app.post('/api/ai/cancel', sameOrigin, (req, res) => res.json(ai.cancel()));
-  app.post('/api/ai/wipe', sameOrigin, (req, res) => { ai.store.wipe(); res.json({ ok: true }); });
+  app.post('/api/ai/wipe', sameOrigin, (req, res) => {
+    // A run in progress would write half its labels straight back.
+    let running = false;
+    try { running = !!ai.status().running; } catch (_) {}
+    if (running) return res.status(409).json({ ok: false, error: 'AI sorting is running. Stop it first, then delete the labels.' });
+    ai.store.wipe();
+    res.json({ ok: true });
+  });
 
   // Everything the AI would send, shown verbatim, so the promise on the
   // consent screen can be checked rather than trusted.
   app.get('/api/ai/preview', (req, res) => {
-    const out = { image: null, chat: null };
+    const out = { image: null, chat: null, document: null };
     const rec = store.listRecords({ kind: 'image' })[0];
     if (rec) {
       out.image = {
@@ -755,13 +1028,42 @@ function createApp() {
     }
     const chat = messages.listChats()[0];
     if (chat) out.chat = { name: chat.chatName, text: messages.digest(chat.chatId).slice(0, 4000) };
+    // A document: its words leave this PC only when the owner switched that on.
+    const doc = store.listRecords({ kind: 'document' })[0];
+    if (doc) {
+      const sendsText = settings.read().aiSendDocumentText === true;
+      const name = doc.docName || doc.filename;
+      let words = '';
+      try { words = String(ai.store.getLabel('document', doc.id)?.label?.text_excerpt || '').slice(0, 600); } catch (_) {}
+      out.document = {
+        file: name,
+        sendsText,
+        text: sendsText
+          ? `file name: ${name}\n${doc.dir === 'out' ? 'sent by the owner' : 'received'} in a chat called "${doc.chat}" on ${new Date(doc.ts).toISOString().slice(0, 10)}.`
+            + (doc.caption ? `\nmessage with it: ${String(doc.caption).slice(0, 200)}` : '')
+            + '\n\ntext:\n' + (words ? words + ' …' : '') + '\n(up to 9,000 characters of the document text)'
+          : 'The text of this document stays on this PC. Pages that are scans are sent as pictures, up to the number set under "Scanned pages per document".',
+      };
+    }
     res.json(out);
   });
 
   // Groups: list, rename, and move an item. A move or rename is a correction —
   // it is remembered and replayed into the next arrange.
+  // The label and album lists are megabytes on a big library and are asked
+  // for again after every change. A tag made of everything that can change
+  // them lets an unchanged list be answered "not modified" before the
+  // database is read. Without the album counter a move would go unseen, so
+  // then the list is always sent in full, as before.
+  const unchanged = (req, res, what) => {
+    if (typeof ai.store.groupsRevision !== 'function') return false;
+    const parts = [what, store.catalogRevision(), ai.store.revision(), ai.store.groupsRevision()];
+    res.set({ ETag: '"' + parts.map(part => String(part).replace(/[^\w.:-]/g, '_')).join('/') + '"', 'Cache-Control': 'private, no-cache' });
+    return req.fresh;
+  };
   app.get('/api/ai/groups', (req, res) => {
     const kind = req.query.kind === 'chat' ? 'chat' : 'media';
+    if (unchanged(req, res, 'groups-' + kind)) return res.status(304).end();
     const groups = ai.store.listGroups(kind).map((g) => ({ ...g, items: ai.store.membersOf(g.id).map((m) => m.ref_id) }));
     res.json({ kind, groups });
   });
@@ -779,18 +1081,25 @@ function createApp() {
     const g = groupId ? groups.find((x) => x.id === groupId) : null;
     // An id that names no album would otherwise leave a row pointing at nothing.
     if (groupId && !g) return res.status(400).json({ ok: false, message: 'no such album' });
-    ai.store.setMember(kind, refId, g ? g.id : ai.store.UNFILED, 'user');
-    const lbl = ai.store.getLabel(kind, refId);
-    const summary = lbl && lbl.label ? (lbl.label.caption || lbl.label.summary || '') : '';
-    ai.store.addCorrection(kind, g ? 'move' : 'unfile', JSON.stringify({ groupName: g ? g.name : null, summary }));
-    res.json({ ok: true });
+    // A voice note's label is filed under "audio" whatever the caller called
+    // it; filed under another kind, the move would never show up again.
+    const rec = kind === 'chat' ? null : store.get(refId);
+    const k = rec ? require('./ai/label').kindOf(rec) : kind;
+    ai.store.setMember(k, refId, g ? g.id : ai.store.UNFILED, 'user');
+    const lbl = ai.store.getLabel(k, refId);
+    // A correction without a description teaches the next arrange nothing.
+    if (lbl && lbl.label) ai.store.addCorrection(k, g ? 'move' : 'unfile', JSON.stringify({ groupName: g ? g.name : null, summary: lbl.label.caption || lbl.label.summary || '' }));
+    res.json({ ok: true, kind: k });
   });
   app.post('/api/ai/group/delete', sameOrigin, (req, res) => {
     const { id } = req.body || {};
     const row = ai.store.db().prepare('SELECT kind, name FROM ai_groups WHERE id = ?').get(id);
     if (!row) return res.status(404).json({ ok: false });
-    ai.store.db().prepare('DELETE FROM ai_group_members WHERE group_id = ?').run(id);
-    ai.store.db().prepare('DELETE FROM ai_groups WHERE id = ?').run(id);
+    if (typeof ai.store.deleteGroup === 'function') ai.store.deleteGroup(id);
+    else {
+      ai.store.db().prepare('DELETE FROM ai_group_members WHERE group_id = ?').run(id);
+      ai.store.db().prepare('DELETE FROM ai_groups WHERE id = ?').run(id);
+    }
     ai.store.addCorrection(row.kind, 'reject', JSON.stringify({ name: row.name }));
     res.json({ ok: true });
   });
@@ -800,6 +1109,9 @@ function createApp() {
   app.get('/api/ai/labels', (req, res) => {
     const kind = req.query.kind;
     const kinds = kind === 'chat' ? ['chat'] : ['image', 'video', 'document', 'audio'];
+    // Chat labels carry the chat's current name, which no counter here follows,
+    // so only the media list is answered "not modified".
+    if (kind !== 'chat' && unchanged(req, res, 'labels-media')) return res.status(304).end();
     // Chat labels are keyed by chat id, but a media record only knows the chat's
     // display name — so send the name too and the two can be matched up.
     let names = null;
@@ -854,7 +1166,7 @@ function createApp() {
       }
       out.sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
       res.json(out);
-    } catch (e) { res.json([]); }
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.post('/api/chats/repair-names', sameOrigin, async (req, res) => { try { res.json(await require('./whatsapp').repairNames()); } catch (e) { res.status(500).json({ error: e.message }); } });
   // Pull one chat's recent messages and media now, or every chat that moved.
@@ -878,15 +1190,18 @@ function createApp() {
     if (!chat) return res.status(400).json({ error: 'chat required' });
     const limit = Math.min(500, parseInt(req.query.limit || '200', 10));
     try {
-      if (req.query.after) return res.json(withNames(messages.getNewer(chat, parseInt(req.query.after, 10), limit)));
+      // "after=0" means the caller has nothing yet: it gets the latest page,
+      // not the oldest messages of the chat.
+      const after = parseInt(req.query.after, 10);
+      if (after > 0) return res.json(withNames(messages.getNewer(chat, after, limit)));
       const before = req.query.before ? parseInt(req.query.before, 10) : undefined;
       res.json(withNames(messages.getThread(chat, before, limit, req.query.beforeId || '')));
-    } catch (e) { res.json([]); }
+    } catch (e) { res.status(500).json([]); }   // still a list, so a caller that reads the body as one keeps working
   });
   app.get('/api/search', (req, res) => {
     const q = (req.query.q || '').trim();
     if (q.length < 2) return res.json([]);
-    try { res.json(withNames(messages.search(q, 200, { chatId: req.query.chat || undefined }))); } catch (e) { res.json([]); }
+    try { res.json(withNames(messages.search(q, 200, { chatId: req.query.chat || undefined }))); } catch (e) { res.status(500).json([]); }
   });
 
   // ---- Search, every angle ----
@@ -894,8 +1209,26 @@ function createApp() {
     const q = String(req.query.q || '').trim();
     if (q.length < 2) return res.json({ query: q, media: [], messages: [], chats: [], topics: [], contacts: [], counts: {} });
     try {
-      const semantic = req.query.semantic === '0' ? null : ai.embedConfig();
-      res.json(await require('./search').searchAll(q, { limit: Math.min(100, parseInt(req.query.limit || '30', 10) || 30), semanticCfg: semantic }));
+      // The words typed here go to the AI service only when AI is switched
+      // on, the notice was accepted, "search by meaning" is not off and the
+      // monthly budget has room. Otherwise the search stays on this PC.
+      const st = settings.read();
+      const allowed = !!st.aiEnabled && !!st.aiConsent && st.aiEmbeddings !== false
+        && (typeof ai.remainingBudget !== 'function' || ai.remainingBudget() >= 0.001);
+      let semantic = req.query.semantic === '0' || !allowed ? null : ai.embedConfig();
+      let meter = null;
+      if (semantic) {
+        // Booked like every other AI call, so the monthly budget sees it.
+        try {
+          meter = require('./ai/request-meter').createRequestMeter({ store: ai.store, kind: 'search', provider: semantic.provider, model: semantic.embedModel });
+          semantic = { ...semantic, onUsage: meter.onUsage };
+        } catch (_) { meter = null; }
+      }
+      let result, ok = false;
+      try { result = await require('./search').searchAll(q, { limit: Math.min(100, parseInt(req.query.limit || '30', 10) || 30), semanticCfg: semantic }); ok = true; }
+      finally { try { meter?.finish({ ok }); } catch (_) {} }
+      if (!semantic) result.semanticOff = true;
+      res.json(result);
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.get('/api/search/parse', (req, res) => res.json(require('./search').parseQuery(String(req.query.q || ''))));
@@ -919,7 +1252,8 @@ function createApp() {
     const themes = new Map();
     for (const g of ai.store.listGroups('topic')) for (const m of ai.store.membersOf(g.id)) themes.set(m.ref_id, { id: g.id, name: g.name, emoji: g.emoji });
     const rows = (chat ? ai.store.topicsOf(chat) : ai.store.allTopics()).map((t) => ({ ...t, chatName: names.get(t.chatId) || t.chatId, theme: themes.get(t.id) || null }));
-    res.json({ topics: rows, themes: ai.store.listGroups('topic').map((g) => ({ id: g.id, name: g.name, emoji: g.emoji, description: g.description, members: g.members })) });
+    const limit = parseInt(req.query.limit, 10);
+    res.json({ topics: limit > 0 ? rows.slice(0, limit) : rows, total: rows.length, themes: ai.store.listGroups('topic').map((g) => ({ id: g.id, name: g.name, emoji: g.emoji, description: g.description, members: g.members })) });
   });
   app.get('/api/topics/:id', (req, res) => {
     const t = ai.store.getTopic(String(req.params.id));
@@ -938,10 +1272,10 @@ function createApp() {
     try { res.json(ai.store.allFinalMarks().map((m) => ({ id: m.ref_id, setId: m.set_id, localPath: m.local_path, cloudPath: m.cloud_path, at: m.marked_at }))); }
     catch (e) { res.status(500).json({ error: e.message }); }
   });
-  app.post('/api/finals/keep', sameOrigin, (req, res) => {
+  app.post('/api/finals/keep', sameOrigin, async (req, res) => {
     const { refId, setId } = req.body || {};
     if (!refId) return res.status(400).json({ ok: false, error: 'refId required' });
-    try { res.json(finalsMod.keep(String(refId), { setId: setId ? String(setId) : null })); }
+    try { res.json(await finalsMod.keep(String(refId), { setId: setId ? String(setId) : null })); }
     catch (e) { res.status(400).json({ ok: false, error: e.message }); }
   });
   app.post('/api/finals/unkeep', sameOrigin, (req, res) => {
@@ -956,7 +1290,10 @@ function createApp() {
     try {
       const n = await ai.queueSecondPass();
       ai.kick();
-      res.json({ ok: true, queued: n });
+      // Whether AI sorting is running now, so the page can say when the sets are judged.
+      let running;
+      try { running = !!(typeof ai.progress === 'function' ? ai.progress() : ai.status()).running; } catch (_) { running = undefined; }
+      res.json({ ok: true, queued: n, ...(running === undefined ? {} : { running }) });
     } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
   });
 
@@ -976,24 +1313,9 @@ function createApp() {
       final: mark ? { localPath: mark.local_path, cloudPath: mark.cloud_path, markedAt: mark.marked_at } : null,
       set: set ? { id: set.id, status: set.status, suggestedId: set.suggestedId, members: set.members.length, reason: set.reason } : null });
   });
-  app.post('/api/export', sameOrigin, (req, res) => {
-    try { res.json({ ok: true, ...exporter.exportTranscript() }); }
+  app.post('/api/export', sameOrigin, async (req, res) => {
+    try { res.json({ ok: true, ...(await exporter.exportTranscript()) }); }
     catch (e) { res.status(500).json({ ok: false, error: e.message }); }
-  });
-
-  // What this engine actually resolves to on disk. The same path string can
-  // name two different files under Windows app virtualisation; this says
-  // which one is in use, with sizes, so a mismatch is visible in one call.
-  app.get('/api/diag', (req, res) => {
-    const fsx = require('fs'); const osx = require('os');
-    const st = (f) => { try { const s = fsx.statSync(f); return { size: s.size, mtime: new Date(s.mtimeMs).toISOString(), real: fsx.realpathSync.native(f) }; } catch (e) { return { error: e.code || e.message }; } };
-    res.json({
-      pid: process.pid, user: osx.userInfo().username,
-      env: { LOCALAPPDATA: process.env.LOCALAPPDATA, WB_HOME: process.env.WB_HOME, APPDATA: process.env.APPDATA, TEMP: process.env.TEMP },
-      home: cfg.APP_HOME, cwd: process.cwd(), exec: process.execPath,
-      index: st(cfg.INDEX_FILE), db: st(path.join(cfg.DATA_DIR, 'messages.db')), log: st(logger.FILE), images: st(cfg.IMAGES_DIR),
-      recordsInMemory: store.listRecords({}).length,
-    });
   });
 
   // Merge another WhatsBackUp data folder into this one — records, media
@@ -1012,8 +1334,10 @@ function createApp() {
     // copy has already scanned for itself (Gemini re-fetches the whole library,
     // re-encoded, so bytes will not match) would only come in twice.
     const skip = new Set(Array.isArray(req.body && req.body.skip) ? req.body.skip.map(String) : []);
+    if (from.startsWith('\\\\') || from.startsWith('//')) return res.status(400).json({ error: 'Network folders cannot be merged. Copy the folder to this PC first.' });
     if (!from || !fsx.existsSync(from)) return res.status(400).json({ error: 'folder not found: ' + from });
-    if (path.resolve(from) === path.resolve(cfg.APP_HOME)) return res.status(400).json({ error: 'that is this folder' });
+    if (isInside(cfg.APP_HOME, from)) return res.status(400).json({ error: 'that is this folder' });
+    if (!fsx.existsSync(path.join(from, 'data', 'index.ndjson'))) return res.status(400).json({ error: 'That folder holds no WhatsBackUp archive: data/index.ndjson is missing.' });
     const out = { from, dryRun: dry, records: { there: 0, new: 0, samePicture: 0, skipped: 0, added: 0 }, files: { copied: 0, missing: 0 }, ai: {}, backup: null, errors: [] };
     const dirFor = (r) => r.kind === 'video' ? cfg.VIDEO_DIR : (r.kind === 'image' || r.kind === 'sticker') ? cfg.IMAGES_DIR : cfg.FILES_DIR;
     const subFor = (r) => r.kind === 'video' ? 'videos' : (r.kind === 'image' || r.kind === 'sticker') ? 'images' : 'files';
@@ -1027,6 +1351,9 @@ function createApp() {
           if (!line.trim()) continue;
           let r; try { r = JSON.parse(line); } catch (_) { continue; }
           out.records.there++;
+          // A file name is a name and nothing more: one that points elsewhere
+          // would be copied to wherever it points.
+          if (!r || typeof r.id !== 'string' || !r.id || !safeName(r.filename)) { if (out.errors.length < 50) out.errors.push('skipped a record with an unusable id or file name'); continue; }
           if (!store.has(r.id)) news.push(r);
         }
       }
@@ -1035,7 +1362,7 @@ function createApp() {
       if (news.length) {
         const oursByHash = new Map();
         for (const r of store.listRecords({})) {
-          if (!r.source || r.source === 'whatsapp') continue; // WhatsApp ids are stable; only the scanned sources re-key
+          if (!r.source || r.source === 'whatsapp' || !safeName(r.filename)) continue; // WhatsApp ids are stable; only the scanned sources re-key
           const h = md5(path.join(dirFor(r), r.filename));
           if (h) oursByHash.set((r.source || '') + ':' + h, r.id);
         }
@@ -1076,7 +1403,10 @@ function createApp() {
           const both = (tb) => { try { return { there: count('other', tb), here: count('main', tb) }; } catch (e) { return null; } };
           const insertRows = (tb, rows, keyed) => {
             if (!rows.length) return;
-            const cols = Object.keys(rows[0]);
+            // Only columns this copy has too: the other file's column names are not trusted as SQL.
+            const mine = new Set(db.prepare('PRAGMA main.table_info(' + tb + ')').all().map((c) => c.name));
+            const cols = Object.keys(rows[0]).filter((c) => mine.has(c));
+            if (!cols.length) return;
             const st = db.prepare('INSERT OR IGNORE INTO main.' + tb + ' (' + cols.join(',') + ') VALUES (' + cols.map(() => '?').join(',') + ')');
             for (const row of rows) {
               if (keyed.some((c) => dropped.has(row[c]))) continue; // about a record we chose not to take
@@ -1110,19 +1440,17 @@ function createApp() {
 
   // The same picture, saved more than once. Gemini minted a new id for a
   // picture on every visit until this was fixed, so a library could be held
-  // several times over. Sameness is the bytes, not the name or the id: the
-  // oldest record of each picture is kept and the rest let go, file and cloud
-  // copy with them. A backup of the index is written first.
+  // several times over. Sameness is the bytes, not the name or the id. This
+  // only counts them: setting copies aside is done in Clean up, where it can
+  // be undone.
   app.post('/api/maintenance/dedupe', sameOrigin, (req, res) => {
     if(!req.body?.dryRun)return res.status(409).json({ok:false,error:'Use Clean up → Find exact duplicates, then Set aside selected. The older permanent deduplication action has been replaced with restorable cleanup.'});
     const fsx = require('fs');
     const crypto = require('crypto');
     const dry = !!(req.body && req.body.dryRun);
     const only = String((req.body && req.body.source) || '').trim();
-    const out = { dryRun: dry, source: only || 'every source', looked: 0, pictures: 0, extra: 0,
-                  removed: 0, filesDeleted: 0, cloudDeleted: 0, bytesFreed: 0, backup: null, errors: [] };
+    const out = { dryRun: dry, source: only || 'every source', looked: 0, pictures: 0, extra: 0, bytesFreed: 0, errors: [] };
     const localOf = (r) => path.join(r.kind === 'video' ? cfg.VIDEO_DIR : (r.kind === 'image' || r.kind === 'sticker') ? cfg.IMAGES_DIR : cfg.FILES_DIR, r.filename);
-    const cloudOf = (r) => cfg.CLOUD_ROOT ? path.join(cfg.CLOUD_ROOT, r.kind === 'video' ? 'Videos' : 'Images', r.filename) : null;
     try {
       const groups = new Map();                       // hash -> records, oldest first
       for (const r of store.listRecords({})) {
@@ -1145,25 +1473,7 @@ function createApp() {
         for (const r of list.slice(1)) doomed.push(r);   // everything but the oldest
       }
       out.extra = doomed.length;
-      if (!doomed.length || dry) {
-        out.bytesFreed = doomed.reduce((s, r) => s + (r.size || 0), 0);
-        return res.json(out);
-      }
-      const bk = path.join(cfg.DATA_DIR, 'index.before-dedupe-' + Date.now() + '.ndjson');
-      fsx.copyFileSync(cfg.INDEX_FILE, bk);
-      out.backup = bk;
-      const namedBy = new Map();                       // filename -> how many records name it
-      for (const r of store.listRecords({})) namedBy.set(r.filename, (namedBy.get(r.filename) || 0) + 1);
-      for (const r of doomed) {
-        if ((namedBy.get(r.filename) || 0) <= 1) {       // never delete a file another record still names
-          try { const p = localOf(r); if (fsx.existsSync(p)) { out.bytesFreed += fsx.statSync(p).size; fsx.unlinkSync(p); out.filesDeleted++; } }
-          catch (e) { out.errors.push('local ' + r.filename + ': ' + e.message); }
-          const c = cloudOf(r);
-          try { if (c && fsx.existsSync(c)) { fsx.unlinkSync(c); out.cloudDeleted++; } }
-          catch (e) { out.errors.push('cloud ' + r.filename + ': ' + e.message); }
-        }
-      }
-      out.removed = store.removeRecords(doomed.map((r) => r.id));
+      out.bytesFreed = doomed.reduce((s, r) => s + (r.size || 0), 0);
     } catch (e) { out.errors.push(e.message); }
     res.json(out);
   });
@@ -1204,7 +1514,21 @@ function createApp() {
   });
 
   app.get('/healthz', (req, res) => res.json({ ok: true }));
+
+  // Whatever went wrong above is answered here, as JSON the dashboard can
+  // show, instead of a web page with a stack trace or no answer at all.
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = Number(err && (err.status || err.statusCode)) || 500;
+    if (status >= 500) console.error('[web] ' + req.method + ' ' + req.path + ' failed: ' + ((err && (err.stack || err.message)) || err));
+    const error = status === 413 ? 'That request is too large.'
+      : status === 400 ? 'That request could not be read.'
+      : (err && err.message) || 'Something went wrong.';
+    res.status(status).json({ ok: false, error });
+  });
   return app;
 }
 
 module.exports = createApp;
+// For tests: the checks themselves, without a server.
+Object.assign(module.exports, { safeName, isInside, mediaHeaders, coerce, SETTING_SPEC, sameSiteOnly });

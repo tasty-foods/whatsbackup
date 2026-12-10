@@ -162,7 +162,18 @@ async function complete(cfg, req) {
   let json = null;
   if (req.schema) {
     const props = req.schema.properties || {};
-    if (props.groups) json = arrange(req.user || '');
+    if (req.schemaName === 'video_label') {
+      // One description per frame, at the timestamps the request listed.
+      const at = ((req.user || '').match(/at seconds:\s*([\d.,\s]+)/i) || [, ''])[1]
+        .split(',').map((x) => x.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
+      const still = labelImage(seed, req.user || '');
+      json = { ...still, frames: at.map((seconds, i) => ({ seconds, description: `Frame ${i + 1}: ${still.caption}` })) };
+    } else if (req.schemaName === 'search_matches') {
+      // The candidates in the order they were sent, as a plain check would keep them.
+      let ids = [];
+      try { ids = (JSON.parse(req.user || '{}').candidates || []).map((c) => String(c.id)); } catch (_) { ids = []; }
+      json = { matches: ids.slice(0, 10).map((id) => ({ id, reason: 'Demo check: the description mentions what was asked for.' })) };
+    } else if (props.groups) json = arrange(req.user || '');
     else if (props.topics && props.topics.items && props.topics.items.properties && props.topics.items.properties.first_index) json = topics(req.user || '');
     else if (props.best_index) json = finalPick(req.user || '');
     else if (props.doc_type) json = labelDocument(req.user || '');

@@ -35,4 +35,29 @@ function request(type, payload, timeoutMs = 20000) {
   });
 }
 
-module.exports = { request, accept, available };
+// Getting ready to be stopped. Every part that holds a browser, a page or a
+// download closes itself in parallel; a part that hangs is not waited for
+// past the deadline, because the shell ends the process soon after anyway.
+// Then `finish` runs (the message database is closed last, once nothing
+// writes to it any more). Asked twice - before-quit after a Windows shutdown
+// notice, for one - the work is done once and both callers get the same answer.
+let stopping = null;
+function prepareStop(parts, { timeoutMs = 10000, finish = () => {}, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  if (stopping) return stopping;
+  stopping = (async () => {
+    const calls = [];
+    for (const part of parts || []) {
+      if (typeof part !== 'function') continue;
+      try { calls.push(Promise.resolve(part())); } catch (e) { calls.push(Promise.reject(e)); }
+    }
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimer(() => resolve('timeout'), timeoutMs); timer?.unref?.(); });
+    const outcome = await Promise.race([Promise.allSettled(calls).then(() => 'done'), deadline]);
+    clearTimer(timer);
+    try { await finish(); } catch (_) {}
+    return outcome;
+  })();
+  return stopping;
+}
+
+module.exports = { request, accept, available, prepareStop };

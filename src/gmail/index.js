@@ -9,11 +9,22 @@ const { createApi } = require('./client');
 const mime = require('./mime');
 const files = require('./files');
 const clamp = (value, low, high, fallback) => Math.max(low, Math.min(high, Number(value) || fallback));
+// One bad email must not hold up the rest of the mailbox. Every run an email
+// fails on earns it strikes, and at STRIKES_OUT it is set aside: two strikes
+// for a fault in the email itself (three runs), one for a fault that may lie
+// elsewhere (six runs).
+const STRIKES_OUT = 6;
+// A failure that may say nothing about the email: the line dropped, Gmail had
+// a bad moment, or the disk refused a write. Three of these in a row end the
+// run, and then none of them earns a strike.
+const passing = error => error?.name === 'TimeoutError' || error?.name === 'AbortError' || error instanceof TypeError || error?.status >= 500 || (typeof error?.code === 'string' && !!error.syscall);
+const plain = error => error instanceof TypeError ? 'Gmail could not be reached - check the internet connection.' : String(error?.message || error);
 
 function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {} }) {
   const journalFile = path.join(paths.DATA_DIR, 'gmail-attachments.ndjson');
   const checkpointFile = path.join(paths.DATA_DIR, 'gmail-checkpoint.json');
-  const state = { status: 'off', linked: false, account: null, busy: false, stopping: false, lastError: null, lastRun: null, lastScanAt: null, nextScanAt: null, progress: null, resumable: false };
+  const skippedFile = path.join(paths.DATA_DIR, 'gmail-skipped.json');
+  const state = { status: 'off', linked: false, account: null, busy: false, stopping: false, lastError: null, lastRun: null, lastScanAt: null, nextScanAt: null, progress: null, resumable: false, skippedEmails: 0 };
   let vault = null, tokens = null, loaded = false, loading = null, refreshing = null, clientSecret = '', session = null, timer = null, controller = null, activeRun = null, closing = false;
   function setVault(value) { vault = value; tokens = null; loaded = false; loading = null; }
   function setClientSecret(value) { clientSecret = typeof value === 'string' ? value.slice(0, 16384) : ''; }
@@ -92,6 +103,19 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     await fs.writeFile(checkpointFile + '.tmp', JSON.stringify(value), { mode: 0o600 });
     await fs.rename(checkpointFile + '.tmp', checkpointFile); state.resumable = true;
   }
+  // Emails set aside after failing on three runs: [{ id, account, sender, subject, error, at, retry }].
+  async function readSkipped() {
+    try {
+      const rows = JSON.parse(await fs.readFile(skippedFile, 'utf8'));
+      return Array.isArray(rows) ? rows.filter(row => row && typeof row.id === 'string' && typeof row.account === 'string') : [];
+    } catch (_) { return []; }
+  }
+  async function writeSkipped(rows) {
+    await fs.mkdir(paths.DATA_DIR, { recursive: true });
+    if (!rows.length) await fs.unlink(skippedFile).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    else { await fs.writeFile(skippedFile + '.tmp', JSON.stringify(rows.slice(-5000)), { mode: 0o600 }); await fs.rename(skippedFile + '.tmp', skippedFile); }
+    state.skippedEmails = rows.filter(row => !row.retry).length;
+  }
   async function readJournal() {
     const aliases = new Map();
     try {
@@ -136,10 +160,35 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         const s = settings.read(), query = String(s.gmailQuery || 'has:attachment').slice(0, 2000), maxMessages = Math.floor(clamp(s.gmailMaxMessagesPerSync, 1, 5000, 500));
         const limitBytes = Math.floor(clamp(s.gmailMaxAttachmentMB, 1, 100, 25) * 1024 * 1024), jsonLimit = Math.ceil(limitBytes / 3) * 4 + 4 * 1024 * 1024;
         const aliases = await readJournal(), candidates = new Map(), verified = new Set(), tried = new Set(), listedPages = new Set();
-        for (const record of store.listRecords({})) if (record.source === 'gmail' && /^[a-f0-9]{64}$/.test(record.hash)) { if (!candidates.has(record.hash)) candidates.set(record.hash, []); candidates.get(record.hash).push(record); }
+        let skipped = await readSkipped(), relisted = false, passingInARow = 0;
+        const retry = skipped.filter(row => row.account === account && row.retry).map(row => row.id);
+        const skipIds = new Set(skipped.filter(row => row.account === account && !row.retry).map(row => row.id));
+        // Set-aside records count too: a file put aside in Clean up is not saved again.
+        const hiddenIds = typeof store.hiddenIds === 'function' ? store.hiddenIds() : new Set();
+        for (const record of (typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({}))) if (record.source === 'gmail' && /^[a-f0-9]{64}$/.test(record.hash)) { if (!candidates.has(record.hash)) candidates.set(record.hash, []); candidates.get(record.hash).push(record); }
         checkpoint = await readCheckpoint();
         if (checkpoint?.account !== account || checkpoint?.query !== query) checkpoint = { account, query, pageToken: '', nextPageToken: '', pending: [], atEnd: false };
+        // How many runs each waiting email has failed on, by message id.
+        if (!checkpoint.attempts || typeof checkpoint.attempts !== 'object' || Array.isArray(checkpoint.attempts)) checkpoint.attempts = {};
+        // "Retry skipped emails" puts them at the front of the queue with a clean slate.
+        if (retry.length) { checkpoint.pending = [...new Set([...retry, ...checkpoint.pending])]; for (const id of retry) delete checkpoint.attempts[id]; }
         await writeCheckpoint(checkpoint);
+        if (retry.length) { skipped = skipped.filter(row => !(row.account === account && row.retry)); await writeSkipped(skipped); }
+        else state.skippedEmails = skipped.filter(row => !row.retry).length;
+        const unsure = new Map();
+        // Counts a failed run against one email. At STRIKES_OUT the email is
+        // set aside, with the reason, so everything behind it can be read.
+        // Nothing is lost: "Retry skipped emails" queues it again.
+        const strike = async (id, weight, trouble) => {
+          const strikes = (Number(checkpoint.attempts[id]) || 0) + weight;
+          if (strikes < STRIKES_OUT) { checkpoint.attempts[id] = strikes; return; }
+          skipped = skipped.filter(row => !(row.account === account && row.id === id));
+          skipped.push({ id, account, sender: trouble.sender.slice(0, 500), subject: trouble.subject.slice(0, 500), error: trouble.error.slice(0, 500), at: Date.now() });
+          await writeSkipped(skipped); skipIds.add(id);
+          checkpoint.pending = checkpoint.pending.filter(other => other !== id); delete checkpoint.attempts[id];
+          run.failed -= trouble.failedHere; run.skipped++; run.skippedEmails = (run.skippedEmails || 0) + 1;
+          issue(trouble.subject || 'Email', 'Set aside after failing on every try: ' + trouble.error + ' Choose Retry skipped emails to try it once more.');
+        };
         while (run.messages < maxMessages) {
           signal.throwIfAborted();
           if (!checkpoint.pending.length) {
@@ -147,8 +196,17 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
             const pageKey = checkpoint.pageToken || 'first';
             if (listedPages.has(pageKey)) throw new Error('Gmail repeated a page token. Retry the import later.');
             listedPages.add(pageKey);
-            const page = await api.list({ query, pageToken: checkpoint.pageToken, maxResults: Math.min(100, maxMessages - run.messages), signal });
-            checkpoint.pending = [...new Set((page.messages || []).map(item => String(item.id || '')).filter(Boolean))];
+            let page;
+            try { page = await api.list({ query, pageToken: checkpoint.pageToken, maxResults: Math.min(100, maxMessages - run.messages), signal }); }
+            catch (error) {
+              // Gmail no longer accepts the saved place in the list. Start the
+              // list again from the top, once; what is already saved is skipped.
+              if (error.status !== 400 || !checkpoint.pageToken || relisted) throw error;
+              relisted = true; listedPages.clear();
+              Object.assign(checkpoint, { pageToken: '', nextPageToken: '', pending: [], atEnd: false });
+              await writeCheckpoint(checkpoint); continue;
+            }
+            checkpoint.pending = [...new Set((page.messages || []).map(item => String(item.id || '')).filter(id => id && !skipIds.has(id)))];
             checkpoint.nextPageToken = String(page.nextPageToken || ''); checkpoint.atEnd = !checkpoint.nextPageToken;
             await writeCheckpoint(checkpoint);
             if (!checkpoint.pending.length) { checkpoint.pageToken = checkpoint.nextPageToken; continue; }
@@ -156,9 +214,11 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
           const messageId = checkpoint.pending.find(id => !tried.has(id));
           if (!messageId) break; // Failed messages remain queued for the next run.
           tried.add(messageId); run.messages++; state.progress.phase = 'messages';
-          let messageComplete = true;
+          let messageComplete = true, failedHere = 0, lastFailure = '', passed = false, sender = '', subject = '';
+          const failed = (name, error) => { messageComplete = false; failedHere++; run.failed++; lastFailure = plain(error); if (passing(error)) passed = true; issue(name, lastFailure); };
           try {
             const message = await api.message(messageId, { signal, limit: jsonLimit });
+            sender = mime.header(message.payload, 'from'); subject = mime.header(message.payload, 'subject');
             for (const part of mime.attachments(message.payload)) {
               signal.throwIfAborted();
               const id = mime.recordId(account, messageId, part.partId), alias = aliases.get(id), prior = store.get(alias?.recordId || id);
@@ -173,6 +233,8 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                 const body = part.attachmentId ? await api.attachment(messageId, part.attachmentId, { signal, limit: jsonLimit }) : part;
                 const declaredSize = Number.isFinite(Number(body.size)) ? Number(body.size) : part.size;
                 if (declaredSize > limitBytes) { run.skipped++; issue(original, 'Larger than the configured attachment limit.'); continue; }
+                // An empty attachment has nothing to save. It is not a failure to try again.
+                if (!body.data && !declaredSize) { run.skipped++; issue(original, 'Empty attachment - nothing to save.'); continue; }
                 const provenance = mime.provenance({ ...message, id: messageId }, account, part);
                 const kind = mime.mediaKind(part.mime, original), directory = kind === 'image' ? cfg.IMAGES_DIR : kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
                 const filename = new Date(provenance.originalTimestamp).toISOString().slice(0, 19).replace(/[-:T]/g, '') + '__gmail__' + id.slice(6, 38) + '__' + original;
@@ -180,14 +242,16 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                 let canonical = null;
                 for (const candidate of candidates.get(prepared.hash) || []) {
                   const key = candidate.id + ':' + prepared.hash;
-                  if (verified.has(key) || await verifiedRecord(candidate, prepared.hash, signal)) { verified.add(key); canonical = candidate; break; }
+                  // A set-aside copy has left its folder; its hash on the record is enough.
+                  if (verified.has(key) || hiddenIds.has(candidate.id) || await verifiedRecord(candidate, prepared.hash, signal)) { verified.add(key); canonical = candidate; break; }
                 }
                 if (canonical) { run.duplicates++; run.skipped++; }
                 else {
-                  await files.commitAttachment(prepared, signal);
+                  // Documents carry Windows' "downloaded from the internet" mark.
+                  await files.commitAttachment(prepared, signal, { fromInternet: kind !== 'image' && kind !== 'video' });
                   canonical = { id, ts: provenance.originalTimestamp, importedAt: Date.now(), dateSource: 'gmail', dir: 'in', kind, source: 'gmail', chat: provenance.sender || 'Gmail', number: '', mimetype: part.mime, filename, docName: part.filename, serve: '/media/' + (kind === 'image' ? 'images/' : kind === 'video' ? 'videos/' : 'files/') + encodeURIComponent(filename), size: prepared.size, caption: provenance.subject, generated: false, cloud: false, hash: prepared.hash, ...provenance };
                   const added = store.addRecord(canonical);
-                  if (added) { run.saved++; run[kind === 'image' ? 'images' : kind === 'video' ? 'videos' : kind === 'audio' ? 'audio' : 'documents']++; try { noteNewMedia(canonical); } catch (_) {} }
+                  if (added) { run.saved++; run[kind === 'image' ? 'images' : kind === 'video' ? 'videos' : kind === 'audio' ? 'audio' : 'documents']++; try { noteNewMedia(canonical); } catch (_) {} try { nudgeBackup(canonical); } catch (_) {} }
                   else run.skipped++;
                   if (!candidates.has(prepared.hash)) candidates.set(prepared.hash, []); candidates.get(prepared.hash).push(canonical); verified.add(canonical.id + ':' + prepared.hash);
                 }
@@ -195,16 +259,28 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                 await appendAlias(row); aliases.set(id, row);
               } catch (error) {
                 signal.throwIfAborted(); if (error.reconnect || error.status === 401 || error.status === 403 || error.status === 429) throw error;
-                messageComplete = false; run.failed++; issue(original, error.message);
+                failed(original, error);
               } finally { if (prepared) await fs.unlink(prepared.temporary).catch(() => {}); progress(); }
             }
           } catch (error) {
             signal.throwIfAborted();
             if (error.reconnect || error.status === 401 || error.status === 403 || error.status === 429) throw error;
             if (error.status === 404) { run.skipped++; issue('Email no longer available', error.message); }
-            else { messageComplete = false; run.failed++; issue('Email attachment scan', error.message); }
+            else failed('Email attachment scan', error);
           }
-          if (messageComplete) checkpoint.pending = checkpoint.pending.filter(id => id !== messageId);
+          const trouble = { sender, subject, error: lastFailure, failedHere };
+          if (messageComplete) { checkpoint.pending = checkpoint.pending.filter(id => id !== messageId); delete checkpoint.attempts[messageId]; passingInARow = 0; }
+          else if (passed) { passingInARow++; unsure.set(messageId, trouble); }
+          else { passingInARow = 0; await strike(messageId, 2, trouble); }
+          if (!checkpoint.pending.length && checkpoint.nextPageToken) { checkpoint.pageToken = checkpoint.nextPageToken; checkpoint.nextPageToken = ''; }
+          await writeCheckpoint(checkpoint); progress();
+          // Three emails in a row failed for a reason that is not theirs. Stop
+          // here rather than fail the whole page; none of them lost a try.
+          if (passingInARow >= 3) { run.firstError = 'The import stopped because the connection or the disk kept failing. Nothing was skipped - it carries on at the next import. ' + lastFailure; break; }
+        }
+        // The run went on past these failures, so they were not a dead line.
+        if (passingInARow < 3 && unsure.size) {
+          for (const [id, trouble] of unsure) await strike(id, 1, trouble);
           if (!checkpoint.pending.length && checkpoint.nextPageToken) { checkpoint.pageToken = checkpoint.nextPageToken; checkpoint.nextPageToken = ''; }
           await writeCheckpoint(checkpoint); progress();
         }
@@ -213,14 +289,14 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         return { ok: !run.failed, ...run, resumable: state.resumable };
       } catch (error) {
         run.cancelled = signal.aborted;
-        if (!run.cancelled) { run.failed++; issue('Gmail import', error.message); state.lastError = error.message; if (error.reconnect) state.linked = false; }
+        if (!run.cancelled) { run.failed++; issue('Gmail import', plain(error)); state.lastError = plain(error); if (error.reconnect) state.linked = false; }
         state.status = state.linked ? run.cancelled ? 'linked' : 'error' : 'unlinked';
-        return { ok: run.cancelled, error: run.cancelled ? undefined : error.message, ...run, resumable: state.resumable };
+        return { ok: run.cancelled, error: run.cancelled ? undefined : plain(error), ...run, resumable: state.resumable };
       } finally {
         run.finishedAt = Date.now(); state.lastRun = run; state.lastScanAt = run.finishedAt;
         try { history.write('gmail', run); } catch (_) {}
         state.busy = false; state.stopping = false; state.progress = null; controller = null; activeRun = null;
-        if (run.saved) { try { nudgeBackup(); } catch (_) {} } schedule();
+        schedule();
       }
     })();
     activeRun = task; return task;
@@ -229,6 +305,17 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     if (session) { session.cancel(); return { ok: true }; }
     if (!controller) return { ok: false, error: 'No Gmail import is running.' };
     state.stopping = true; controller.abort(new Error('Gmail import stopped. Your progress is saved.')); return { ok: true };
+  }
+  // Puts every email that was set aside back at the front of the queue and
+  // starts an import. Answers at once; the import reports through the state.
+  async function retrySkipped() {
+    if (state.busy || session) return { ok: false, error: 'Gmail is already busy.' };
+    const rows = await readSkipped(), mine = rows.filter(row => !state.account || row.account === state.account);
+    if (!mine.length) return { ok: false, error: 'No skipped emails to retry.' };
+    for (const row of mine) row.retry = true;
+    await writeSkipped(rows);
+    sync({ reason: 'retry-skipped' }).catch(() => {});
+    return { ok: true, started: true, count: mine.length };
   }
   async function disconnect() {
     const pendingSession = session; pendingSession?.cancel();
@@ -251,18 +338,19 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   }
   async function init() {
     closing = false; state.lastRun = history.read('gmail'); state.lastScanAt = state.lastRun?.finishedAt || null;
+    try { state.skippedEmails = (await readSkipped()).filter(row => !row.retry).length; } catch (_) {}
     try { await loadTokens(); state.resumable = !!await readCheckpoint(); state.status = state.linked ? 'linked' : settings.read().gmailEnabled ? 'unlinked' : 'off'; }
     catch (error) { state.status = 'unlinked'; state.lastError = error.message; }
     schedule();
   }
   async function shutdown() { closing = true; clearTimeout(timer); const current = session; current?.cancel(); controller?.abort(new Error('App closing; import progress is saved.')); await Promise.allSettled([activeRun, current?.result].filter(Boolean)); }
-  return { setVault, setClientSecret, init, beginConnect, connect: beginConnect, disconnect, sync, scan: sync, stop, cancel: stop, schedule, status, getState: status, shutdown };
+  return { setVault, setClientSecret, init, beginConnect, connect: beginConnect, disconnect, sync, scan: sync, retrySkipped, stop, cancel: stop, schedule, status, getState: status, shutdown };
 }
 
 let instance;
 function current() {
-  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: () => require('../backup').nudge() });
+  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record) });
   return instance;
 }
 module.exports = { createConnector };
-for (const method of ['setVault', 'setClientSecret', 'init', 'beginConnect', 'connect', 'disconnect', 'sync', 'scan', 'stop', 'cancel', 'schedule', 'status', 'getState', 'shutdown']) module.exports[method] = (...args) => current()[method](...args);
+for (const method of ['setVault', 'setClientSecret', 'init', 'beginConnect', 'connect', 'disconnect', 'sync', 'scan', 'retrySkipped', 'stop', 'cancel', 'schedule', 'status', 'getState', 'shutdown']) module.exports[method] = (...args) => current()[method](...args);

@@ -12,10 +12,18 @@ const store = require('./store');
 // line that would not parse (a write cut short, a stray byte) made that give
 // up with nothing read, and "nothing" was then written back as the whole
 // index — every record gone, to remove six sample pictures.
+//
+// It works on what is loaded: the running engine has its index in memory, and
+// reading it again here could only make that worse (a file locked for a moment
+// used to leave the engine with nothing). The command line loads it first.
 function clearGallery({ all = false } = {}) {
-  store.loadAll();                       // from the command line nothing is loaded yet
   const records = store.everyRecord();
   const remove = records.filter((r) => all || r.sample);
+  // Everything is about to go: the index as it was is kept beside it first.
+  if (all && remove.length) {
+    try { fs.copyFileSync(cfg.INDEX_FILE, path.join(cfg.DATA_DIR, 'index.before-reset-' + Date.now() + '.ndjson')); }
+    catch (e) { throw new Error('The list of saved files could not be copied before clearing it, so nothing was removed: ' + e.message); }
+  }
   let deleted = 0;
   for (const r of remove) {
     if (r.kind === 'image' && r.filename && path.basename(r.filename) === r.filename) {

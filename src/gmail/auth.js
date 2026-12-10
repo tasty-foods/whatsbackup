@@ -5,12 +5,15 @@ const SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 
-async function readJson(response, limit = 1024 * 1024) {
+// onChunk is called for every piece of the answer that arrives, so a caller
+// can tell a slow download from a dead one.
+async function readJson(response, limit = 1024 * 1024, onChunk) {
   const declared = Number(response.headers?.get('content-length'));
   if (declared > limit) { await response.body?.cancel().catch(() => {}); throw new Error('Google returned more data than the import limit allows.'); }
   let size = 0; const chunks = [];
   if (response.body) {
     for await (const chunk of response.body) {
+      onChunk?.();
       size += chunk.length;
       if (size > limit) throw new Error('Google returned more data than the import limit allows.');
       chunks.push(Buffer.from(chunk));

@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises');
 const auth = require('./picker-auth');
 const lock = require('./lock');
 const { hashFile, mediaType } = require('./download');
+const { idleDeadline } = require('../gmail/idle-deadline');
 const API = 'https://photospicker.googleapis.com/v1';
 const MAX_ITEMS = 2000, MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const recordId = id => 'googlephotos_picker_' + crypto.createHash('sha256').update(id).digest('hex');
@@ -141,10 +142,15 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     const base = mediaUrl(item.mediaFile.baseUrl);
     if (base.search) throw new Error('Google returned an unexpected media URL format. Choose photos again.');
     let url = mediaUrl(base.href + (type === 'video' ? '=dv' : '=d')), response, refreshUsed = false;
-    const timeout = AbortSignal.any([signal, AbortSignal.timeout(Math.max(10000, cfg.DOWNLOAD_TIMEOUT_MS || 90000))]);
+    // The download timeout counts silence, not total time: a large video on a
+    // slow line keeps going for as long as data keeps arriving.
+    const idle = idleDeadline(Math.max(10000, cfg.DOWNLOAD_TIMEOUT_MS || 90000));
+    const timeout = AbortSignal.any([signal, idle.signal]);
+    try {
     for (let redirects = 0; redirects <= 5; redirects++) {
       const token = await access(timeout);
       response = await fetchImpl(url.href, { redirect: 'manual', headers: { Authorization: 'Bearer ' + token }, signal: timeout });
+      idle.touch();
       if (response.status === 401 && !refreshUsed) { await response.body?.cancel().catch(() => {}); await access(timeout, true); refreshUsed = true; redirects--; continue; }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const next = response.headers.get('location'); await response.body?.cancel().catch(() => {});
@@ -163,16 +169,24 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     let bytes = 0, head = Buffer.alloc(0); const hash = crypto.createHash('sha256');
     try {
       if (!response.body) throw new Error('Google returned an empty download.');
-      const measure = new Transform({ transform(chunk, encoding, done) { bytes += chunk.length; if (bytes > MAX_BYTES) return done(new Error('This file exceeds the 2 GB Picker download limit. Use Takeout.')); hash.update(chunk); if (head.length < 256) head = Buffer.concat([head, chunk.subarray(0, 256 - head.length)]); done(null, chunk); } });
+      const measure = new Transform({ transform(chunk, encoding, done) { idle.touch(); bytes += chunk.length; if (bytes > MAX_BYTES) return done(new Error('This file exceeds the 2 GB Picker download limit. Use Takeout.')); hash.update(chunk); if (head.length < 256) head = Buffer.concat([head, chunk.subarray(0, 256 - head.length)]); done(null, chunk); } });
       await pipeline(Readable.fromWeb(response.body), measure, nativeFs.createWriteStream(temporary, { flags: 'wx', mode: 0o600 }), { signal: timeout });
       if (!bytes || (declared > 0 && !response.headers.get('content-encoding') && declared !== bytes)) throw new Error('The selected file download was incomplete. Retry this selection.');
       if (/^\s*(?:<!doctype|<html|\{\s*"error")/i.test(head.toString()) || head.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) throw new Error('Google returned an error page or archive instead of selected media.');
       return { temporary, directory, size: bytes, hash: hash.digest('hex'), kind: type, mime: actualMime, ext };
     } catch (error) { await fs.unlink(temporary).catch(() => {}); throw error; }
+    } catch (error) {
+      // A stalled transfer says so in plain words, whatever layer noticed it.
+      if (idle.signal.aborted && !signal.aborted) throw idle.signal.reason;
+      throw error;
+    } finally { idle.clear(); }
   }
   async function importSelected() {
     if (state.busy || disconnecting) return { ok: false, error: 'Google Photos is already busy.' };
-    if (!selection?.ready || Date.now() >= selection.expiresAt) return { ok: false, error: 'Choose photos in Google Photos and finish the selection first.' };
+    // A selection that has expired cannot be read any more. Say so on the
+    // card and drop it, so the button offers a new selection.
+    if (selection?.ready && Date.now() >= selection.expiresAt) { state.lastError = 'This photo selection expired. Choose photos again.'; state.status = 'error'; await deleteSelection(); return { ok: false, expired: true, error: state.lastError }; }
+    if (!selection?.ready) return { ok: false, error: 'Choose photos in Google Photos and finish the selection first.' };
     const release = lock.acquire('picker-import'); if (!release) return { ok: false, error: 'Another Google Photos operation is running.' };
     state.busy = true; state.status = 'scanning'; state.lastError = null; controller = new AbortController(); const signal = controller.signal;
     const run = { method: 'picker', at: Date.now(), saved: 0, images: 0, videos: 0, skipped: 0, duplicates: 0, failed: 0, processed: 0, complete: false, cancelled: false, firstError: null, issues: [] };
@@ -189,7 +203,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
           pageToken = page.nextPageToken || ''; if (pageToken && (typeof pageToken !== 'string' || pages.has(pageToken))) throw new Error('Google repeated a selection page. Choose photos again.'); pages.add(pageToken);
         } while (pageToken);
         state.progress.selected = picked.length;
-        const aliases = await readAliases(), records = store.listRecords({}).filter(rec => rec.source === 'googlephotos'), byId = new Map(records.map(rec => [rec.id, rec])), byHash = new Map(records.filter(rec => rec.hash).map(rec => [rec.hash, rec]));
+        const aliases = await readAliases(), records = (typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({})).filter(rec => rec.source === 'googlephotos'), byId = new Map(records.map(rec => [rec.id, rec])), byHash = new Map(records.filter(rec => rec.hash).map(rec => [rec.hash, rec]));
         const hidden = store.hiddenIds?.() || new Set(); let failures = 0;
         for (const item of picked) {
           signal.throwIfAborted(); let prepared;
@@ -210,7 +224,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
               try { await fs.stat(target); if (await hashFile(target, signal) !== prepared.hash) throw new Error('A different archive file already uses this name. The existing file was kept.'); }
               catch (error) { if (error.code !== 'ENOENT') throw error; signal.throwIfAborted(); await fs.rename(prepared.temporary, target); }
               record = { id, ts, dateSource: Number.isFinite(parsed) ? 'googlephotos' : 'import', importedAt: Date.now(), source: 'googlephotos', dir: 'in', kind: prepared.kind, chat: 'Google Photos', number: '', filename, docName: safeName(item.mediaFile.filename), mimetype: prepared.mime, serve: '/media/' + (prepared.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename), size: prepared.size, caption: '', hash: prepared.hash, cloud: false, generated: false, importMethod: 'picker', googlePhotosMediaId: item.id, googlePhotosDownload: prepared.kind === 'video' ? 'high-quality-transcoded-video' : 'photo-without-location-metadata' };
-              if (store.addRecord(record)) { run.saved++; run[prepared.kind === 'video' ? 'videos' : 'images']++; try { noteNewMedia(record); } catch (_) {} }
+              if (store.addRecord(record)) { run.saved++; run[prepared.kind === 'video' ? 'videos' : 'images']++; try { noteNewMedia(record); } catch (_) {} try { nudgeBackup(record); } catch (_) {} }
               else run.skipped++;
               byId.set(id, record); byHash.set(prepared.hash, record);
             }
@@ -228,10 +242,20 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         state.status = run.complete ? 'linked' : 'error'; state.lastError = run.firstError;
         return { ok: run.complete, ...run };
       } catch (error) { run.cancelled = signal.aborted; if (!run.cancelled) { run.failed = Math.max(1, run.failed); run.firstError ||= error.message; state.lastError = error.message; } state.status = state.linked ? run.cancelled ? 'linked' : 'error' : 'unlinked'; return { ok: run.cancelled, error: run.cancelled ? undefined : error.message, ...run }; }
-      finally { run.finishedAt = Date.now(); state.lastRun = run; state.progress = null; state.busy = false; state.stopping = false; controller = null; release(); try { history.write('googlephotos-picker', run); } catch (_) {} if (run.saved) { try { nudgeBackup(); } catch (_) {} } }
+      finally { run.finishedAt = Date.now(); state.lastRun = run; state.progress = null; state.busy = false; state.stopping = false; controller = null; release(); try { history.write('googlephotos-picker', run); } catch (_) {} }
     })());
   }
-  async function cancel() { epoch++; state.stopping = true; oauth?.cancel(); controller?.abort(new Error('Google Photos import stopped. Completed files were kept.')); await Promise.allSettled([...work]); await Promise.allSettled([...saves]); await deleteSelection(); state.busy = false; state.stopping = false; state.status = state.linked ? 'linked' : 'unlinked'; return { ok: true }; }
+  // Stop during an import keeps the selection, so Import selection carries on
+  // with what is left; Stop (Cancel selection) when nothing is importing drops it.
+  async function cancel() {
+    const importing = !!controller && state.status === 'scanning';
+    epoch++; state.stopping = true; oauth?.cancel(); controller?.abort(new Error('Google Photos import stopped. Completed files were kept.'));
+    await Promise.allSettled([...work]); await Promise.allSettled([...saves]);
+    if (!importing) await deleteSelection();
+    state.busy = false; state.stopping = false;
+    state.status = importing && selection?.ready ? 'ready' : state.linked ? 'linked' : 'unlinked';
+    return { ok: true, keptSelection: importing && !!selection };
+  }
   async function disconnect() {
     disconnecting = true; epoch++; oauth?.cancel(); controller?.abort(new Error('Google Photos disconnected.'));
     await Promise.allSettled([...work, loading, refreshing].filter(Boolean)); await Promise.allSettled([...saves]);
@@ -245,6 +269,6 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   return { setVault, setClientSecret, init, shutdown, getState: status, beginConnect, createSession, checkSession, importSelected, cancel, disconnect };
 }
 let instance;
-const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: () => require('../backup').nudge() });
+const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record) });
 module.exports = { createConnector, mediaUrl, validPickerUri, recordId };
 for (const method of ['setVault', 'setClientSecret', 'init', 'shutdown', 'getState', 'beginConnect', 'createSession', 'checkSession', 'importSelected', 'cancel', 'disconnect']) module.exports[method] = (...args) => current()[method](...args);

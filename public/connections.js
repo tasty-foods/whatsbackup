@@ -61,7 +61,10 @@ window.Connections = (() => {
     $('gp-picker-import').onclick = event => action(event.currentTarget, () => post('/api/google-photos/picker/import'), 'gp-picker-status');
     $('gp-picker-check').onclick = event => action(event.currentTarget, () => post('/api/google-photos/picker/check'), 'gp-picker-status');
     $('gp-picker-stop').onclick = event => action(event.currentTarget, () => post('/api/google-photos/picker/cancel'), 'gp-picker-status');
-    $('gp-picker-disconnect').onclick = event => action(event.currentTarget, () => post('/api/google-photos/picker/disconnect'), 'gp-picker-status');
+    $('gp-picker-disconnect').onclick = event => {
+      if (!confirm('Disconnect Google Photos on this PC? The photos already saved stay. A selection you have not imported yet is dropped. To import again you would sign in with Google again.')) return;
+      action(event.currentTarget, () => post('/api/google-photos/picker/disconnect'), 'gp-picker-status');
+    };
     $('gp-takeout-pick').onclick = event => action(event.currentTarget, async () => {
       if (!desktop?.pickFolder) throw new Error('Paste the extracted folder path above, or use Choose folder in the updated desktop app.');
       const folder = await desktop.pickFolder({ title: 'Choose extracted Google Photos Takeout folder', defaultPath: $('gp-takeout-folder').value || undefined });
@@ -71,8 +74,10 @@ window.Connections = (() => {
       let folder = $('gp-takeout-folder').value.trim();
       if (!folder && desktop?.pickFolder) { folder = await desktop.pickFolder({ title: 'Choose extracted Google Photos Takeout folder' }); if (folder) $('gp-takeout-folder').value = folder; }
       if (!folder) throw new Error('Choose the extracted Google Photos folder first. ZIP files must be extracted before import.');
-      await post('/api/google-photos/import-folder', { folder });
+      // The engine answers as soon as the folder checks out and keeps reading in
+      // the background; progress then comes from the state poll.
       note('gp-takeout-status', 'Reading your exported files…');
+      await post('/api/google-photos/import-folder', { folder });
     }, 'gp-takeout-status');
     $('gp-takeout-stop').onclick = event => action(event.currentTarget, () => post('/api/google-photos/cancel'), 'gp-takeout-status');
   }
@@ -80,10 +85,10 @@ window.Connections = (() => {
   function setupGmail() {
     const cloud = $('cloud-sec'); if (!cloud) return;
     const host = document.createElement('section'); host.id = 'gmail-sec'; host.className = 'sec'; host.setAttribute('aria-label', 'Gmail attachment import');
-    host.innerHTML = `<div class="sec-title">Gmail attachments</div>
+    host.innerHTML = `<h3 class="sec-title">Gmail attachments</h3>
       <p class="muted small">Find attachments in Gmail and save their original files in this archive, with sender, subject and date. Google’s read-only Gmail permission lets this app read mail. It cannot send, change or delete messages.</p>
       <p id="gmail-status" role="status" aria-live="polite" class="muted small">Checking Gmail connection…</p><p id="gmail-last" class="muted small"></p>
-      <div class="row wrap"><button id="gmail-connect" class="btn primary" type="button">Connect Gmail…</button><button id="gmail-sync" class="btn" type="button">Import attachments</button><button id="gmail-stop" class="btn hidden" type="button">Stop import</button><button id="gmail-disconnect" class="btn danger" type="button">Disconnect Gmail</button></div>
+      <div class="row wrap"><button id="gmail-connect" class="btn primary" type="button">Connect Gmail…</button><button id="gmail-sync" class="btn" type="button">Import attachments</button><button id="gmail-stop" class="btn hidden" type="button">Stop import</button><button id="gmail-retry-skipped" class="btn hidden" type="button">Retry skipped emails</button><button id="gmail-disconnect" class="btn danger" type="button">Disconnect Gmail</button></div>
       <details id="gmail-setup"><summary>Google connection setup · shared Desktop OAuth client</summary>
         <p class="muted small">A real Google Desktop OAuth client is required. This app has no shared client ID. Your Google sign-in opens in your normal browser; your password stays with Google.</p>
         <ol class="muted small"><li>Create or select a Google Cloud project. Enable <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener">Gmail API</a> for mail attachments and <a href="https://console.cloud.google.com/apis/library/photospicker.googleapis.com" target="_blank" rel="noopener">Google Photos Picker API</a> for photo selections.</li><li>Configure the OAuth consent screen. If the app is in testing, add your own Google account as a test user.</li><li>Create an OAuth client of type <b>Desktop app</b>. Copy its client ID and optional client secret below.</li><li>Save the client, then choose Connect Gmail or Connect Google Photos. Each service asks for its own permission and keeps a separate connection.</li></ol>
@@ -93,10 +98,10 @@ window.Connections = (() => {
         <div class="row wrap"><button id="gmail-save-client" class="btn" type="button">Save Google client</button><span id="gmail-client-note" class="muted small" role="status"></span></div>
         <p class="muted small">Client secrets and Google tokens are encrypted in Windows storage. They are not saved in browser storage.</p>
       </details>
-      <div class="sec-title" style="margin-top:18px;font-size:12px">What to import</div>
+      <h4 class="sec-title minor">What to import</h4>
       <label class="lbl" for="gmail-query">Gmail search</label><div class="row"><input id="gmail-query" class="txt" style="width:100%;min-width:0" value="has:attachment" placeholder="has:attachment newer_than:1y" maxlength="3000"></div>
       <p class="muted small">Use Gmail search to narrow the import, for example <code>has:attachment filename:pdf</code>. Each saved file retains its message provenance.</p>
-      <div class="row wrap"><label class="muted small" for="gmail-max-size">Largest attachment (MB) <input id="gmail-max-size" class="num" type="number" min="1" max="1000" value="25"></label><label class="muted small" for="gmail-max-messages">Messages per run <input id="gmail-max-messages" class="num" type="number" min="1" max="10000" value="500"></label></div>
+      <div class="row wrap"><label class="muted small" for="gmail-max-size">Largest attachment (MB) <input id="gmail-max-size" class="num" type="number" min="1" max="100" value="25"></label><label class="muted small" for="gmail-max-messages">Messages per run <input id="gmail-max-messages" class="num" type="number" min="1" max="5000" value="500"></label></div>
       <label class="row toggle"><input id="gmail-enabled" type="checkbox"><span class="switch"></span><span>Enable scheduled Gmail imports</span></label>
       <div class="row wrap"><label class="muted small" for="gmail-sync-minutes">Import every <select id="gmail-sync-minutes" class="txt"><option value="0">Only when I click</option><option value="15">15 minutes</option><option value="60">Hour</option><option value="360">6 hours</option><option value="1440">Day</option></select></label><button id="gmail-save-options" class="btn" type="button">Save Gmail options</button></div>
       <p id="gmail-options-note" class="muted small" role="status"></p><p id="gmail-count" class="muted small"></p>`;
@@ -118,16 +123,23 @@ window.Connections = (() => {
     }, 'gmail-status');
     $('gmail-sync').onclick = event => action(event.currentTarget, () => post('/api/gmail/sync'), 'gmail-status');
     $('gmail-stop').onclick = event => action(event.currentTarget, () => post('/api/gmail/cancel'), 'gmail-status');
-    $('gmail-disconnect').onclick = event => action(event.currentTarget, () => post('/api/gmail/disconnect'), 'gmail-status');
+    // Emails that failed on every try are set aside so the rest can be read;
+    // this queues them once more.
+    $('gmail-retry-skipped').onclick = event => action(event.currentTarget, () => post('/api/gmail/retry-skipped'), 'gmail-status');
+    $('gmail-disconnect').onclick = event => {
+      if (!confirm('Disconnect Gmail on this PC? The attachments already saved stay. To import again you would sign in with Google again.')) return;
+      action(event.currentTarget, () => post('/api/gmail/disconnect'), 'gmail-status');
+    };
     $('gmail-save-options').onclick = event => action(event.currentTarget, saveGmailOptions, 'gmail-options-note');
   }
 
   async function saveGmailOptions() {
     const body = { gmailEnabled: $('gmail-enabled').checked, gmailQuery: $('gmail-query').value.trim(), gmailSyncMinutes: Number($('gmail-sync-minutes').value), gmailMaxAttachmentMB: Number($('gmail-max-size').value), gmailMaxMessagesPerSync: Number($('gmail-max-messages').value) };
     if (!body.gmailQuery) throw new Error('Enter a Gmail search, such as has:attachment.');
-    if (!Number.isInteger(body.gmailMaxAttachmentMB) || body.gmailMaxAttachmentMB < 1 || body.gmailMaxAttachmentMB > 1000 || !Number.isInteger(body.gmailMaxMessagesPerSync) || body.gmailMaxMessagesPerSync < 1 || body.gmailMaxMessagesPerSync > 10000) throw new Error('Use 1–1,000 MB and 1–10,000 messages per run.');
-    const result = await post('/api/settings', body);
-    if (result.rejected?.some(key => key.startsWith('gmail'))) throw new Error('One Gmail option was rejected. Check the limits and try again.');
+    if (!Number.isInteger(body.gmailMaxAttachmentMB) || body.gmailMaxAttachmentMB < 1 || body.gmailMaxAttachmentMB > 100 || !Number.isInteger(body.gmailMaxMessagesPerSync) || body.gmailMaxMessagesPerSync < 1 || body.gmailMaxMessagesPerSync > 5000) throw new Error('Use 1 - 100 MB and 1 - 5,000 messages per run.');
+    // requestJson throws when the engine refused a key; the others were saved.
+    try { await post('/api/settings', body); }
+    catch (error) { throw new Error(/not saved: .*gmail/i.test(error.message) ? 'One Gmail option was not accepted; the other options were saved. Check the limits and try again.' : error.message); }
     gmailDirty = false; note('gmail-options-note', 'Gmail options saved.');
   }
 
@@ -140,11 +152,14 @@ window.Connections = (() => {
     else if (run?.method === 'takeout') note('gp-takeout-status', run.cancelled ? 'Import stopped. Saved files were kept; import this folder again to continue.' : run.complete ? 'Export imported. Choose another exported folder whenever you want to add more.' : 'Export import incomplete. Retry to add the remaining files.');
     else note('gp-takeout-status', state.hasSavedSession && !state.connectionVerified ? 'A browser session is saved, but its connection has not been verified. Importing a Takeout export does not need that session.' : 'Ready to import your extracted Google Photos export.');
     const bits = run ? [`${run.method === 'takeout' ? 'Export' : 'Browser'} import: ${run.saved || 0} saved · ${run.skipped || 0} already saved · ${run.failed || 0} failed`, date(run.finishedAt || run.at)] : [];
+    // Files the import could not read are named, so the owner can find them.
+    const issues = run?.method === 'takeout' && Array.isArray(run.issues) ? run.issues : [];
+    if (issues.length) bits.push(`${issues.length === 1 ? 'This file' : 'These files'} could not be read: ${issues.slice(0, 5).map(issue => issue.name || issue).join(', ')}${issues.length > 5 ? ` and ${issues.length - 5} more` : ''}`);
     note('gp-takeout-last', bits.filter(Boolean).join(' · '));
     for (const id of ['gp-takeout-pick', 'gp-takeout-import']) $(id).disabled = !!state.busy || !!latestPicker?.busy || $(id).dataset.working === 'true';
     $('gp-takeout-stop').classList.toggle('hidden', !state.busy); $('gp-takeout-stop').disabled = !!state.stopping;
     $('gp-takeout-stop').textContent = state.status === 'connecting' ? 'Cancel sign-in' : 'Stop import';
-    if (run?.finishedAt && !state.busy && run.finishedAt !== lastPhotosImport) { lastPhotosImport = run.finishedAt; if (run.saved) { loadItems(true); fillSourceWhere(); } }
+    if (run?.finishedAt && !state.busy && run.finishedAt !== lastPhotosImport) { lastPhotosImport = run.finishedAt; if (run.saved) fillSourceWhere(); }
   }
 
   function renderPicker(state, legacy = {}) {
@@ -164,7 +179,7 @@ window.Connections = (() => {
     $('gp-picker-stop').textContent = state.status === 'connecting' ? 'Cancel sign-in' : state.status === 'scanning' ? 'Stop import' : 'Cancel selection';
     $('gp-picker-check').classList.toggle('hidden', !session || session.ready); $('gp-picker-check').disabled = !!state.busy || !!legacy.busy;
     note('gp-picker-last', run ? `${run.saved || 0} saved · ${run.duplicates || 0} duplicate files · ${run.failed || 0} failed · ${date(run.finishedAt || run.at)}${run.cancelled ? ' · stopped, completed files kept' : ''}` : 'No Google Photos Picker import completed yet.');
-    if (run?.finishedAt && !state.busy && run.finishedAt !== lastPickerImport) { lastPickerImport = run.finishedAt; if (run.saved) { loadItems(true); fillSourceWhere(); } }
+    if (run?.finishedAt && !state.busy && run.finishedAt !== lastPickerImport) { lastPickerImport = run.finishedAt; if (run.saved) fillSourceWhere(); }
   }
 
   function renderGmail(state) {
@@ -174,14 +189,17 @@ window.Connections = (() => {
       : state.lastError ? state.lastError : state.linked ? `Connected${state.account ? ' as ' + state.account : ''}. Read-only access.` : !state.configured ? 'Setup required: add your Google Desktop OAuth client, then connect Gmail.' : 'Google client saved. Choose Connect Gmail to grant read-only access.';
     note('gmail-status', text, !!state.lastError && !state.busy);
     const last = run ? `${run.saved || 0} attachments saved · ${run.duplicates || 0} duplicates · ${run.skipped || 0} skipped · ${run.failed || 0} failed · ${date(run.finishedAt || run.at)}${run.cancelled ? ' · stopped, completed files kept' : run.complete === false ? ' · incomplete' : ''}` : 'No attachment import completed yet.';
-    note('gmail-last', last + (state.nextScanAt && !state.busy ? ' · next import ' + date(state.nextScanAt) : ''));
+    const skippedEmails = Number(state.skippedEmails) || 0;
+    note('gmail-last', last + (state.nextScanAt && !state.busy ? ' · next import ' + date(state.nextScanAt) : '') + (skippedEmails ? ` · ${skippedEmails.toLocaleString()} ${skippedEmails === 1 ? 'email was' : 'emails were'} skipped after failing on every try` : ''));
+    $('gmail-retry-skipped').classList.toggle('hidden', !skippedEmails);
+    $('gmail-retry-skipped').disabled = !!state.busy || !state.linked || $('gmail-retry-skipped').dataset.working === 'true';
     $('gmail-connect').disabled = !!state.busy || !state.configured || $('gmail-connect').dataset.working === 'true';
     $('gmail-sync').disabled = !!state.busy || !state.linked || $('gmail-sync').dataset.working === 'true';
     $('gmail-disconnect').disabled = !!state.busy || !state.linked || $('gmail-disconnect').dataset.working === 'true';
     $('gmail-stop').classList.toggle('hidden', !state.busy); $('gmail-stop').disabled = !!state.stopping;
     $('gmail-stop').textContent = state.status === 'connecting' ? 'Cancel sign-in' : 'Stop import';
     if (!state.configured) $('gmail-setup').open = true;
-    if (run?.finishedAt && !state.busy && run.finishedAt !== lastGmailImport) { lastGmailImport = run.finishedAt; if (run.saved) { loadItems(true); fillSourceWhere(); refreshCounts(); } }
+    if (run?.finishedAt && !state.busy && run.finishedAt !== lastGmailImport) { lastGmailImport = run.finishedAt; if (run.saved) { fillSourceWhere(); refreshCounts(); } }
   }
 
   async function refreshCounts() {

@@ -65,5 +65,21 @@ test('clearing everything removes every record and each local image, and says so
   assert.deepEqual(h.onDisk(), []);
   assert.equal(h.store.listRecords({}).length, 0);
   assert.equal(h.store.has('a'), false);
+  // The index as it was is kept beside it.
+  const kept = fs.readdirSync(path.join(h.root, 'data')).filter((f) => /^index\.before-reset-\d+\.ndjson$/.test(f));
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(h.root, 'data', kept[0]), 'utf8').split('\n').filter(Boolean).length, 3);
+  h.done();
+});
+
+test('removing the samples works on what is loaded and never re-reads the index on the running engine', () => {
+  const h = freshHome([rec('a'), rec('sample_1', { sample: true })], ['sample_1.jpg']);
+  const real = fs.readFileSync;
+  fs.readFileSync = (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(h.index)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return real(file, ...rest);
+  };
+  try { assert.deepEqual(h.maintenance.clearGallery(), { removed: 1, deleted: 1, kept: 1 }); } finally { fs.readFileSync = real; }
+  assert.deepEqual(h.onDisk(), ['a']);
   h.done();
 });

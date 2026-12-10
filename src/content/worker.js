@@ -10,7 +10,9 @@ const PreviewFormat = require('../../public/preview-format');
 sharp.concurrency(1);
 sharp.cache({ memory: 24, files: 0, items: 30 });
 const LIMIT = 200000;
+const { WORKBOOKS } = require('./formats');
 const officeFormats = new Set(['.docx', '.docm', '.xlsx', '.pptx', '.pptm', '.odt', '.ods', '.odp']);
+const coded = (message, code) => Object.assign(new Error(message), { code });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const image = async (bytes, edge = 1280) => ({ mediaType: 'image/jpeg', data: (await sharp(bytes, { limitInputPixels: 80000000 }).rotate().resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString('base64') });
 const xmlText = s => s.replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
@@ -19,7 +21,7 @@ function ffmpeg(args, timeout = 30000) {
   return new Promise((resolve, reject) => {
     execFile(require('ffmpeg-static'), ['-hide_banner', '-nostdin', ...args], { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' }, (error, stdout, stderr) => {
       // Probing with ffmpeg -i intentionally exits 1, with duration on stderr.
-      if (error) return reject(Object.assign(new Error(error.killed ? 'Video reading timed out. Check that the file is available offline.' : 'This video could not be decoded.'), { detail: String(stderr).slice(-400) }));
+      if (error) return reject(Object.assign(new Error(error.killed ? 'Video reading timed out. Check that the file is available offline.' : 'This video could not be decoded.'), { detail: String(stderr).slice(-400) }, error.killed ? { code: 'FILE_UNAVAILABLE' } : {}));
       resolve({ stdout, stderr: String(stderr) });
     });
   });
@@ -39,7 +41,8 @@ async function resolveFile(dirs, filename) {
     const file = path.join(dir, filename);
     try { if ((await fs.stat(file)).isFile()) return file; } catch (_) {}
   }
-  throw new Error('File is missing or its drive is disconnected.');
+  // Coded so the AI queue can tell "not here now" from "cannot be read".
+  throw coded('File is missing or its drive is disconnected.', 'MISSING');
 }
 
 async function withPdf(bytes, read) {
@@ -112,12 +115,24 @@ async function extract(task) {
     const seconds = await duration(file);
     const count = Math.min(task.frames || 6, Math.max(1, Math.ceil(seconds / 2)));
     const frames = [];
+    const grab = (at) => ffmpeg(['-threads', '1', '-ss', String(at), '-i', file, '-frames:v', '1', '-an', '-vf', 'scale=960:960:force_original_aspect_ratio=decrease', '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
     for (let i = 0; i < count; i++) {
-      const at = Math.max(0, Math.min(seconds - .15, count === 1 ? 0 : .2 + (seconds - .4) * i / (count - 1)));
-      const r = await ffmpeg(['-threads', '1', '-ss', String(at), '-i', file, '-frames:v', '1', '-an', '-vf', 'scale=960:960:force_original_aspect_ratio=decrease', '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
-      frames.push({ seconds: Math.round(at * 10) / 10, mediaType: 'image/jpeg', data: r.stdout.toString('base64') });
-      if (i === 0 && task.poster) { await fs.mkdir(path.dirname(task.poster), { recursive: true }); await fs.writeFile(task.poster, await sharp(r.stdout).resize({ width: 440, height: 440, fit: 'inside' }).jpeg({ quality: 72 }).toBuffer()); }
+      let at = Math.max(0, Math.min(seconds - .15, count === 1 ? 0 : .2 + (seconds - .4) * i / (count - 1)));
+      let r = await grab(at);
+      // A seek past the last picture of a clip gives nothing back. Half a
+      // second earlier usually has one; otherwise this moment is left out
+      // rather than sent to the AI as an empty picture, which it refuses.
+      if (!r.stdout || !r.stdout.length) {
+        at = Math.max(0, at - .5);
+        r = await grab(at);
+        if (!r.stdout || !r.stdout.length) continue;
+      }
+      const seconds1 = Math.round(at * 10) / 10;
+      if (frames.some((f) => f.seconds === seconds1)) continue;
+      frames.push({ seconds: seconds1, mediaType: 'image/jpeg', data: r.stdout.toString('base64') });
+      if (frames.length === 1 && task.poster) { await fs.mkdir(path.dirname(task.poster), { recursive: true }); await fs.writeFile(task.poster, await sharp(r.stdout).resize({ width: 440, height: 440, fit: 'inside' }).jpeg({ quality: 72 }).toBuffer()); }
     }
+    if (!frames.length) throw new Error('This video could not be decoded.');
     return { hash: hash(`${stat.size}:${stat.mtimeMs}:${count}`), duration: seconds, frames };
   }
   const ext = '.' + (PreviewFormat.extension(task) || '');
@@ -125,7 +140,7 @@ async function extract(task) {
   const isPdf = ext === '.pdf' || task.mimetype === 'application/pdf';
   const sizeLimitMB = isPdf ? 200 : 50;
   const plainPreview = preview && PreviewFormat.of(task) === 'text' && !officeFormats.has(ext);
-  if (!plainPreview && stat.size > sizeLimitMB * 1024 * 1024) throw new Error(`File exceeds the ${sizeLimitMB} MB reading limit.`);
+  if (!plainPreview && stat.size > sizeLimitMB * 1024 * 1024) throw coded(`File exceeds the ${sizeLimitMB} MB reading limit.`, 'TOO_LARGE');
   const bytes = plainPreview ? await readPrefix(file, Math.min(stat.size, task.compact ? 32768 : LIMIT * 4)) : await fs.readFile(file);
   if (preview && PreviewFormat.of(task) === 'sheet') return require('./sheet-preview').sheetPreview(bytes, ext.slice(1), task.compact);
   if (task.kind === 'image') return { hash: hash(bytes), image: await image(bytes) };
@@ -161,7 +176,7 @@ async function extract(task) {
         || (preview && isCover(entry.name) && entry.originalSize <= 4 * 1024 * 1024);
       if (!wanted) return false;
       expanded += entry.originalSize;
-      if (expanded > 30 * 1024 * 1024) throw new Error('Document is too large to unpack safely.');
+      if (expanded > 30 * 1024 * 1024) throw coded('Document is too large to unpack safely.', 'TOO_LARGE');
       return true;
     } });
     if (ext === '.xlsx') {
@@ -194,13 +209,23 @@ async function extract(task) {
         catch { /* Some Office covers use an image codec unavailable on this PC. */ }
       }
     }
+  } else if (WORKBOOKS.has(ext.slice(1))) {
+    // Older and binary Excel workbooks: the same bounded reader the preview uses.
+    const sheet = require('./sheet-preview').sheetPreview(bytes, ext.slice(1), false);
+    let total = 0;
+    for (const c of sheet.chunks) {
+      const text = c.rows.map(row => row.join(' | ')).join('\n').slice(0, LIMIT - total);
+      chunks.push({ section: 'Sheet ' + c.section, text }); total += text.length;
+      if (total >= LIMIT) break;
+    }
+    truncated = !!sheet.truncated || total >= LIMIT;
   } else if (PreviewFormat.of(task) === 'text' || ext === '.csv' || ext === '.tsv') {
     let text = bytes.toString(bytes[0] === 255 && bytes[1] === 254 ? 'utf16le' : 'utf8');
     if (['.html', '.htm', '.xml'].includes(ext)) text = xmlText(text.replace(/<script[\s\S]*?<\/script>/gi, ''));
     if (ext === '.rtf') text = text.replace(/\\[a-z]+-?\d* ?|[{}]/gi, ' ');
     truncated = bytes.length < stat.size || text.length > LIMIT;
     chunks.push({ text: text.slice(0, LIMIT) });
-  } else throw new Error('Unsupported document format. Use PDF, DOCX, XLSX, PPTX, OpenDocument or a text file.');
+  } else throw coded('Unsupported document format. Use PDF, DOCX, XLSX, PPTX, OpenDocument or a text file.', 'UNSUPPORTED');
   if (preview) {
     if (!task.compact) return { chunks: chunks.filter(c => c.text.trim()), cover, truncated };
     const chunk = chunks.find(c => c.text.trim());
@@ -213,5 +238,5 @@ parentPort.on('message', async task => {
   try {
     const result = task.action === 'thumbnail' ? await thumbnail(task) : await extract(task);
     parentPort.postMessage({ id: task.id, result });
-  } catch (e) { parentPort.postMessage({ id: task.id, error: e.message }); }
+  } catch (e) { parentPort.postMessage({ id: task.id, error: e.message, ...(e && typeof e.code === 'string' ? { code: e.code } : {}) }); }
 });

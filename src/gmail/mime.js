@@ -28,23 +28,47 @@ function attachments(payload) {
   }
   return out;
 }
+// The picture and video extensions the dashboard shows as media. A file in
+// the pictures or videos folder is opened by its extension, so only a name
+// that ends in one of these may be stored there.
+const IMAGE_EXT = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.bmp'];
+const VIDEO_EXT = ['.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.3gp'];
+const AUDIO_EXT = ['.mp3', '.wav', '.ogg', '.m4a', '.flac'];
+// The extension that belongs to a declared picture or video type. The type is
+// the sender's text, so these tables have no inherited keys to match by accident.
+const table = entries => Object.assign(Object.create(null), entries);
+const MEDIA_EXT = table({ 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/pjpeg': '.jpg', 'image/png': '.png', 'image/x-png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/heic': '.heic', 'image/heif': '.heif', 'image/avif': '.avif', 'image/tiff': '.tif', 'image/bmp': '.bmp', 'image/x-ms-bmp': '.bmp', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/x-m4v': '.m4v', 'video/webm': '.webm', 'video/x-msvideo': '.avi', 'video/x-matroska': '.mkv', 'video/3gpp': '.3gp' });
+const OTHER_EXT = table({ 'audio/mpeg': '.mp3', 'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip' });
 function extensionFor(mime) {
-  return ({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/heic': '.heic', 'image/heif': '.heif', 'image/avif': '.avif', 'image/tiff': '.tif', 'image/bmp': '.bmp', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'audio/mpeg': '.mp3', 'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip' })[mime] || '.bin';
+  return MEDIA_EXT[mime] || OTHER_EXT[mime] || '.bin';
 }
+// Cut by whole characters. Cutting an emoji in half leaves a name that cannot
+// be turned into a web address, and that email then fails on every run.
+const wellFormed = value => typeof value.toWellFormed === 'function' ? value.toWellFormed() : value.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+const clip = (value, length) => Array.from(value).slice(0, length).join('');
 function safeName(value, mime) {
-  let name = path.posix.basename(String(value || '').replace(/\\/g, '/')).replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').replace(/[ .]+$/g, '').trim();
+  let name = path.posix.basename(wellFormed(String(value || '')).replace(/\\/g, '/')).replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').replace(/[ .]+$/g, '').trim();
   if (!name || /^\.+$/.test(name)) name = 'attachment' + extensionFor(mime);
   if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = '_' + name;
-  const ext = path.extname(name).slice(0, 16); name = path.basename(name, path.extname(name)).slice(0, 90) + ext;
-  // Store executable attachments as inert downloads. Never launch/import code.
-  if (/\.(exe|com|bat|cmd|ps1|vbs|js|msi|scr|lnk|url|hta)$/i.test(name)) name += '.download';
+  const ext = clip(path.extname(name), 16); name = clip(path.basename(name, path.extname(name)), 90) + ext;
+  // Store attachments that run on a double-click as inert downloads. Never launch/import code.
+  if (/\.(exe|com|scr|pif|bat|cmd|ps1|vbs|vbe|js|jse|wsf|wsh|hta|msi|msp|msix|appx|appinstaller|lnk|url|scf|reg|cpl|msc|jar|chm|iso|img|vhd|vhdx)$/i.test(name)) name += '.download';
+  // The sender chooses both the type and the name. A part sent as a picture
+  // or a video but named offer.html would sit in the pictures folder and open
+  // as a web page. Its name gets the extension of the type it claims
+  // (offer.html.png), so it can only ever be shown as that picture or video.
+  const media = MEDIA_EXT[mime], last = path.extname(name).toLowerCase();
+  if (media && !IMAGE_EXT.includes(last) && !VIDEO_EXT.includes(last)) name += media;
   return name;
 }
+// Pictures and videos go by the extension of the stored name alone, never by
+// the type the sender declared (see safeName). Anything else is a document,
+// kept in the files folder, which is only ever handed out as a download.
 function mediaKind(mime, filename) {
   const ext = path.extname(filename).toLowerCase();
-  if (/^image\//.test(mime) && !['image/svg+xml', 'image/svg'].includes(mime) || ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.bmp'].includes(ext)) return 'image';
-  if (/^video\//.test(mime) || ['.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv', '.3gp'].includes(ext)) return 'video';
-  if (/^audio\//.test(mime) || ['.mp3', '.wav', '.ogg', '.m4a', '.flac'].includes(ext)) return 'audio';
+  if (IMAGE_EXT.includes(ext)) return 'image';
+  if (VIDEO_EXT.includes(ext)) return 'video';
+  if (/^audio\//.test(mime) || AUDIO_EXT.includes(ext)) return 'audio';
   return 'document';
 }
 const recordId = (account, messageId, partId) => 'gmail_' + crypto.createHash('sha256').update([account.toLowerCase(), messageId, partId].join('\0')).digest('hex');

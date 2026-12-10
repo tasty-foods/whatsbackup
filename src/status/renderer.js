@@ -6,8 +6,8 @@
 // typographic control, no new dependency, and the same card is the history
 // thumbnail, so what you see later is exactly what went out.
 //
-// The same hidden browser answers "how long is this video" — a <video> tag
-// reads the metadata, which spares us shipping ffmpeg for one number.
+// "How long is this video" is answered by ffmpeg (see ./probe.js): a blank
+// browser page is not allowed to open a file from disk.
 const fs = require('fs');
 const path = require('path');
 const cfg = require('../config');
@@ -60,12 +60,19 @@ const TEMPLATES = {
 };
 const TEMPLATE_NAMES = Object.keys(TEMPLATES);
 
-let previewBrowser = null, previewStarting = null, previewUsers = 0, previewIdle = null;
-async function withPage(fn) {
-  let browser = wa.getBrowser();
-  const ownBrowser = !browser;
-  if (ownBrowser) {
-    clearTimeout(previewIdle); previewUsers++;
+let previewBrowser = null, previewStarting = null, previewUsers = 0, previewIdle = null, stopped = false;
+const connected = (b) => {
+  try { return !!b && (b.connected ?? (typeof b.isConnected === 'function' ? b.isConnected() : true)); }
+  catch (_) { return false; }
+};
+
+// A page in the small browser this module starts for itself when WhatsApp's
+// is not there to borrow. It closes again after 15 idle seconds.
+async function withOwnPage(fn) {
+  if (stopped) throw new Error('The app is closing.');
+  clearTimeout(previewIdle); previewUsers++;
+  let page;
+  try {
     try {
       if (!previewBrowser) {
         previewStarting ||= require('puppeteer').launch({ headless: true, ...(cfg.CHROME_PATH ? { executablePath: cfg.CHROME_PATH } : {}) }).then(b => {
@@ -73,18 +80,56 @@ async function withPage(fn) {
         }).finally(() => { previewStarting = null; });
         await previewStarting;
       }
-      browser = previewBrowser;
-    } catch (e) { previewUsers--; throw new Error('The local preview renderer could not start. Restart the desktop app. ' + e.message); }
-  }
-  let page;
-  try { page = await browser.newPage(); return await fn(page); }
-  finally {
+      if (stopped || !previewBrowser) throw new Error(stopped ? 'The app is closing.' : 'It closed again at once.');
+    } catch (e) { throw new Error('The local preview renderer could not start. Restart the desktop app. ' + e.message); }
+    page = await previewBrowser.newPage();
+    return await fn(page);
+  } finally {
     try { await page?.close(); } catch (_) {}
-    if (ownBrowser && --previewUsers === 0) {
+    if (--previewUsers === 0 && !stopped) {
       previewIdle = setTimeout(() => { const b = previewBrowser; previewBrowser = null; b?.close().catch(() => {}); }, 15000);
       previewIdle.unref?.();
     }
   }
+}
+
+// Borrows WhatsApp's browser when it is up, which saves starting a second
+// one. While WhatsApp is reconnecting that browser can vanish under us, so a
+// page that will not open, or a render cut off because the browser went away,
+// is done again in our own browser instead of failing.
+async function withPage(fn) {
+  let borrowed = null;
+  try { borrowed = typeof wa.getBrowser === 'function' ? wa.getBrowser() : null; } catch (_) {}
+  if (borrowed && connected(borrowed)) {
+    let page = null;
+    try { page = await borrowed.newPage(); return await fn(page); }
+    catch (e) { if (page && connected(borrowed)) throw e; }   // the render itself failed: say so
+    finally { try { await page?.close(); } catch (_) {} }
+  }
+  return withOwnPage(fn);
+}
+
+// Called when the app is closing: stops the idle timer and closes the preview
+// browser if this module started one (the browser borrowed from WhatsApp is
+// closed by its owner). Safe to call twice, never throws, done within 8 s.
+async function shutdown() {
+  stopped = true;
+  clearTimeout(previewIdle); previewIdle = null;
+  const settle = (p, ms) => new Promise((resolve) => {
+    const t = setTimeout(() => resolve('timeout'), ms); t.unref?.();
+    Promise.resolve(p).then(() => { clearTimeout(t); resolve('ok'); }, () => { clearTimeout(t); resolve('failed'); });
+  });
+  try {
+    const starting = previewStarting;
+    if (!previewBrowser && starting && await settle(starting, 3000) === 'timeout') {
+      starting.then((b) => b.close()).catch(() => {});   // still starting: close it the moment it is up
+    }
+    const b = previewBrowser; previewBrowser = null;
+    if (!b) return;
+    let how = 'failed';
+    try { how = await settle(b.close(), 4500); } catch (_) {}
+    if (how !== 'ok') { try { b.process()?.kill(); } catch (_) {} }
+  } catch (_) {}
 }
 
 // Renders one card and returns its file path (kept under data/status — these
@@ -101,35 +146,27 @@ async function renderCard(text, template, foot) {
   return file;
 }
 
-// Duration and dimensions, read the way a browser reads them.
-async function probeVideo(filePath) {
-  return withPage(async (page) => {
-    const url = 'file:///' + filePath.replace(/\\/g, '/');
-    await page.setContent('<video id="v" preload="metadata"></video>');
-    return page.evaluate((src) => new Promise((resolve) => {
-      const v = document.getElementById('v');
-      const done = (ok) => resolve(ok
-        ? { ok: true, duration: v.duration, width: v.videoWidth, height: v.videoHeight }
-        : { ok: false });
-      v.onloadedmetadata = () => done(true);
-      v.onerror = () => done(false);
-      setTimeout(() => done(false), 15000);
-      v.src = src;
-    }), url);
-  });
-}
+// Duration and dimensions of a video. Kept under this name for callers; the
+// work is done by ffmpeg in ./probe.js.
+const probeVideo = (filePath) => require('./probe').probeVideo(filePath);
 
 // A copy for the history thumbnail, so the log survives the original being
 // consumed from a folder or deleted. Big videos are referenced, not copied.
+// Only pictures and videos are ever copied: this folder is shown in the
+// dashboard, and no other kind of file has a reason to land in it.
+const KEEP_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.mov', '.3gp']);
 function keepForHistory(filePath) {
   try {
+    const ext = path.extname(String(filePath)).toLowerCase();
+    if (!KEEP_EXT.has(ext)) return null;
     const st = fs.statSync(filePath);
-    if (st.size > 30 * 1024 * 1024) return null;
+    if (!st.isFile() || st.size > 30 * 1024 * 1024) return null;
     fs.mkdirSync(STATUS_DIR, { recursive: true });
-    const name = `hist-${Date.now()}-${path.basename(filePath).replace(/[^A-Za-z0-9._-]/g, '_')}`;
+    const stem = path.basename(String(filePath), path.extname(String(filePath))).replace(/[^A-Za-z0-9._-]/g, '_');
+    const name = `hist-${Date.now()}-${stem}${ext}`;
     fs.copyFileSync(filePath, path.join(STATUS_DIR, name));
     return name;
   } catch (_) { return null; }
 }
 
-module.exports = { renderCard, probeVideo, keepForHistory, TEMPLATE_NAMES, STATUS_DIR };
+module.exports = { renderCard, probeVideo, keepForHistory, shutdown, TEMPLATE_NAMES, STATUS_DIR };

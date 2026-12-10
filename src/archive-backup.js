@@ -10,7 +10,7 @@
 // When "Keep a copy of conversations in the cloud folder" is on, once a day:
 //   <cloud folder>/Archive data/conversations.db   (+ conversations.previous.db)
 //   <cloud folder>/Archive data/index.ndjson       (+ index.previous.ndjson)
-//   <cloud folder>/Archive data/library.json, quarantine.json
+//   <cloud folder>/Archive data/library.json, quarantine.json, quarantine-manifest.ndjson
 //   <cloud folder>/Archive data/READ ME.txt
 // Off by default: message text leaves this PC only when asked to. Settings
 // are never copied (they hold the encrypted keys, which only this PC can read).
@@ -24,8 +24,11 @@ const FOLDER = 'Archive data';
 const EVERY_MS = 24 * 3600 * 1000;
 const CHECK_MS = 30 * 60 * 1000;
 const FIRST_CHECK_MS = 3 * 60 * 1000;
+const RETRY_AFTER_FAIL_MS = 6 * 3600 * 1000;   // a failed daily copy is tried again after this, not every half hour
+const ROTATE_AFTER_MS = 20 * 3600 * 1000;      // the copy in the cloud becomes ".previous" only once it is this old
+const INDEX_GUARD_BYTES = 64 * 1024;
 
-const state = { running: false, lastAt: 0, lastError: null, bytes: 0, files: 0 };
+const state = { running: false, lastAt: 0, lastError: null, failedAt: 0, bytes: 0, files: 0 };
 let timer = null;
 
 const log = (...a) => console.log('[archive-backup]', ...a);
@@ -45,15 +48,32 @@ async function snapshotDatabase(file) {
   else db.exec("VACUUM INTO '" + file.replace(/'/g, "''") + "'");
 }
 
-// The new copy is written beside the old one and only then takes its name;
-// the one it replaces is kept as ".previous", so there are always two days.
-async function place(src, dest) {
+// Every new copy is first written beside the old one ("staged"); only when
+// all of them came out whole does any take its final name. A copy that fails
+// half way therefore changes nothing in the cloud folder.
+async function stage(src, dest) {
   const part = dest + '.whatsbackup-part';
   await fs.promises.copyFile(src, part);
   if (await sizeOf(part) !== await sizeOf(src)) { await fs.promises.rm(part, { force: true }); throw new Error('the copy of ' + path.basename(dest) + ' came out incomplete'); }
-  if (await sizeOf(dest)) {
-    await fs.promises.rm(previousOf(dest), { force: true });
-    await fs.promises.rename(dest, previousOf(dest));
+  // A copy keeps the original's date on Windows. The cloud copy's date is what
+  // place() reads as "made today", so it is set to now.
+  try { const now = new Date(); await fs.promises.utimes(part, now, now); } catch (_) {}
+  return part;
+}
+// The copy it replaces is kept as ".previous" when it is a day old, so there
+// are always two days - a second run on the same day (or "Copy now" pressed
+// twice) replaces today's copy and leaves yesterday's alone. A much larger
+// copy being replaced on purpose is always kept.
+async function place(part, dest) {
+  let old = null;
+  try { old = await fs.promises.stat(dest); } catch (_) {}
+  if (old && old.size) {
+    const aged = Date.now() - old.mtimeMs >= ROTATE_AFTER_MS;
+    const shrinking = old.size > 2 * (await sizeOf(part));
+    if (aged || shrinking) {
+      await fs.promises.rm(previousOf(dest), { force: true });
+      await fs.promises.rename(dest, previousOf(dest));
+    } else await fs.promises.rm(dest, { force: true });
   }
   await fs.promises.rename(part, dest);
   return sizeOf(dest);
@@ -65,6 +85,7 @@ const READ_ME = [
   'conversations.db   every saved message, contact, AI label, topic and transcript',
   'index.ndjson       which saved picture, video or file belongs to which chat',
   'library.json       favourites and saved views',
+  'quarantine*        what was set aside in Clean up',
   '*.previous.*       the copy from the day before',
   '',
   'To put them back on a new PC: install WhatsBackUp, quit it completely (tray icon → Quit),',
@@ -83,6 +104,7 @@ async function run({ force = false, reason = 'manual' } = {}) {
 
   state.running = true;
   const snap = path.join(cfg.DATA_DIR, 'archive-backup-snapshot.db');
+  const temps = [snap], parts = [];
   try {
     await fs.promises.mkdir(dir, { recursive: true });
     await snapshotDatabase(snap);
@@ -94,25 +116,45 @@ async function run({ force = false, reason = 'manual' } = {}) {
     if (!force && have > 1024 * 1024 && mine < have / 2) {
       throw new Error('The copy in the cloud folder is much larger than this archive, so it was left as it is. If this PC is the one to keep, use "Copy now" to replace it.');
     }
-    let bytes = 0, files = 0;
-    bytes += await place(snap, path.join(dir, 'conversations.db')); files++;
-    for (const name of ['index.ndjson', 'library.json', 'quarantine.json']) {
-      const src = path.join(cfg.DATA_DIR, name);
-      if (!(await sizeOf(src))) continue;
-      bytes += await place(src, path.join(dir, name)); files++;
+    // The live files are copied aside first, so what is checked and sent is
+    // one still file - a capture appending to the index meanwhile used to make
+    // the copy "come out incomplete" after the database had already been moved.
+    const plan = [{ src: snap, name: 'conversations.db' }];
+    let quarantineLog = null;
+    try { quarantineLog = path.join(require('./paths').APP_HOME, 'quarantine', 'manifest.ndjson'); } catch (_) {}
+    const extra = [['index.ndjson', path.join(cfg.DATA_DIR, 'index.ndjson')], ['library.json', path.join(cfg.DATA_DIR, 'library.json')],
+      ['quarantine.json', path.join(cfg.DATA_DIR, 'quarantine.json')], ['quarantine-manifest.ndjson', quarantineLog]];
+    for (const [name, live] of extra) {
+      if (!live || !(await sizeOf(live))) continue;
+      const still = path.join(cfg.DATA_DIR, 'archive-backup-' + name);
+      temps.push(still);
+      await fs.promises.copyFile(live, still);
+      plan.push({ src: still, name });
     }
+    // The same for the index: a cut-down list of files must not replace a
+    // whole one in the cloud.
+    const index = plan.find((p) => p.name === 'index.ndjson');
+    const haveIndex = await sizeOf(path.join(dir, 'index.ndjson'));
+    const mineIndex = index ? await sizeOf(index.src) : 0;
+    if (!force && haveIndex > INDEX_GUARD_BYTES && mineIndex < haveIndex / 2) {
+      throw new Error('The list of saved files in the cloud folder is much larger than the one on this PC, so it was left as it is. If this PC is the one to keep, use "Copy now" to replace it.');
+    }
+    for (const p of plan) { const dest = path.join(dir, p.name); parts.push(await stage(p.src, dest)); p.dest = dest; }
+    let bytes = 0, files = 0;
+    for (let i = 0; i < plan.length; i++) { bytes += await place(parts[i], plan[i].dest); parts[i] = null; files++; }
     await fs.promises.writeFile(path.join(dir, 'READ ME.txt'), READ_ME);
-    Object.assign(state, { lastAt: Date.now(), lastError: null, bytes, files });
+    Object.assign(state, { lastAt: Date.now(), lastError: null, failedAt: 0, bytes, files });
     try { settings.write({ lastArchiveBackupAt: state.lastAt }); } catch (_) {}
     log(`conversations and index copied to ${dir} (${Math.round(bytes / 1048576)} MB, ${reason})`);
     return { ok: true, at: state.lastAt, bytes, files, dir };
   } catch (e) {
     state.lastError = String((e && e.message) || e);
+    state.failedAt = Date.now();
     console.warn('[archive-backup] not copied:', state.lastError);
     return { ok: false, error: state.lastError };
   } finally {
     state.running = false;
-    try { await fs.promises.rm(snap, { force: true }); } catch (_) {}
+    for (const f of [...temps, ...parts]) { if (f) { try { await fs.promises.rm(f, { force: true }); } catch (_) {} } }
   }
 }
 
@@ -136,6 +178,7 @@ async function check() {
     if (!enabled() || state.running || !cfg.CLOUD_ROOT) return;
     const last = state.lastAt || settings.read().lastArchiveBackupAt || 0;
     if (Date.now() - last < EVERY_MS) return;
+    if (state.failedAt && Date.now() - state.failedAt < RETRY_AFTER_FAIL_MS) return;
     await run({ reason: 'daily' });
   } catch (e) { console.warn('[archive-backup] check failed:', e.message); }
 }

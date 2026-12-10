@@ -17,8 +17,25 @@ const lock = require('./lock');
 const PROFILE_DIR = paths.GOOGLE_PHOTOS_DIR;
 const MARKER = path.join(PROFILE_DIR, 'linked.json');
 const SEEN_FILE = path.join(paths.DATA_DIR, 'googlephotos-seen.json');
+// Items the browser import could not download: { recordId: { attempts, lastError, at, kind } }.
+// kind 'unsupported' (a type or a ZIP this app cannot keep) is never downloaded
+// again; anything else is passed over on automatic looks after two tries and
+// tried again on Import now, or once a week.
+const FAILED_FILE = path.join(paths.DATA_DIR, 'googlephotos-failed.json');
+const RETRY_FAILED_MS = 7 * 24 * 3600000;
+// Every record, set-aside ones included, so a file put aside in Clean up is
+// not imported again as new.
+const allRecords = () => typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({});
+// A web page (a sign-in or error page, also when it arrives named .html) is
+// not "unsupported": that item is tried again once the sign-in works.
+const unsupportedError = message => /unsupported download type: (?!html?\b)|returned a ZIP/i.test(String(message || ''));
 const state = { status: 'off', linked: false, busy: false, lastScanAt: null, lastError: null, lastRun: null, nextScanAt: null, progress: null, stopping: false };
 let browser = null, closingBrowser = null, timer = null, startupTimer = null, controller = null;
+let closing = false;          // the app is shutting down: nothing new is started
+const work = new Set();       // the sign-in, check or import that is running
+const CLOSING = { ok: false, error: 'The app is closing.' };
+// Remembers the running job, so closing the app can wait for it to wind down.
+const tracked = promise => { work.add(promise); promise.then(() => work.delete(promise), () => work.delete(promise)); return promise; };
 const log = (...args) => console.log('[google-photos]', ...args);
 const hasProfile = () => fs.existsSync(MARKER);
 const recordId = mediaId => 'googlephotos_' + crypto.createHash('sha256').update(mediaId).digest('hex');
@@ -88,7 +105,8 @@ async function requireSignIn(page) {
   throw new Error('Google Photos did not expose a readable signed-in library. ' + auth.TAKEOUT_HELP);
 }
 
-async function connect() {
+function connect() { return closing ? Promise.resolve(CLOSING) : tracked(connectNow()); }
+async function connectNow() {
   if (state.busy) return { ok: false, error: 'Google Photos is already busy' };
   const release = lock.acquire('browser-sign-in');
   if (!release) return { ok: false, busy: true, error: 'Another Google Photos operation is running.' };
@@ -117,7 +135,8 @@ async function connect() {
   } finally { await closeBrowser(); state.busy = false; state.stopping = false; controller = null; release(); schedule(); }
 }
 
-async function checkLink() {
+function checkLink() { return closing ? Promise.resolve(state.linked) : tracked(checkLinkNow()); }
+async function checkLinkNow() {
   if (state.busy) return state.linked;
   if (!hasProfile()) { state.linked = false; state.status = 'unlinked'; return false; }
   const release = lock.acquire('browser-check'); if (!release) return false;
@@ -152,6 +171,19 @@ function readSeen() {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   } catch (_) { return {}; }
 }
+function readFailed() {
+  try {
+    const value = JSON.parse(fs.readFileSync(FAILED_FILE, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch (_) { return {}; }
+}
+function writeFailed(failed) {
+  try {
+    fs.mkdirSync(paths.DATA_DIR, { recursive: true });
+    fs.writeFileSync(FAILED_FILE + '.tmp', JSON.stringify(failed));
+    fs.renameSync(FAILED_FILE + '.tmp', FAILED_FILE);
+  } catch (error) { log('could not save the list of failed items:', error.message); }
+}
 function writeSeen(seen) {
   fs.mkdirSync(paths.DATA_DIR, { recursive: true });
   fs.writeFileSync(SEEN_FILE + '.tmp', JSON.stringify(seen));
@@ -160,7 +192,15 @@ function writeSeen(seen) {
 
 // Google Takeout is the supported full-library path. Read only the selected,
 // extracted directory; leave the export untouched and keep a separate original.
-async function importFolder({ folder, reason = 'takeout' } = {}) {
+// Checks a chosen Takeout folder without importing anything, so a wrong
+// folder is refused at once while the import itself runs in the background.
+async function validateTakeoutFolder(folder) {
+  try { return { ok: true, root: await takeout.validateFolder(folder, [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, paths.DATA_DIR, PROFILE_DIR]) }; }
+  catch (error) { return { ok: false, error: error.message }; }
+}
+
+function importFolder(options) { return closing ? Promise.resolve(CLOSING) : tracked(importFolderNow(options)); }
+async function importFolderNow({ folder, reason = 'takeout' } = {}) {
   if (state.busy) return { ok: false, error: 'Google Photos is already busy' };
   const release = lock.acquire('takeout'); if (!release) return { ok: false, busy: true, error: 'Another Google Photos operation is running.' };
   state.busy = true; state.status = 'scanning'; state.lastError = null; state.stopping = false;
@@ -172,7 +212,7 @@ async function importFolder({ folder, reason = 'takeout' } = {}) {
   try {
     const root = await takeout.validateFolder(folder, [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, paths.DATA_DIR, PROFILE_DIR]);
     const metadataFor = takeout.metadataReader();
-    const held = new Map(store.listRecords({}).filter(rec => rec.source === 'googlephotos' && rec.hash).map(rec => [rec.hash, rec.id]));
+    const held = new Map(allRecords().filter(rec => rec.source === 'googlephotos' && rec.hash).map(rec => [rec.hash, rec.id]));
     let consecutiveFailures = 0;
     for await (const item of takeout.walkMedia(root, { signal, onProgress: progress => { Object.assign(state.progress, progress); run.ignored = progress.ignored; } })) {
       signal.throwIfAborted();
@@ -202,7 +242,8 @@ async function importFolder({ folder, reason = 'takeout' } = {}) {
         if (store.addRecord(rec)) {
           held.set(original.hash, id); run.saved++;
           try { require('../ai').noteNewMedia(rec); } catch (_) {}
-          if (run.saved === 1 || run.saved % 25 === 0) { try { require('../backup').nudge(); } catch (_) {} }
+          // Only this file needs a cloud copy; no sweep of the whole archive.
+          try { require('../backup').nudge(rec); } catch (_) {}
         } else run.skipped++;
         consecutiveFailures = 0;
       } catch (error) {
@@ -227,13 +268,13 @@ async function importFolder({ folder, reason = 'takeout' } = {}) {
     run.finishedAt = Date.now(); state.lastRun = run; state.lastScanAt = run.finishedAt;
     try { history.write('googlephotos', run); } catch (_) {}
     state.busy = false; state.progress = null; state.stopping = false; controller = null;
-    if (run.saved) { try { require('../backup').nudge(); } catch (_) {} }
     log(`${reason}: ${run.saved} saved, ${run.skipped} already saved, ${run.failed} failed${run.cancelled ? ', stopped' : ''}`);
     release(); schedule();
   }
 }
 
-async function scan({ reason = 'manual' } = {}) {
+function scan(options) { return closing ? Promise.resolve(CLOSING) : tracked(scanNow(options)); }
+async function scanNow({ reason = 'manual' } = {}) {
   if (state.busy) return { ok: false, error: 'Google Photos is already busy' };
   if (!hasProfile()) { state.status = 'unlinked'; return { ok: false, error: 'Connect Google Photos first.' }; }
   const release = lock.acquire('browser-import'); if (!release) return { ok: false, busy: true, error: 'Another Google Photos operation is running.' };
@@ -241,12 +282,14 @@ async function scan({ reason = 'manual' } = {}) {
   state.nextScanAt = null; clearTimeout(timer); clearTimeout(startupTimer);
   controller = new AbortController();
   const signal = controller.signal;
-  const run = { images: 0, videos: 0, saved: 0, skipped: 0, failed: 0, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
+  const run = { images: 0, videos: 0, saved: 0, skipped: 0, failed: 0, itemFailures: 0, knownFailures: 0, fatal: false, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
   state.progress = { phase: 'photos', images: 0, saved: 0, skipped: 0, failed: 0 };
   let staging = null, downloader = null;
+  const failedItems = readFailed();
+  const automatic = reason === 'scheduled' || reason === 'startup';
   try {
     const aliases = readSeen();
-    const held = new Map(store.listRecords({}).filter(rec => rec.source === 'googlephotos' && rec.hash).map(rec => [rec.hash, rec.id]));
+    const held = new Map(allRecords().filter(rec => rec.source === 'googlephotos' && rec.hash).map(rec => [rec.hash, rec.id]));
     let consecutiveFailures = 0;
     const b = await launch();
     signal.throwIfAborted();
@@ -262,7 +305,14 @@ async function scan({ reason = 'manual' } = {}) {
     const walked = await walkLibrary(grid, async item => {
       run.images++; state.progress.images = run.images;
       const id = recordId(item.mediaId);
-      if (store.has(id) || (aliases[id] && store.has(aliases[id]))) { run.skipped++; state.progress.skipped = run.skipped; return; }
+      // Already here. It also ends a run of failures: the three-in-a-row stop
+      // is for files that sit next to each other and all fail.
+      if (store.has(id) || (aliases[id] && store.has(aliases[id]))) { run.skipped++; consecutiveFailures = 0; state.progress.skipped = run.skipped; return; }
+      // An item that failed before is not downloaded again for nothing.
+      const known = failedItems[id];
+      if (known && (known.kind === 'unsupported' || (automatic && known.attempts >= 2 && Date.now() - (known.at || 0) < RETRY_FAILED_MS))) {
+        run.knownFailures++; state.progress.skipped = run.skipped; return;
+      }
       let download = null;
       try {
         await detail.goto(item.url + '?hl=en', { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -298,15 +348,22 @@ async function scan({ reason = 'manual' } = {}) {
         };
         if (store.addRecord(rec)) {
           consecutiveFailures = 0;
+          if (failedItems[id]) { delete failedItems[id]; writeFailed(failedItems); }
           held.set(hash, id); run.saved++;
           if (download.kind === 'video') run.videos++;
           try { require('../ai').noteNewMedia(rec); } catch (_) {}
-          if (run.saved === 1 || run.saved % 25 === 0) { try { require('../backup').nudge(); } catch (_) {} }
+          // Only this file needs a cloud copy; no sweep of the whole archive.
+          try { require('../backup').nudge(rec); } catch (_) {}
         }
       } catch (error) {
         if (signal.aborted || !state.linked) throw error;
-        run.failed++; run.firstError ||= error.message;
-        if (++consecutiveFailures >= 3) throw new Error('Three Google Photos files failed in a row. Import stopped; check this error and retry. ' + run.firstError);
+        run.failed++; run.itemFailures++; run.firstError ||= error.message;
+        // Remembered, so the next look does not stop at the same place.
+        const before = failedItems[id];
+        failedItems[id] = { attempts: ((before && before.attempts) || 0) + 1, lastError: String(error.message || error).slice(0, 300), at: Date.now(), kind: unsupportedError(error.message) ? 'unsupported' : 'failed' };
+        writeFailed(failedItems);
+        // Items already known to fail do not count towards stopping the import.
+        if (!before && ++consecutiveFailures >= 3) throw new Error('Three Google Photos files failed in a row. Import stopped; check this error and retry. ' + run.firstError);
       } finally {
         if (download) { try { await fs.promises.unlink(download.file); } catch (_) {} }
         Object.assign(state.progress, { saved: run.saved, skipped: run.skipped, failed: run.failed });
@@ -314,11 +371,15 @@ async function scan({ reason = 'manual' } = {}) {
     }, { signal });
     run.complete = walked.complete && !run.failed;
     if (!walked.complete) run.firstError ||= 'The scan reached its scroll limit. Your saved files are safe; this library needs a larger scan limit.';
-    state.status = run.complete ? 'linked' : 'error';
-    state.lastError = run.complete ? null : run.firstError;
+    // The whole library was read and only single files failed: the connection
+    // works, so the card stays green with a warning, and the usual schedule holds.
+    run.fatal = !walked.complete;
+    state.status = run.fatal ? 'error' : 'linked';
+    state.lastError = run.complete ? null : run.fatal ? run.firstError : run.failed + ' file' + (run.failed === 1 ? '' : 's') + ' could not be downloaded. They are tried again on Import now. ' + run.firstError;
     return { ok: true, ...run };
   } catch (error) {
     run.cancelled = signal.aborted;
+    run.fatal = !run.cancelled;
     if (!run.cancelled) { run.failed = Math.max(1, run.failed); run.firstError ||= error.message; state.lastError = error.message; }
     state.status = run.cancelled ? 'linked' : state.linked ? 'error' : 'unlinked';
     return { ok: run.cancelled, error: run.cancelled ? undefined : error.message, ...run };
@@ -331,10 +392,24 @@ async function scan({ reason = 'manual' } = {}) {
     run.finishedAt = Date.now(); state.lastRun = run; state.lastScanAt = run.finishedAt;
     try { history.write('googlephotos', run); } catch (_) {}
     state.busy = false; state.progress = null; state.stopping = false; controller = null;
-    if (run.saved) { try { require('../backup').nudge(); } catch (_) {} }
     log(`${reason}: ${run.saved} saved, ${run.skipped} already saved, ${run.failed} failed${run.cancelled ? ', stopped' : ''}`);
     release(); schedule();
   }
+}
+
+// The app is closing. Stops what is running, closes the browser so its
+// profile is written out properly, and starts nothing new. Never throws;
+// done within a few seconds.
+async function shutdown() {
+  closing = true;
+  try {
+    clearTimeout(timer); clearTimeout(startupTimer); timer = startupTimer = null; state.nextScanAt = null;
+    if (controller) { state.stopping = true; controller.abort(new Error('App closing; import progress is saved.')); }
+    let capTimer = null;
+    const cap = new Promise(resolve => { capTimer = setTimeout(resolve, 6000); capTimer.unref?.(); });
+    await Promise.race([Promise.allSettled([closeBrowser(), ...work]), cap]);
+    clearTimeout(capTimer);
+  } catch (_) {}
 }
 
 function cancel() {
@@ -353,9 +428,13 @@ function schedule() {
   // After a failed run the next try waits a day rather than the usual
   // interval, so a signed-out profile does not open a browser every few hours.
   // It used to wait for ever: one failure and the library was never read again.
-  if (!s.googlePhotosEnabled || !hasProfile() || state.busy) return;
+  if (closing || !s.googlePhotosEnabled || !hasProfile() || state.busy) return;
   const every = Math.max(1, Math.min(168, parseInt(s.googlePhotosScanHours, 10) || 6)) * 3600000;
-  const delay = state.status === 'error' ? Math.max(every, 24 * 3600000) : every;
+  const wait = state.status === 'error' ? Math.max(every, 24 * 3600000) : every;
+  // Counted from the last look, so a restart does not push the next one back
+  // by a whole interval; at least three minutes after start-up. After a failed
+  // run the full day applies, so a signed-out profile is not opened at every start.
+  const delay = state.lastScanAt && state.status !== 'error' ? Math.max(180000, Math.min(wait, state.lastScanAt + wait - Date.now())) : wait;
   state.nextScanAt = Date.now() + delay;
   timer = setTimeout(async () => { timer = null; if (settings.read().googlePhotosEnabled) { const result = await scan({ reason: 'scheduled' }); if (result.busy) schedule(); } }, delay);
   timer.unref?.();
@@ -365,10 +444,14 @@ function init() {
   state.lastRun = history.read('googlephotos');
   state.lastScanAt = state.lastRun?.finishedAt || state.lastRun?.at || null;
   state.linked = false; // A saved marker is not proof that sign-in still works.
-  state.lastError = state.lastRun?.failed ? state.lastRun.firstError || 'The previous Google Photos import failed. ' + auth.TAKEOUT_HELP : null;
-  state.status = state.lastError ? 'error' : hasProfile() ? 'unverified' : settings.read().googlePhotosEnabled ? 'unlinked' : 'off';
+  // Only a run that could not read the library counts as failed here. A run
+  // where single files failed read everything else and leaves a warning.
+  // Summaries from before this was recorded count any failure as fatal.
+  const last = state.lastRun, fatal = !!last?.failed && (last.fatal === undefined ? true : !!last.fatal);
+  state.lastError = last?.failed ? last.firstError || 'The previous Google Photos import failed. ' + auth.TAKEOUT_HELP : null;
+  state.status = fatal ? 'error' : hasProfile() ? 'unverified' : settings.read().googlePhotosEnabled ? 'unlinked' : 'off';
   schedule();
-  if (settings.read().googlePhotosEnabled && hasProfile() && !state.lastError) {
+  if (settings.read().googlePhotosEnabled && hasProfile() && !fatal) {
     // Avoid launching alongside WhatsApp, ChatGPT, and Gemini on startup.
     startupTimer = setTimeout(() => { startupTimer = null; if (settings.read().googlePhotosEnabled) scan({ reason: 'startup' }); }, 180000);
     startupTimer.unref?.();
@@ -382,4 +465,4 @@ function getState() {
     takeoutUrl: 'https://takeout.google.com/', takeoutGuideUrl: 'https://support.google.com/accounts/answer/3024190' };
 }
 
-module.exports = { init, connect, disconnect, checkLink, scan, importFolder, cancel, schedule, getState };
+module.exports = { init, connect, disconnect, checkLink, scan, importFolder, validateTakeoutFolder, cancel, shutdown, schedule, getState };

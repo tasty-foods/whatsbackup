@@ -39,11 +39,24 @@ function textFor(kind, refId, known = {}) {
     return [`${t.title} (${chatName(t.chatId)}, ${new Date(t.toTs).toISOString().slice(0, 7)})`, t.summary, t.keywords.join(' '), t.decisions.join(' ')].filter(Boolean).join('\n');
   }
   const rec = store.get(refId);
-  const label = rec ? labelOf(kind) : null;
+  let label = rec ? labelOf(kind) : null;
   if (!rec || !label) return null;
+  // A document's own words stay on this PC unless the owner allowed them to
+  // be sent: the vector is made from its name, the facts and the file name.
+  if (kind === 'document' && !('sendText' in known ? known.sendText : sendsDocumentText())) label = withoutBody(label);
   const when = new Date(rec.ts).toISOString().slice(0, 7);
   const head = `${kind} from ${rec.chat || 'unknown'}, ${when}` + (rec.docName ? `, file ${rec.docName}` : '') + (rec.caption ? `, caption: ${String(rec.caption).slice(0, 120)}` : '');
   return [head, ai.labelText(label)].filter(Boolean).join('\n').slice(0, 6000);
+}
+
+function sendsDocumentText() {
+  try { return require('../settings').read().aiSendDocumentText === true; } catch (_) { return false; }
+}
+// A document label without the text taken from the file itself.
+function withoutBody(label) {
+  if (!label || typeof label !== 'object') return label;
+  const { chunks, text_excerpt, caption, ...rest } = label;   // eslint-disable-line no-unused-vars
+  return rest;
 }
 
 const hashFor = (text, model) => ai.sha1(model + '\n' + text);
@@ -55,10 +68,11 @@ function pending(model) {
   const out = [];
   const held = ai.embeddingHashes();
   const chatNames = new Map(messages.listChats().map((c) => [c.chatId, c.chatName]));
+  const sendText = sendsDocumentText();
   const lacks = (kind, refId, text) => held.get(ai.markKey(kind, refId)) !== hashFor(text, model);
   for (const kind of ['image', 'video', 'document', 'audio', 'chat']) {
     for (const row of ai.labelsOfKinds([kind])) {
-      const text = textFor(kind, row.refId, { label: row.label, chatNames });
+      const text = textFor(kind, row.refId, { label: row.label, chatNames, sendText });
       if (text && lacks(kind, row.refId, text)) out.push({ kind, refId: row.refId });
     }
   }
@@ -104,12 +118,18 @@ function bestModel() {
 
 // [{kind, refId, score}], best first. The query is embedded with the given
 // cfg (which must use the same model as the vectors) — one small call.
-async function search(cfg, query, { limit = 40, minScore = 0.25 } = {}) {
+// timeoutMs: how long the search may wait for the provider (a search asks
+// with a few seconds, so the local results are not held up). onUsage: where
+// the call is booked, so a search counts against the monthly cap. Nothing is
+// sent when no vector of this model is stored: there would be nothing to
+// compare the question with.
+async function search(cfg, query, { limit = 40, minScore = 0.25, timeoutMs, onUsage } = {}) {
   const model = cfg.embedModel;
   const key = model + '|' + query.toLowerCase().trim();
   let qv = QUERY_CACHE.get(key);
   if (!qv) {
-    const res = await embed(cfg, [query], { inputType: 'query' });
+    if (!ai.embeddingModels().some((r) => r.model === model)) return [];
+    const res = await embed(onUsage ? { ...cfg, onUsage } : cfg, [query], { inputType: 'query', ...(timeoutMs ? { timeoutMs } : {}) });
     qv = res.vectors[0];
     if (QUERY_CACHE.size >= QUERY_CACHE_MAX) QUERY_CACHE.delete(QUERY_CACHE.keys().next().value);
     QUERY_CACHE.set(key, qv);
@@ -124,4 +144,4 @@ async function search(cfg, query, { limit = 40, minScore = 0.25 } = {}) {
   return scored.slice(0, limit);
 }
 
-module.exports = { textFor, pending, embedBatch, search, bestModel, cosine, BATCH };
+module.exports = { textFor, withoutBody, pending, embedBatch, search, bestModel, cosine, BATCH };

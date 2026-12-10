@@ -36,7 +36,14 @@ async function saveAttachment({ data, directory, filename, limitBytes, declaredS
     return { temporary, target, hash: hash.digest('hex'), size: bytes };
   } catch (error) { try { await handle?.close(); } catch (_) {} await fsp.unlink(temporary).catch(() => {}); throw error; }
 }
-async function commitAttachment(prepared, signal) {
+// Marks a saved file as downloaded from the internet, the way a browser does,
+// so Windows warns before it is opened from Explorer. Drives without that
+// feature simply do not keep the mark; nothing else depends on it.
+async function markDownloaded(file) {
+  if (process.platform !== 'win32') return false;
+  try { await fsp.writeFile(file + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n'); return true; } catch (_) { return false; }
+}
+async function commitAttachment(prepared, signal, { fromInternet = false } = {}) {
   signal?.throwIfAborted();
   try { await fsp.copyFile(prepared.temporary, prepared.target, fs.constants.COPYFILE_EXCL); }
   catch (error) {
@@ -44,6 +51,7 @@ async function commitAttachment(prepared, signal) {
     if (await hashFile(prepared.target, signal) !== prepared.hash) throw new Error('A different file already occupies the attachment path. Your existing file was preserved.');
   }
   if (await hashFile(prepared.target, signal) !== prepared.hash) throw new Error('The saved attachment failed its content check. Retry this file.');
+  if (fromInternet) await markDownloaded(prepared.target);
   return prepared.target;
 }
-module.exports = { hashFile, saveAttachment, commitAttachment };
+module.exports = { hashFile, saveAttachment, commitAttachment, markDownloaded };

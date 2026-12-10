@@ -158,3 +158,29 @@ test('cancelling while the OAuth listener starts cannot leave a late pending sig
   assert.equal(f.api.getState().busy, false);
   assert.equal(require('../src/google-photos/lock').busy(), false);
 });
+
+test('Picker: an expired selection says so and is dropped; Stop during an import keeps the selection for a later resume', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture(t); await f.api.init(); await f.api.createSession();
+  now += 3600000;
+  const expired = await f.api.importSelected();
+  assert.equal(expired.ok, false); assert.match(expired.error, /expired/);
+  assert.match(f.api.getState().lastError, /selection expired/); assert.equal(f.api.getState().session, null);
+  assert.equal(f.records.length, 0);
+
+  let stopped = false;
+  const g = fixture(t, { onSaved: (_record, api) => { if (!stopped) { stopped = true; queueMicrotask(() => api.cancel()); } } });
+  await g.api.init(); await g.api.createSession();
+  const first = await g.api.importSelected();
+  assert.equal(first.cancelled, true); assert.equal(g.records.length, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(g.api.getState().session, 'the selection is still there after Stop');
+  assert.ok(!g.calls.some(call => call.method === 'DELETE'), 'nothing was deleted at Google');
+  const rest = await g.api.importSelected();
+  assert.equal(rest.complete, true); assert.equal(g.records.length, 2, 'the resume saves what was left');
+  // With nothing importing, Stop drops the selection.
+  await g.api.createSession();
+  await g.api.cancel();
+  assert.equal(g.api.getState().session, null);
+});

@@ -65,8 +65,13 @@ async function createDownloader(browser, directory, timeoutMs) {
           if (!/^[A-Za-z0-9-]+$/.test(event.guid)) return finish(new Error('Invalid Google Photos download id'));
           guid = event.guid; filename = event.suggestedFilename;
         };
+        // The timeout counts silence: every bit of progress starts it again, so
+        // a large video on a slow line is not cut off while data still arrives.
+        let received = -1;
+        const expire = () => finish(new Error('Google Photos download timed out - no data arrived for ' + Math.round(timeoutMs / 1000) + ' seconds. Check the connection, or raise the download timeout in Settings.'));
         const progress = event => {
           if (!guid || event.guid !== guid) return;
+          if (Number(event.receivedBytes) > received) { received = Number(event.receivedBytes); clearTimeout(timer); timer = setTimeout(expire, timeoutMs); }
           if (event.state === 'canceled') finish(new Error('Google Photos canceled the download'));
           else if (event.state === 'completed') finish(null, { file: path.join(directory, guid), filename });
         };
@@ -74,7 +79,7 @@ async function createDownloader(browser, directory, timeoutMs) {
         session.on('Browser.downloadWillBegin', begin);
         session.on('Browser.downloadProgress', progress);
         signal?.addEventListener('abort', abort, { once: true });
-        timer = setTimeout(() => finish(new Error('Google Photos download timed out; increase the download timeout in Settings or retry.')), timeoutMs);
+        timer = setTimeout(expire, timeoutMs);
       });
       pending.catch(() => {}); // A timeout can precede the menu action finishing.
       try {
@@ -86,8 +91,13 @@ async function createDownloader(browser, directory, timeoutMs) {
         try {
           const buffer = Buffer.alloc(256);
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-          if (/^\s*(?:<!doctype|<html)/i.test(buffer.subarray(0, bytesRead).toString()) || buffer.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) {
-            throw new Error('Google Photos returned a web page or ZIP rather than a single photo or video');
+          // A web page is often a sign-in or error page, so the item is tried
+          // again later; a ZIP is what Google hands out for this item.
+          if (/^\s*(?:<!doctype|<html)/i.test(buffer.subarray(0, bytesRead).toString())) {
+            throw new Error('Google Photos returned a web page rather than a single photo or video');
+          }
+          if (buffer.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) {
+            throw new Error('Google Photos returned a ZIP rather than a single photo or video');
           }
         } finally { await handle.close(); }
         return { ...result, ...mediaType(result.filename) };

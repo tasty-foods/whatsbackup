@@ -78,6 +78,9 @@ function readRefusal(status, body, headers, now = Date.now()) {
   out.accountWide = /free-models-per-(day|min)/i.test(text);
   // Gemini names its free quotas so: "…-FreeTier", "generate_content_free_tier_requests".
   out.freeTier = /free[_ -]?tier/i.test(text);
+  // A refusal that names its quota and the name is not a free one: the key
+  // is on a paid plan. Only a named quota counts, so a bare 429 cannot flap it.
+  out.paidTier = !out.freeTier && /quota_?id["'\s:]+[A-Za-z0-9_-]+/i.test(text);
   return out;
 }
 
@@ -96,7 +99,8 @@ function msToPacificMidnight(now = Date.now()) {
 function create({ file = null } = {}) {
   let path = file;
   const rests = new Map();          // "provider|model" or "provider|*" -> { until, why }
-  const streaks = new Map();        // key -> consecutive unexplained 429s
+  const streaks = new Map();        // key -> consecutive unexplained 429s, or failed connections ("net|…")
+  const cut = new Map();            // "provider|model" -> { n, item }: answers cut off in a row
   const lanes = new Map();          // pacing: key -> { next, interval, base }
   let version = 0;                  // bumped on every change, so a waiting runner can wake early
   // provider -> first 8 hex of sha256(key): enough to notice a different key,
@@ -104,8 +108,8 @@ function create({ file = null } = {}) {
   // replaced while the app was closed still starts clean.
   let prints = {};
   // provider -> when its replies last proved it is on a free plan. A free plan
-  // is not billed, so its work is $0 against the cap. The proof lapses after a
-  // week without being seen again, and a new key starts unproven, so a key
+  // is not billed, so its work is $0 against the cap. The proof lapses after
+  // three days without being seen again, and a new key starts unproven, so a key
   // that has since been put on billing is never left uncapped for long.
   let free = {};
 
@@ -170,14 +174,27 @@ function create({ file = null } = {}) {
     return out;
   }
 
+  // Failures that arrive while their lane is already resting were in flight
+  // together (the runner asks three at a time): one event, not three steps.
+  function step(k, restKey) {
+    const live = rests.get(restKey);
+    const n = (streaks.get(k) || 0) + (streaks.has(k) && live && live.until > Date.now() ? 0 : 1);
+    streaks.set(k, n);
+    return n;
+  }
+
   // Decide and apply the rest a failed request earned. Returns what was done,
   // or null when the failure is about the item rather than the provider.
+  // cfg.item (any stable name for the piece of work) lets a cut-off answer be
+  // told apart from the same item being tried twice.
   function restAfter(err, cfg, now = Date.now()) {
     if (!err || !cfg || !cfg.provider) return null;
     const kind = err.kind || '', status = Number(err.status) || 0;
     const r = err.refusal || {};
     const provider = cfg.provider;
     if (r.freeTier) noteFreePlan(provider);
+    // Told outright the quota is a paid one: its work costs money from now on.
+    else if (r.paidTier && free[provider]) { delete free[provider]; save(); }
     const model = cfg.restModel || cfg.model || null;
     let ms = 0, why = '', wide = false;
 
@@ -212,8 +229,34 @@ function create({ file = null } = {}) {
     // may do this, so an item that is slow everywhere still ends).
     else if (kind === 'timeout') { ms = 5 * MIN; why = 'too slow to answer'; }
     else if (kind === 'model' || status === 404) { ms = 24 * HOUR; why = 'this model is not available'; }
-    else if (kind === 'length') { ms = 6 * HOUR; why = 'its answers were cut off'; }
+    else if (kind === 'length') {
+      // One answer that ran out of room is that item's size: it fails alone
+      // and the model keeps working. Only two different items in a row say
+      // the model itself is cutting answers short, and then an hour is enough.
+      // (One dense invoice used to bench the only model for six hours, come
+      // back first in the queue, and bench it again - for ever.)
+      const k = keyOf(provider, model), item = cfg.item || null, had = cut.get(k);
+      if (had && item && had.item === item) return null;
+      const n = (had ? had.n : 0) + 1;
+      if (n < 2) { cut.set(k, { n, item }); return null; }
+      cut.delete(k);
+      ms = HOUR; why = 'its answers were cut off';
+    }
     else if (kind === 'down') { ms = 3 * MIN; why = 'not answering'; wide = true; }
+    else if (kind === 'network') {
+      // No answer at all is the connection, so the whole provider steps aside
+      // for a moment and the chain is walked; a server error (5xx) is that
+      // model's server. Both double while it lasts and reset on a success.
+      // (Left unrested, an evening without internet failed every queued item
+      // three times in five seconds each.)
+      if (status >= 500) {
+        const n = step('net|' + keyOf(provider, model), keyOf(provider, model));
+        ms = Math.min(15 * MIN, MIN * 2 ** (n - 1)); why = 'its server had an error';
+      } else {
+        const n = step('net|' + provider, keyOf(provider, null));
+        ms = Math.min(15 * MIN, 30 * SEC * 2 ** (n - 1)); why = 'could not be reached'; wide = true;
+      }
+    }
     else return null;
 
     ms = clamp(Math.round(ms), 5 * SEC, 26 * HOUR);
@@ -221,7 +264,9 @@ function create({ file = null } = {}) {
     return { ms, why, wide, until: Date.now() + ms };
   }
 
-  const FREE_PROOF_MS = 7 * 24 * HOUR;
+  // Three days, not seven: a key that was put on billing must not be booked
+  // as free for long after the last proof.
+  const FREE_PROOF_MS = 72 * HOUR;
   function noteFreePlan(provider) {
     if (!provider) return;
     const was = free[provider];
@@ -238,10 +283,16 @@ function create({ file = null } = {}) {
     if (provider !== 'groq') return;
     const rpd = Number(header(headers, 'x-ratelimit-limit-requests'));
     if (rpd > 0 && rpd <= 14400) noteFreePlan(provider);
+    // A limit above the free plan's says the key was upgraded: its work costs
+    // money from now on, so the proof is withdrawn at once.
+    else if (rpd > 14400 && free[provider]) { delete free[provider]; save(); }
   }
 
   // A success clears the record of unexplained refusals for that model.
-  function noteSuccess(provider, model) { streaks.delete(keyOf(provider, model)); }
+  function noteSuccess(provider, model) {
+    const k = keyOf(provider, model);
+    streaks.delete(k); streaks.delete('net|' + k); streaks.delete('net|' + provider); cut.delete(k);
+  }
 
   /* ---------------- pacing ---------------- */
   // A steady trickle rather than bursts: each provider/model has a minimum gap
@@ -275,7 +326,7 @@ function create({ file = null } = {}) {
     return false;
   }
 
-  function reset() { rests.clear(); streaks.clear(); lanes.clear(); prints = {}; free = {}; version++; }
+  function reset() { rests.clear(); streaks.clear(); cut.clear(); lanes.clear(); prints = {}; free = {}; version++; }
   const changes = () => version;
 
   load();

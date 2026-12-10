@@ -30,7 +30,12 @@ const DAY = 86400000;
 
 // Returns { text, from, to, kind, docType, dir, chat } — the words left to
 // match, plus whatever filters the sentence carried.
-function parseQuery(raw, now = Date.now()) {
+//
+// "from X" / "with X" names a chat only when X is one. Given the known chat
+// names, anything else stays in the words to search for ("photos with dog"
+// is a dog, not a chat called dog). Without the names it is taken as a chat,
+// as it always was.
+function parseQuery(raw, now = Date.now(), { chatNames } = {}) {
   let q = String(raw || '').trim();
   const out = { text: '', from: 0, to: 0, kind: '', docType: '', dir: '', chat: '' };
   const take = (re, fn) => { const m = q.match(re); if (m) { fn(m); q = q.replace(re, ' '); } };
@@ -64,7 +69,15 @@ function parseQuery(raw, now = Date.now()) {
   for (const [re, t] of DOC_TYPE_WORDS) { if (re.test(q)) { out.docType = t; out.kind = 'document'; } }
   take(/\b(sent|verstuurd|verzonden)\b/i, () => { out.dir = 'out'; });
   take(/\b(received|ontvangen)\b/i, () => { out.dir = 'in'; });
-  take(/\b(?:from|with|van|met)\s+@?"?([^"]{2,40})"?$/i, (m) => { out.chat = m[1].trim(); });
+  const named = q.match(/\b(?:from|with|van|met)\s+@?"?([^"]{2,40})"?$/i);
+  if (named) {
+    // "from Jansen?" names Jansen, not "Jansen?".
+    const name = named[1].trim().replace(/[?!.,;:]+$/, '').trim();
+    const known = name.length >= 2 && (!Array.isArray(chatNames) || chatNames.some((n) => lc(n).includes(lc(name))));
+    q = q.slice(0, named.index) + ' ';
+    if (known) out.chat = name;
+    else q += name;                      // not a chat: the words are searched, the preposition is dropped
+  }
   // Kind words are filters, not search terms — unless they are all there is.
   let text = q.replace(/\s+/g, ' ').trim();
   const stripped = text;
@@ -102,8 +115,17 @@ function matchesFilters(rec, f) {
 
 // The whole answer: { query, filters, media:[], messages:[], chats:[], topics:[], contacts:[], semantic: bool }
 // `mode` 'all' wants every word; 'any' (a question) ranks by how many.
-async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all' } = {}) {
-  const f = parseQuery(raw);
+// `softChat` (a question, not a search): when the chat named in it holds
+// fewer than five matching messages, matches from other chats follow them.
+async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all', softChat = false } = {}) {
+  const everyRecord = store.listRecords({});
+  // Every name a chat filter could mean: chats with messages, and the chat
+  // names on saved files (mail senders and other sources have no messages).
+  const knownChats = new Set();
+  for (const c of messages.listChats()) if (c.chatName) knownChats.add(c.chatName);
+  for (const rec of everyRecord) if (rec.chat) knownChats.add(rec.chat);
+  const f = parseQuery(raw, Date.now(), { chatNames: [...knownChats] });
+  const filtered = !!(f.from || f.to || f.kind || f.dir || f.chat || f.docType);
   const q = f.text;
   const ql = lc(q);
   const wordsOf = (s) => lc(s).split(' ').filter((w) => w.length >= 2 && (mode !== 'any' || !/^(the|and|for|with|from|that|this|what|when|where|which|will|did|does|was|were|are|how|who|why|can|could|should|would|about|you|your|have|has|had)$/.test(w)));
@@ -123,17 +145,20 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all' } =
   const labelOf = (rec) => { const kind = rec.kind === 'video' ? 'video' : rec.kind === 'document' ? 'document' : (rec.kind === 'voice' || rec.kind === 'audio') ? 'audio' : 'image'; const r = ai.getLabel(kind, rec.id); return r && r.label; };
   if (ql) {
     const words = wordsOf(ql);
-    for (const rec of store.listRecords({})) {
+    for (const rec of everyRecord) {
       if (!matchesFilters(rec, f)) continue;
       const own = lc([rec.chat, rec.caption, rec.docName].filter(Boolean).join(' '));
       let hits = 0;
       for (const w of words) if (own.includes(w)) hits++;
       if (hits && (mode === 'any' || hits === words.length || hits >= 2)) bump(rec, hits === words.length ? 3 : 1.2 * hits, hits === words.length ? 'caption or name' : 'partly in caption');
     }
-    let labelHits = ai.searchLabels(q, 200, { mode });
+    // The best rows come first and the filters are applied after, so with a
+    // filter more rows are read or the ones that fit could all be cut off.
+    const labelLimit = filtered ? 1000 : 200;
+    let labelHits = ai.searchLabels(q, labelLimit, { mode });
     // Every word, or failing that most of them: a search that finds nothing
     // is worse than one that is a little generous.
-    if (mode === 'all' && labelHits.length < 3 && words.length > 1) labelHits = labelHits.concat(ai.searchLabels(q, 200, { mode: 'any' }).map((r) => ({ ...r, rank: (r.rank || 0) + 6 })));
+    if (mode === 'all' && labelHits.length < 3 && words.length > 1) labelHits = labelHits.concat(ai.searchLabels(q, labelLimit, { mode: 'any' }).map((r) => ({ ...r, rank: (r.rank || 0) + 6 })));
     for (const row of labelHits) {
       if (row.kind === 'topic' || row.kind === 'chat') continue;
       const rec = store.get(row.refId);
@@ -141,7 +166,7 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all' } =
     }
   } else {
     // Filters alone ("photos from March"): everything that fits, newest first.
-    for (const rec of store.listRecords({})) bump(rec, 1, 'matches the filter');
+    for (const rec of everyRecord) bump(rec, 1, 'matches the filter');
   }
   if (f.docType) {
     for (const [id, x] of scored) { const l = labelOf(x.rec); if (!l || l.doc_type !== f.docType) { if (ql) x.score -= 1; else scored.delete(id); } else x.score += 1.5; }
@@ -150,7 +175,8 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all' } =
   if (ql && semanticCfg) {
     try {
       const embedMod = require('./ai/embed');
-      const hits = await embedMod.search(semanticCfg, q, { limit: 40, minScore: 0.28 });
+      // A search must not wait long for the AI service: the local results are the answer either way.
+      const hits = await embedMod.search(semanticCfg, q, { limit: 40, minScore: 0.28, timeoutMs: 4000, onUsage: semanticCfg.onUsage });
       out.semantic = true;
       for (const h of hits) {
         if (h.kind === 'chat' || h.kind === 'topic') continue;
@@ -170,9 +196,20 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all' } =
 
   // 3. messages, with their chat
   if (ql) {
-    let rows = messages.search(q, 60, { mode });
-    if (mode === 'all' && rows.length < 3 && wordsOf(ql).length > 1) rows = rows.concat(messages.search(q, 60, { mode: 'any' }).filter((m) => !rows.some((r) => r.id === m.id)));
-    out.messages = rows.filter((m) => (!f.from || m.ts >= f.from) && (!f.to || m.ts < f.to) && (!f.chat || lc(m.chatName).includes(lc(f.chat)))).slice(0, limit)
+    // The date and the chat go into the query where the message store takes
+    // them, so they apply before its row limit; they are checked again here.
+    const dated = { from: f.from || undefined, to: f.to || undefined };
+    const find = (extra) => {
+      let rows = messages.search(q, 60, { mode, ...dated, ...extra });
+      if (mode === 'all' && rows.length < 3 && wordsOf(ql).length > 1) rows = rows.concat(messages.search(q, 60, { mode: 'any', ...dated, ...extra }).filter((m) => !rows.some((r) => r.id === m.id)));
+      return rows.filter((m) => (!f.from || m.ts >= f.from) && (!f.to || m.ts < f.to));
+    };
+    let rows = f.chat ? find({ chatLike: f.chat }).filter((m) => lc(m.chatName).includes(lc(f.chat))) : find({});
+    if (softChat && f.chat && rows.length < 5) {
+      const have = new Set(rows.map((m) => m.id));
+      rows = rows.concat(find({}).filter((m) => !have.has(m.id)));
+    }
+    out.messages = rows.slice(0, limit)
       .map((m) => ({ id: m.id, chatId: m.chatId, chatName: m.chatName, ts: m.ts, fromMe: !!m.fromMe, author: m.authorName || (m.author && !/@/.test(m.author) ? m.author : (m.author ? contacts.resolve(m.author) : null)) || null, snippet: m.snippet || mark(m.body, q), mediaKind: m.mediaKind || null, mediaServe: m.mediaServe || null }));
   }
 

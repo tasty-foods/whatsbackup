@@ -12,17 +12,17 @@
   <link rel="icon" type="image/svg+xml" href="/wb-monogram.svg" />
 </head>
 <body>
-  <a class="app-skip" href="#workspace-content">Skip to workspace</a><aside class="app-sidebar" aria-label="App sidebar"><a class="workspace-brand" href="#" data-home aria-label="WhatsBackUp home"><img src="/wb-monogram.svg" width="30" height="30" alt="" /><span>WhatsBackUp<small>Your personal archive</small></span></a><nav class="workspace-nav" id="viewtoggle" aria-label="Workspace"><button data-v="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Home</span></button><button data-v="media"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m3 16 5-5 5 5 4-4 4 4"/></svg><span>Library</span><span id="nav-media-count" class="nav-count"></span></button><button data-v="convo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11a9 9 0 0 1-13 8l-5 2 1-5A9 9 0 1 1 21 11Z"/><path d="M8 9h8M8 13h5"/></svg><span>Conversations</span></button><button data-v="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M8 10h4"/></svg><span>Search &amp; ask</span></button><details class="nav-tools" id="nav-more-tools"><summary><span aria-hidden="true">•••</span> More tools</summary><button data-v="topics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg><span>Topics</span></button><button data-v="finals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Finals</span><span id="nav-finals-count" class="nav-count"></span></button><button data-v="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9M3 6V3h3M12 7v5l3 2"/></svg><span>Status Studio</span></button><button data-v="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 3 6 6-9 9-6-6Z M6 12l-3 7 2 2 7-3M3 21h18"/></svg><span>Clean up</span></button></details></nav><div class="sidebar-section-label">Shortcuts</div><div class="sidebar-links"><button id="nav-favorites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Favourites</span><span id="favorites-count" class="nav-count">0</span></button><button data-settings-tab="connection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="13" width="7" height="7" rx="2"/><path d="M7 11v6h7M14 7h3v6"/></svg><span>Sources &amp; imports</span></button><button data-settings-tab="storage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 0 9h-1M12 21V11m-3 3 3-3 3 3"/></svg><span>Storage &amp; copies</span></button></div><div class="sidebar-section-label saved-heading"><span>SAVED VIEWS</span><button id="save-view-shortcut" aria-label="Save current library view" title="Save current library view">+</button></div><div id="saved-views" class="saved-views"><p>Your useful searches,<br>one click away.</p></div><div class="sidebar-bottom"><div class="sidebar-links"><button id="open-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3-1 3-3 1v4l2 2-1 3 3 3 3-1 2 2h4l1-3 3-1V9l-3-1-1-3h-4l-2 2-3-1Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span><kbd>Ctrl ,</kbd></button></div><div class="sidebar-version"><button id="ver-badge" class="verbadge" title="App version"></button><span>Saved on your PC</span><button id="app-exit" class="quit-button" aria-label="Quit WhatsBackUp" title="Quit WhatsBackUp completely">⏻</button></div></div></aside><div class="app-workspace" id="workspace-content" tabindex="-1"><header class="workspace-topbar"><div class="workspace-location"><h1 id="workspace-title">Home</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search media in your archive" type="search" placeholder="Find a photo or file…" autocomplete="off"><kbd>Ctrl K</kbd></div><div class="workspace-top-actions"><button id="cloud-pill" class="pill cloud" hidden title="Media copy status"></button><button id="update-btn" class="btn small update-btn" title="Check for app updates">Updates</button><button class="btn primary" data-settings-tab="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>Import</span></button></div></header><div class="workspace-status"><div id="sub" class="sub">Connecting to your archive…</div><span id="workspace-date"></span></div>
+  <a class="app-skip" href="#workspace-content">Skip to workspace</a><aside class="app-sidebar" aria-label="App sidebar"><a class="workspace-brand" href="#" data-home aria-label="WhatsBackUp home"><img src="/wb-monogram.svg" width="30" height="30" alt="" /><span>WhatsBackUp<small>Your personal archive</small></span></a><nav class="workspace-nav" id="viewtoggle" aria-label="Workspace"><button data-v="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Home</span></button><button data-v="media"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m3 16 5-5 5 5 4-4 4 4"/></svg><span>Library</span><span id="nav-media-count" class="nav-count"></span></button><button data-v="convo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11a9 9 0 0 1-13 8l-5 2 1-5A9 9 0 1 1 21 11Z"/><path d="M8 9h8M8 13h5"/></svg><span>Conversations</span></button><button data-v="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5M8 10h4"/></svg><span>Search &amp; ask</span></button><details class="nav-tools" id="nav-more-tools"><summary><span aria-hidden="true">•••</span> More tools</summary><button data-v="topics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg><span>Topics</span></button><button data-v="finals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Finals</span><span id="nav-finals-count" class="nav-count"></span></button><button data-v="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9M3 6V3h3M12 7v5l3 2"/></svg><span>Status Studio</span></button><button data-v="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 3 6 6-9 9-6-6Z M6 12l-3 7 2 2 7-3M3 21h18"/></svg><span>Clean up</span></button></details></nav><div class="sidebar-section-label">Shortcuts</div><div class="sidebar-links"><button id="nav-favorites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Favourites</span><span id="favorites-count" class="nav-count">0</span></button><button data-settings-tab="connection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="13" width="7" height="7" rx="2"/><path d="M7 11v6h7M14 7h3v6"/></svg><span>Sources &amp; imports</span></button><button data-settings-tab="storage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 0 9h-1M12 21V11m-3 3 3-3 3 3"/></svg><span>Storage &amp; copies</span></button></div><div class="sidebar-section-label saved-heading"><span>SAVED VIEWS</span><button id="save-view-shortcut" aria-label="Save current library view" title="Save current library view">+</button></div><div id="saved-views" class="saved-views"><p>Your useful searches,<br>one click away.</p></div><div class="sidebar-bottom"><div class="sidebar-links"><button id="open-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3-1 3-3 1v4l2 2-1 3 3 3 3-1 2 2h4l1-3 3-1V9l-3-1-1-3h-4l-2 2-3-1Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span><kbd>Ctrl ,</kbd></button></div><div class="sidebar-version"><button id="ver-badge" class="verbadge" title="App version"></button><span>Saved on your PC</span><button id="app-exit" class="quit-button" aria-label="Quit WhatsBackUp" title="Quit WhatsBackUp completely">⏻</button></div></div></aside><main class="app-workspace" id="workspace-content" tabindex="-1"><header class="workspace-topbar"><div class="workspace-location"><h1 id="workspace-title">Home</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search media in your archive" type="search" placeholder="Find a photo or file…" autocomplete="off"><kbd>Ctrl K</kbd></div><div class="workspace-top-actions"><button id="update-btn" class="btn small update-btn" title="Check for app updates">Updates</button><button class="btn primary" data-settings-tab="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>Import</span></button></div></header><div class="workspace-status"><div id="sub" class="sub">Connecting to your archive…</div><button id="cloud-pill" class="pill cloud" hidden title="Media copy status"></button><span id="workspace-date"></span></div>
 
   <!-- Shown when downloads keep failing: the failure mode that used to be silent -->
-  <div id="health-banner" class="banner hidden">
+  <div id="health-banner" class="banner hidden" role="alert">
     <span id="health-text"></span>
     <button class="btn small" id="health-update">Check for updates</button>
     <button class="btn small ghost" id="health-dismiss">Dismiss</button>
   </div>
 
   <!-- The cloud folder is the product's whole point; its absence is said out loud -->
-  <div id="cloud-banner" class="banner hidden">
+  <div id="cloud-banner" class="banner hidden" role="alert">
     <span id="cloud-text"></span>
     <button class="btn small" id="cloud-check">Check now</button>
     <button class="btn small" id="cloud-settings">Open storage settings</button>
@@ -58,7 +58,7 @@
         </select></label>
         <button id="filters-open" class="btn" aria-controls="filterbar" aria-expanded="false">More filters</button>
         <button id="reels-open" class="btn" title="Play your videos one after another">▶ Quick play</button>
-        <button class="btn" id="export-matching">Export view</button><a id="zip" class="btn hidden" href="/api/zip">Download all photos</a><div class="layout-switch" role="group" aria-label="Library layout"><button data-layout="grid" aria-label="Grid layout" title="Grid layout">▦</button><button data-layout="masonry" aria-label="Masonry layout" title="Masonry layout">▥</button><button data-layout="list" aria-label="List layout" title="List layout">☰</button></div>
+        <button class="btn" id="export-matching">Export view</button><div class="layout-switch" role="group" aria-label="Library layout"><button data-layout="grid" aria-label="Grid layout" title="Grid layout">▦</button><button data-layout="masonry" aria-label="Masonry layout" title="Masonry layout">▥</button><button data-layout="list" aria-label="List layout" title="List layout">☰</button></div>
       </div>
     </div>
     <div class="activebar" id="activebar"></div>
@@ -122,8 +122,8 @@
         </label>
       </div>
     </div>
-    <div id="selection-bar" class="selection-bar hidden"><b id="selection-count">0 selected</b><button class="btn small" id="select-all">Select all in view</button><button class="btn small" id="selection-favorite">Add to favourites</button><button class="btn small primary" id="selection-export">Export selected</button><button class="btn small" id="selection-clear">Done</button><div class="selection-file-actions" role="group" aria-label="Selected file actions"><button class="btn small" data-file-action="folder" title="Select one file to open its folder">Open folder</button><button class="btn small" data-file-action="paths">Copy path</button><button class="btn small" data-file-action="files" title="Copy original files to paste into a chat, email or folder">Copy for attachment</button><button class="btn small" data-file-action="links" title="Copy a file:/// link that requires access to the same storage path">Copy file link</button></div></div><main id="gallery" class="gallery" aria-label="Archive media"></main>
-    <div id="empty" class="empty hidden">No photos or videos yet. New ones appear here the moment they arrive — or open <b>⚙︎ Settings → Import older</b> to pull in what came before.</div>
+    <div id="selection-bar" class="selection-bar hidden"><b id="selection-count">0 selected</b><button class="btn small" id="select-all">Select all in view</button><button class="btn small" id="selection-favorite">Add to favourites</button><button class="btn small primary" id="selection-export">Export selected</button><button class="btn small" id="selection-clear">Done</button><div class="selection-file-actions" role="group" aria-label="Selected file actions"><button class="btn small" data-file-action="folder" title="Select one file to open its folder">Open folder</button><button class="btn small" data-file-action="paths">Copy path</button><button class="btn small" data-file-action="files" title="Copy original files to paste into a chat, email or folder">Copy for attachment</button><button class="btn small" data-file-action="links" title="Copy a file:/// link that requires access to the same storage path">Copy file link</button></div></div><div id="gallery" class="gallery" role="region" aria-label="Archive media"></div>
+    <div id="empty" class="empty hidden"></div>
   </div>
 
   <!-- ===== Conversations view ===== -->
@@ -173,7 +173,7 @@
         <input id="ask-q" type="text" placeholder="What did we agree about the delivery?" aria-label="Ask a question" />
         <button class="btn primary" id="ask-go">Ask</button>
       </div>
-      <div id="ask-out" class="ask-out hidden"></div>
+      <div id="ask-out" class="ask-out hidden" aria-live="polite"></div>
     </details>
     <div id="sv-results"></div>
   </div>
@@ -217,6 +217,7 @@
   <!-- ===== Overview ===== -->
   <div id="view-overview" class="overview hidden">
     <section id="ov-next" class="next-step" aria-label="Next step"></section>
+    <section class="ov-backup" id="ov-backup" data-state="none" aria-label="Backup"></section>
     <nav class="home-shortcuts" aria-label="Open your archive">
       <button class="btn" data-home-view="media">Browse all files</button>
       <button class="btn" data-home-view="convo">Read chats</button>
@@ -226,8 +227,7 @@
       <h2 id="home-latest-title">Latest files</h2>
       <div id="home-recent-files" class="home-recent-files"></div>
     </section>
-    <details class="home-group" id="home-connections"><summary>Connections and backups</summary>
-    <section class="ov-backup" id="ov-backup" data-state="none"></section>
+    <details class="home-group" id="home-connections"><summary>Connections</summary>
     <section class="ov-sec" aria-labelledby="sources-title"><h2 id="sources-title" class="section-title">Your sources</h2><div id="ov-connections" class="source-cards"></div></section>
     </details>
     <details class="home-group"><summary>Archive details and tools</summary>
@@ -332,21 +332,21 @@
 
         <section class="st-card" id="st-compose">
           <h3>Compose</h3>
-          <textarea id="st-text" rows="3" placeholder="Type a status — or press ✨ to let the AI write from your instructions below"></textarea>
+          <textarea id="st-text" rows="3" aria-label="Status text" placeholder="Type a status — or press ✨ to let the AI write from your instructions below"></textarea>
           <div class="st-templates" id="st-templates"></div>
           <div class="row st-row">
             <button class="btn primary" id="st-post-now">Post now</button>
             <button class="btn" id="st-queue-add">Add to queue</button>
-            <span class="muted small" id="st-compose-note"></span>
+            <span class="muted small" id="st-compose-note" role="status"></span>
           </div>
           <div class="st-ai">
-            <div class="sec-title small">✨ AI writer</div>
-            <textarea id="st-ai-prompt" rows="2" placeholder="e.g. A short warm daily greeting for my customers, in Dutch. Mention it's {weekday}."></textarea>
+            <h4 class="sec-title small">✨ AI writer</h4>
+            <textarea id="st-ai-prompt" rows="2" aria-label="Instructions for the AI writer" placeholder="e.g. A short warm daily greeting for my customers, in Dutch. Mention it's {weekday}."></textarea>
             <label class="row toggle small"><input type="checkbox" id="st-chat-aware" /><span class="switch"></span>
               <span>Chat-aware — may read a 2-day digest of recent messages for context</span></label>
             <div class="row st-row">
               <button class="btn" id="st-ai-write">✨ Write one</button>
-              <span class="muted small" id="st-ai-note"></span>
+              <span class="muted small" id="st-ai-note" role="status"></span>
             </div>
           </div>
         </section>
@@ -355,24 +355,24 @@
           <h3>Schedule</h3>
           <div id="st-slots"></div>
           <div class="st-newslot">
-            <select id="ns-kind">
+            <select id="ns-kind" aria-label="How often to post">
               <option value="daily">Every day</option>
               <option value="weekly">Weekly</option>
               <option value="interval">Every N hours</option>
             </select>
-            <select id="ns-weekday" class="hidden">
+            <select id="ns-weekday" class="hidden" aria-label="Day of the week">
               <option value="1">Mon</option><option value="2">Tue</option><option value="3">Wed</option>
               <option value="4">Thu</option><option value="5">Fri</option><option value="6">Sat</option><option value="0">Sun</option>
             </select>
-            <input id="ns-at" type="time" value="09:00" />
-            <input id="ns-every" type="number" min="1" max="48" value="6" class="hidden num" title="hours" />
-            <select id="ns-source">
+            <input id="ns-at" type="time" value="09:00" aria-label="Time of day" />
+            <input id="ns-every" type="number" min="1" max="48" value="6" class="hidden num" title="hours" aria-label="Hours between posts" />
+            <select id="ns-source" aria-label="What to post">
               <option value="queue">from the queue</option>
               <option value="folder">from the drop folder</option>
               <option value="album">from an album</option>
               <option value="ai">AI writes it</option>
             </select>
-            <select id="ns-album" class="hidden"></select>
+            <select id="ns-album" class="hidden" aria-label="Album to post from"></select>
             <button class="btn" id="ns-add">Add</button>
           </div>
           <p class="muted small" id="st-folder-line"></p>
@@ -420,8 +420,8 @@
     </div>
   </div>
 
+  </main>
   <!-- Lightbox -->
-  </div>
 <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Media preview">
     <div class="file-reader-bar"><b id="lb-file-title"></b><button type="button" id="lb-details-toggle" aria-controls="lb-meta" aria-expanded="false">File details</button></div>
     <button class="lb-close" id="lb-close" aria-label="Close preview">✕</button>
@@ -432,13 +432,13 @@
   </div>
 
   <!-- ===== Quick play: one video at a time, swipe/scroll for the next ===== -->
-  <div id="reels" class="reels hidden">
+  <div id="reels" class="reels hidden" role="dialog" aria-modal="true" aria-label="Quick play">
     <div class="reels-bar">
       <button class="reels-btn" id="reels-back" title="Back to the gallery (Esc)">‹ Back</button>
       <span class="reels-count" id="reels-count"></span>
       <div class="reels-bar-right">
-        <button class="reels-btn" id="reels-mute" title="Sound (M)">🔇</button>
-        <button class="reels-btn" id="reels-close" title="Close (Esc)">✕</button>
+        <button class="reels-btn" id="reels-mute" title="Sound (M)" aria-label="Turn sound on or off">🔇</button>
+        <button class="reels-btn" id="reels-close" title="Close (Esc)" aria-label="Close Quick play">✕</button>
       </div>
     </div>
     <div class="reels-track" id="reels-track"></div>
@@ -523,23 +523,23 @@
         <button class="modal-close" id="settings-close" aria-label="Close settings">✕</button>
       </div>
 
-      <div class="tabs settabs" id="settabs">
-        <button data-t="appearance">Appearance</button>
-        <button data-t="connection" class="active">Sources</button>
-        <button data-t="capture">What to save</button>
-        <button data-t="storage">Where</button>
-        <button data-t="history">Import older</button>
-        <button data-t="ai">AI &amp; search</button>
-        <button data-t="app">App</button>
-        <button data-t="advanced">Advanced</button>
+      <div class="tabs settabs" id="settabs" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+        <button data-t="appearance" role="tab" id="settab-appearance" aria-controls="setpane-appearance" aria-selected="false">Appearance</button>
+        <button data-t="connection" class="active" role="tab" id="settab-connection" aria-controls="setpane-connection" aria-selected="true">Sources</button>
+        <button data-t="capture" role="tab" id="settab-capture" aria-controls="setpane-capture" aria-selected="false">What to save</button>
+        <button data-t="storage" role="tab" id="settab-storage" aria-controls="setpane-storage" aria-selected="false">Where</button>
+        <button data-t="history" role="tab" id="settab-history" aria-controls="setpane-history" aria-selected="false">Import older</button>
+        <button data-t="ai" role="tab" id="settab-ai" aria-controls="setpane-ai" aria-selected="false">AI &amp; search</button>
+        <button data-t="app" role="tab" id="settab-app" aria-controls="setpane-app" aria-selected="false">App</button>
+        <button data-t="advanced" role="tab" id="settab-advanced" aria-controls="setpane-advanced" aria-selected="false">Advanced</button>
       </div>
 
       <div class="modal-body">
 
         <!-- Connection -->
-        <div class="pane" data-pane="connection">
+        <div class="pane" data-pane="connection" role="tabpanel" id="setpane-connection" aria-labelledby="settab-connection">
           <div class="sec">
-            <div class="sec-title">WhatsApp</div>
+            <h3 class="sec-title">WhatsApp</h3>
             <div class="row"><span id="conn-status" class="muted">…</span></div>
             <div class="row"><span id="health-status" class="muted small"></span></div>
             <div class="row wrap">
@@ -550,22 +550,23 @@
           </div>
 
           <div class="sec" id="cgpt-sec">
-            <div class="sec-title">ChatGPT</div>
+            <h3 class="sec-title">ChatGPT</h3>
             <p class="muted small">The photos you sent to ChatGPT and the images it made, kept here with the rest and sorted the same way. Only photos &mdash; no conversation, message or prompt is stored. You sign in once, in a window that opens; nothing is typed for you and the password is never seen by this app.</p>
             <div class="row"><span id="cgpt-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="cgpt-last" class="muted small"></span></div>
             <div class="row wrap">
               <button id="cgpt-connect" class="btn primary">Connect ChatGPT&hellip;</button>
               <button id="cgpt-scan" class="btn">Import now</button>
+              <button id="cgpt-stop" class="btn hidden">Stop import</button>
               <button id="cgpt-disconnect" class="btn danger">Forget this account&hellip;</button>
             </div>
-            <div class="sec-title" style="margin-top:14px;font-size:12px">What to import</div>
+            <h4 class="sec-title minor">What to import</h4>
             <label class="row toggle"><input type="checkbox" id="set-chatgptUploads" /><span class="switch"></span><span>Photos you sent to ChatGPT</span></label>
             <label class="row toggle"><input type="checkbox" id="set-chatgptGenerated" /><span class="switch"></span><span>Photos ChatGPT made for you</span></label>
             <label class="row toggle"><input type="checkbox" id="set-chatgptSearchChats" /><span class="switch"></span><span>Also find older photos inside chats (slow)</span></label>
             <p class="muted small">Images ChatGPT made since spring 2025 and your 25 latest uploads come straight from ChatGPT&rsquo;s image library, in seconds. Anything older is only inside the chats, so finding it means opening each chat &mdash; ChatGPT allows about one a minute, so a large account takes a day or so, and it picks up where it stopped. Only the photos are kept; nothing written in a chat is.</p>
             <div class="row"><span id="cgpt-where" class="muted small"></span></div>
-            <div class="sec-title" style="margin-top:14px;font-size:12px">When</div>
+            <h4 class="sec-title minor">When</h4>
             <label class="row toggle">
               <input type="checkbox" id="set-chatgptEnabled" /><span class="switch"></span>
               <span>Import new images on a schedule</span>
@@ -584,19 +585,20 @@
           </div>
 
           <div class="sec" id="gem-sec">
-            <div class="sec-title">Gemini</div>
+            <h3 class="sec-title">Gemini</h3>
             <p class="muted small">Every photo Gemini made for you, from its Library. You sign in with Google once, in a window that opens; nothing is typed for you and the password is never seen by this app.</p>
             <div class="row"><span id="gem-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="gem-last" class="muted small"></span></div>
             <div class="row wrap">
               <button id="gem-connect" class="btn primary">Connect Gemini&hellip;</button>
               <button id="gem-scan" class="btn">Import now</button>
+              <button id="gem-stop" class="btn hidden">Stop import</button>
               <button id="gem-disconnect" class="btn danger">Forget this account&hellip;</button>
             </div>
-            <div class="sec-title" style="margin-top:14px;font-size:12px">What to import</div>
+            <h4 class="sec-title minor">What to import</h4>
             <p class="muted small">Every photo in your Gemini Library. Gemini keeps no separate uploads there, so there is nothing to choose; conversations are never stored.</p>
             <div class="row"><span id="gem-where" class="muted small"></span></div>
-            <div class="sec-title" style="margin-top:14px;font-size:12px">When</div>
+            <h4 class="sec-title minor">When</h4>
             <label class="row toggle">
               <input type="checkbox" id="set-geminiEnabled" /><span class="switch"></span>
               <span>Import new images on a schedule</span>
@@ -615,7 +617,7 @@
           </div>
 
           <div class="sec" id="gp-sec">
-            <div class="sec-title">Google Photos <span class="tag">Preview</span></div>
+            <h3 class="sec-title">Google Photos <span class="tag">Preview</span></h3>
             <p class="muted small">Keep a copy of photos and videos from your Google Photos timeline in this library. Choose Connect, sign in with Google in the window that opens, then choose Import now.</p>
             <div class="row"><span id="gp-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="gp-last" class="muted small"></span></div>
@@ -628,7 +630,7 @@
             <p class="muted small">Downloads the files Google Photos offers, with duplicate detection. Large libraries can take hours; you can stop and run again to skip files already saved. Dates use Google&rsquo;s photo label when readable, otherwise the import date. Original file metadata is kept.</p>
             <p class="muted small">This uses the Google Photos website, so changes to that website can interrupt imports. Only the main timeline is read; archived photos, Locked Folder, trash and photos only in shared albums are excluded. Sync copies files into WhatsBackUp; it does not upload or delete anything in Google Photos.</p>
             <div class="row"><span id="gp-where" class="muted small"></span></div>
-            <div class="sec-title" style="margin-top:14px;font-size:12px">When</div>
+            <h4 class="sec-title minor">When</h4>
             <label class="row toggle">
               <input type="checkbox" id="set-googlePhotosEnabled" /><span class="switch"></span>
               <span>Import new photos and videos on a schedule</span>
@@ -647,7 +649,7 @@
           </div>
 
           <div class="sec" id="cloud-sec">
-            <div class="sec-title">Cloud folder</div>
+            <h3 class="sec-title">Cloud folder</h3>
             <p class="muted small">A second copy of your media. File sizes are checked here; check your cloud app to confirm uploads have finished. Message text stays on this PC.</p>
             <div class="row"><span id="cloud-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="cloud-counts" class="muted small"></span></div>
@@ -663,9 +665,9 @@
         </div>
 
         <!-- Capture -->
-        <div class="pane hidden" data-pane="capture">
+        <div class="pane hidden" data-pane="capture" role="tabpanel" id="setpane-capture" aria-labelledby="settab-capture">
           <div class="sec">
-            <div class="sec-title">Media types</div>
+            <h3 class="sec-title">Media types</h3>
             <label class="row toggle"><input type="checkbox" id="set-captureImages" /><span class="switch"></span><span>Photos</span></label>
             <label class="row toggle"><input type="checkbox" id="set-captureVideos" /><span class="switch"></span><span>Videos</span></label>
             <label class="row toggle"><input type="checkbox" id="set-captureVoice" /><span class="switch"></span><span>Voice notes</span></label>
@@ -674,17 +676,19 @@
             <label class="row toggle"><input type="checkbox" id="set-captureStickers" /><span class="switch"></span><span>Stickers</span></label>
           </div>
           <div class="sec">
-            <div class="sec-title">Which chats</div>
-            <label class="row toggle"><input type="checkbox" id="set-captureReceived" /><span class="switch"></span><span>Things sent <b>to</b> you</span></label>
-            <label class="row toggle"><input type="checkbox" id="set-captureSent" /><span class="switch"></span><span>Things <b>you</b> send</span></label>
+            <h3 class="sec-title">Which chats</h3>
+            <label class="row toggle"><input type="checkbox" id="set-captureReceived" /><span class="switch"></span><span>Photos and files sent <b>to</b> you</span></label>
+            <label class="row toggle"><input type="checkbox" id="set-captureSent" /><span class="switch"></span><span>Photos and files <b>you</b> send</span></label>
+            <p class="muted small">These two switches are about files only. Message text, when you keep it, is saved for both sides of a chat.</p>
             <label class="row toggle"><input type="checkbox" id="set-captureGroups" /><span class="switch"></span><span>Group chats</span></label>
             <div class="row col">
-              <label class="lbl">Skip these chats (one name per line)</label>
+              <label class="lbl" for="set-excludedChats">Skip these chats (one name per line)</label>
               <textarea id="set-excludedChats" class="txt area" rows="3" placeholder="Family group&#10;Work announcements"></textarea>
             </div>
+            <p class="muted small">Skipped chats are not saved at all - no files, no text. The same goes for group chats when that switch is off.</p>
           </div>
           <div class="sec">
-            <div class="sec-title">Conversations</div>
+            <h3 class="sec-title">Conversations</h3>
             <label class="row toggle"><input type="checkbox" id="set-captureConversations" /><span class="switch"></span>
               <span>Store message text so you can read and search conversations</span></label>
             <p class="muted small" id="convo-where">Message text is kept <b>only on this PC</b> unless you switch on the copy below.</p>
@@ -709,41 +713,41 @@
         </div>
 
         <!-- Storage -->
-        <div class="pane hidden" data-pane="storage">
+        <div class="pane hidden" data-pane="storage" role="tabpanel" id="setpane-storage" aria-labelledby="settab-storage">
           <div class="sec">
-            <div class="sec-title">Media folder</div>
+            <h3 class="sec-title">Media folder</h3>
             <div class="row">
-              <input id="set-mediaRoot" type="text" class="txt" placeholder="(the app's own folder)" />
+              <input id="set-mediaRoot" type="text" class="txt" aria-label="Media folder" placeholder="(the app's own folder)" />
               <button class="btn" id="btn-browse-media">Browse…</button>
               <button class="btn" id="btn-open-media">Open</button>
             </div>
-            <p class="muted small">Photos, voice notes and documents live here. Changing it takes effect after a restart; existing files stay where they are.</p>
+            <p class="muted small">Photos, voice notes and documents are saved here. A new folder is used after a restart. Files already saved are not moved for you. To keep seeing them, close WhatsBackUp and move the images, videos and files folders from the old folder into the new one.</p>
           </div>
           <div class="sec">
-            <div class="sec-title">Cloud folder</div>
+            <h3 class="sec-title">Cloud folder</h3>
             <p class="muted small">Videos are written straight into this folder, so your cloud client syncs them off the PC. Leave empty to keep everything local.</p>
             <div class="row">
-              <input id="set-cloudRoot" type="text" class="txt" placeholder="P:\WhatsApp Media" />
+              <input id="set-cloudRoot" type="text" class="txt" aria-label="Cloud folder" placeholder="P:\WhatsApp Media" />
               <button class="btn" id="btn-browse-cloud">Browse…</button>
               <button class="btn" id="btn-checkpath">Check</button>
             </div>
             <div class="row"><span id="path-status" class="muted small"></span></div>
           </div>
           <div class="sec">
-            <div class="sec-title">Space used</div>
+            <h3 class="sec-title">Space used</h3>
             <table class="paths" id="storage-table"></table>
             <!-- Retention is not implemented in the engine; no control until src/ deletes anything. -->
           </div>
           <div class="sec">
-            <div class="sec-title">Where everything lives</div>
+            <h3 class="sec-title">Where everything lives</h3>
             <table class="paths" id="paths"></table>
           </div>
         </div>
 
         <!-- History -->
-        <div class="pane hidden" data-pane="history">
+        <div class="pane hidden" data-pane="history" role="tabpanel" id="setpane-history" aria-labelledby="settab-history">
           <div class="sec">
-            <div class="sec-title">Import old images, videos &amp; conversations</div>
+            <h3 class="sec-title">Import old images, videos &amp; conversations</h3>
             <p class="muted small">Pulls media and message history already in your chats, as far back as WhatsApp lets a linked device see. Safe to run anytime — anything already saved is skipped. For a chat's whole history, enter a large number (such as 50000) and keep the phone online: WhatsApp fetches the older part from the phone, and a long chat can take minutes.</p>
             <div class="row">
               <label class="lbl">Scan up to
@@ -764,7 +768,8 @@
             </div>
             <div class="row">
               <button id="btn-backfill" class="btn primary">⧉ Import history now</button>
-              <span id="backfill-status" class="muted small"></span>
+              <button id="btn-backfill-stop" class="btn hidden" type="button">Stop import</button>
+              <span id="backfill-status" class="muted small" role="status"></span>
             </div>
             <div class="row"><span class="muted small" id="last-sync-line">Last import: never</span></div>
             <div class="progress hidden" id="backfill-progress"><div class="bar" id="backfill-bar"></div></div>
@@ -773,44 +778,44 @@
         </div>
 
         <!-- AI sorting -->
-        <div class="pane hidden" data-pane="ai">
+        <div class="pane hidden" data-pane="ai" role="tabpanel" id="setpane-ai" aria-labelledby="settab-ai">
           <div class="sec">
-            <div class="sec-title">Find files by what is inside them</div>
-            <p class="muted small">Describe a photo, search text inside a document, or find a moment in a video. The index saves those details on your PC. Your chosen AI service reads photos and sampled video frames, and transcribes scanned document pages. Text documents are read locally.</p>
+            <h3 class="sec-title">Find files by what is inside them</h3>
+            <p class="muted small">Describe a photo, search text inside a document, or find a moment in a video. The index saves those details on your PC. Your chosen AI service reads photos and sampled video frames, and transcribes scanned document pages. Text documents are read on this PC. Their text goes to the AI service only if you switch that on below.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiEnabled" /><span class="switch"></span><span>Use AI to sort my media and conversations</span></label>
           </div>
 
           <div class="sec" id="ai-consent-sec">
-            <div class="sec-title">What leaves this PC</div>
-            <p class="muted small">Preview examples of the data used. Visual indexing sends resized photos, sampled video frames or scanned pages. AI search sends your query and short excerpts from candidate matches; album sorting sends brief descriptions.</p>
+            <h3 class="sec-title">What leaves this PC</h3>
+            <p class="muted small">Preview examples of the data used. Visual indexing sends resized photos, sampled video frames or scanned pages. AI search sends your query and short excerpts from candidate matches; album sorting sends brief descriptions. Document text is sent only when you switch on "Also send the text of documents" - then up to 9,000 characters of each document.</p>
             <div class="row wrap">
               <button class="btn" id="btn-ai-preview">Preview what AI receives</button>
             </div>
             <pre id="ai-preview" class="payload hidden"></pre>
             <p class="muted small hidden" id="ai-local-note"><b>This one runs on your own PC.</b> With a local model the data below is handed to a program on this machine — nothing goes over the internet, and it costs nothing.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiConsent" /><span class="switch"></span>
-              <span>I understand photos, sampled video frames, scanned pages, search queries, matching excerpts and selected message text are sent to my chosen AI service</span></label>
+              <span>I understand photos, sampled video frames, scanned pages, search queries, matching excerpts and selected message text are sent to my chosen AI service - and document text too, if I switch that on</span></label>
           </div>
 
           <div class="sec">
-            <div class="sec-title">Service</div>
+            <h3 class="sec-title">Service</h3>
             <div class="row">
-              <label class="lbl">Provider</label>
+              <label class="lbl" for="set-aiProvider">Provider</label>
               <select id="set-aiProvider" class="txt"></select>
             </div>
             <div class="row" id="ai-baseurl-row">
-              <label class="lbl">Address</label>
+              <label class="lbl" for="set-aiBaseUrl">Address</label>
               <input id="set-aiBaseUrl" type="text" class="txt" placeholder="https://…/v1" />
             </div>
             <div class="row" id="ai-key-row">
-              <label class="lbl">API key</label>
+              <label class="lbl" for="ai-key">API key</label>
               <input id="ai-key" type="password" class="txt" placeholder="Paste your key" autocomplete="off" />
               <button class="btn" id="btn-ai-savekey">Save key</button>
               <button class="btn ghost" id="btn-ai-clearkey">Forget</button>
             </div>
             <div class="row"><span id="ai-key-hint" class="muted small"></span></div>
             <div class="row">
-              <label class="lbl">Model</label>
+              <label class="lbl" for="set-aiModel">Model</label>
               <input id="set-aiModel" type="text" class="txt" list="ai-model-list" placeholder="model name" />
               <datalist id="ai-model-list"></datalist>
             </div>
@@ -827,7 +832,7 @@
             <div id="ai-probe" class="probe hidden"></div>
 
             <div class="sec" id="ai-chain-sec" style="margin-top:18px">
-              <div class="sec-title">Fallback chain</div>
+              <h4 class="sec-title">Fallback chain</h4>
               <p class="muted small">Free tiers run out — every day, by design. When one model's allowance is used up the next model or provider takes over; when all of them are resting, sorting waits and resumes by itself. Nothing is marked failed for running out of quota.</p>
               <label class="row toggle">
                 <input type="checkbox" id="set-aiChainEnabled" /><span class="switch"></span>
@@ -835,19 +840,21 @@
               </label>
               <div id="ai-chain-list"></div>
               <div class="row">
-                <select id="ai-chain-pick" class="txt" style="max-width:230px"></select>
+                <select id="ai-chain-pick" class="txt" style="max-width:230px" aria-label="Provider to add"></select>
                 <button class="btn" id="btn-chain-add">Add to chain</button>
                 <button class="btn" id="btn-chain-test">Test every provider</button>
               </div>
-              <div class="row"><span id="chain-test-status" class="muted small"></span></div>
+              <div class="row"><span id="chain-test-status" class="muted small" role="status"></span></div>
             </div>
           </div>
 
           <div class="sec">
-            <div class="sec-title">What to sort, and when</div>
+            <h3 class="sec-title">What to sort, and when</h3>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseImages" /><span class="switch"></span><span>Photos: objects, colours, details and visible text</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseVideos" /><span class="switch"></span><span>Videos: sampled scenes with timestamps</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseDocuments" /><span class="switch"></span><span>Documents: PDF, Office and text files</span></label>
+            <label class="row toggle"><input type="checkbox" id="ai-send-document-text" aria-describedby="ai-send-document-text-note" /><span class="switch"></span><span>Also send the text of documents to the AI service (off: document text stays on this PC)</span></label>
+            <p class="muted small" id="ai-send-document-text-note">When this is on, up to 9,000 characters of each document go to your AI service, so it can give the document a title, a summary and a type. When it is off, documents are still read and searchable on this PC.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiTranscribeAudio" /><span class="switch"></span><span>Voice notes and audio → transcripts you can read and search</span></label>
             <p class="muted small" id="ai-audio-note"></p>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseChats" /><span class="switch"></span><span>Conversations → what each chat is for, projects</span></label>
@@ -856,7 +863,7 @@
             <p class="muted small" id="ai-embed-note"></p>
             <label class="row toggle"><input type="checkbox" id="set-aiFinals" /><span class="switch"></span><span>Find versions of one thing and suggest which to keep as final</span></label>
             <div class="row">
-              <label class="lbl">Run</label>
+              <label class="lbl" for="set-aiMode">Run</label>
               <select id="set-aiMode" class="txt">
                 <option value="manual">Only when I click</option>
                 <option value="assist">When I click, then automatically for new items</option>
@@ -865,7 +872,7 @@
             </div>
             <div class="row">
               <label class="lbl">Stop after spending
-                <input id="set-aiMonthlyBudget" type="number" min="0" max="10000" step="1" class="num" /> $ a month
+                <input id="set-aiMonthlyBudget" type="number" min="0" max="10000" step="0.01" class="num" /> $ a month
               </label>
               <span class="muted small">(0 = no limit)</span>
             </div>
@@ -873,15 +880,15 @@
           </div>
 
           <div class="sec">
-            <div class="sec-title">Speed &amp; detail</div>
+            <h3 class="sec-title">Speed &amp; detail</h3>
             <label class="row toggle"><input type="checkbox" id="set-aiResumeOnLaunch"><span class="switch"></span><span>Resume unfinished indexing after restarting the app</span></label>
             <label class="preference-row"><span><b>Background workload</b><small>Quiet keeps one item in flight and leaves more room for other apps.</small></span><select id="set-performanceMode" class="txt"><option value="quiet">Quiet · 1 at a time</option><option value="balanced">Balanced · 2 at a time</option><option value="fast">Faster · 3 at a time</option></select></label>
             <label class="preference-row"><span><b>Frames per video</b><small>Evenly sampled across the clip. More frames find more scenes. Audio is not transcribed.</small></span><input id="set-aiVideoFrames" type="number" min="2" max="12" class="num"></label>
             <label class="preference-row"><span><b>Pages per document</b><small>Maximum pages read from each PDF. Longer files are marked partial.</small></span><input id="set-aiDocumentPages" type="number" min="1" max="200" class="num"></label>
-            <label class="preference-row"><span><b>Scanned pages per document</b><small>AI transcription limit. Set 0 to keep document processing entirely local.</small></span><input id="set-aiOcrPages" type="number" min="0" max="12" class="num"></label>
+            <label class="preference-row"><span><b>Scanned pages per document</b><small>How many scanned pages the AI service may read. Set 0 to send no pages. Document text has its own switch above.</small></span><input id="set-aiOcrPages" type="number" min="0" max="12" class="num"></label>
           </div>
           <div class="sec">
-            <div class="sec-title">Build or resume the index</div>
+            <h3 class="sec-title">Build or resume the index</h3>
             <div class="row"><span id="ai-estimate" class="muted small">…</span></div>
             <div class="row wrap">
               <button class="btn primary" id="btn-ai-run">Analyse and sort</button>
@@ -889,11 +896,11 @@
               <button class="btn" id="btn-ai-cancel">Pause indexing</button>
             </div>
             <div class="progress hidden" id="ai-progress"><div class="bar" id="ai-bar"></div></div>
-            <div class="row"><span id="ai-run-status" class="muted small"></span></div>
+            <div class="row"><span id="ai-run-status" class="muted small" role="status"></span></div>
           </div>
 
           <div class="sec">
-            <div class="sec-title">Data</div>
+            <h3 class="sec-title">Data</h3>
             <div class="row wrap">
               <button class="btn danger" id="btn-ai-wipe">Delete all AI labels and albums</button>
             </div>
@@ -902,16 +909,16 @@
         </div>
 
         <!-- App -->
-        <div class="pane hidden" data-pane="app">
+        <div class="pane hidden" data-pane="app" role="tabpanel" id="setpane-app" aria-labelledby="settab-app">
           <div class="sec">
-            <div class="sec-title">Starting and closing</div>
+            <h3 class="sec-title">Starting and closing</h3>
             <label class="row toggle"><input type="checkbox" id="set-startWithWindows" /><span class="switch"></span><span>Start when Windows starts</span></label>
             <label class="row toggle"><input type="checkbox" id="set-startMinimized" /><span class="switch"></span><span>Start hidden in the system tray</span></label>
             <label class="row toggle"><input type="checkbox" id="set-closeToTray" /><span class="switch"></span><span>Closing the window keeps it running in the tray</span></label>
             <p class="muted small">It has to keep running to catch new media — WhatsApp only delivers to a device that's connected.</p>
           </div>
           <div class="sec">
-            <div class="sec-title">Notifications &amp; updates</div>
+            <h3 class="sec-title">Notifications &amp; updates</h3>
             <label class="row toggle"><input type="checkbox" id="set-notifyOnProblem" /><span class="switch"></span><span>Tell me if saving stops</span></label>
             <label class="row toggle"><input type="checkbox" id="set-autoUpdate" /><span class="switch"></span><span>Check for updates automatically</span></label>
             <div class="row wrap">
@@ -923,7 +930,7 @@
             <p class="muted small">Checks on startup and every four hours. New versions download in the background, then install when you choose Restart and install or quit the app. Closing to the tray keeps the app running.</p>
           </div>
           <div class="sec">
-            <div class="sec-title">Help &amp; diagnostics</div>
+            <h3 class="sec-title">Help &amp; diagnostics</h3>
             <div class="row wrap">
               <button id="btn-open-logs" class="btn">Open log folder</button>
               <button id="btn-copy-diag" class="btn">Copy diagnostic report</button>
@@ -934,33 +941,33 @@
           </div>
         </div>
 
-        <div class="pane hidden" data-pane="appearance"><div class="settings-intro"><h3>Appearance</h3></div><div class="sec"><div class="sec-title">Colour &amp; comfort</div><label class="preference-row"><span><b>Colour theme</b><small>Follow Windows, or choose your own.</small></span><select id="set-uiTheme" class="txt"><option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label class="preference-row"><span><b>Interface density</b><small>More breathing room, or more files on screen.</small></span><select id="set-uiDensity" class="txt"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label><label class="row toggle"><input type="checkbox" id="set-uiReduceMotion"><span class="switch"></span><span>Reduce interface motion</span></label></div><div class="sec"><div class="sec-title">Your library</div><label class="preference-row"><span><b>Default layout</b><small>A tidy grid, original proportions or a detailed list.</small></span><select id="set-uiLayout" class="txt"><option value="grid">Grid</option><option value="masonry">Masonry</option><option value="list">List</option></select></label><label class="row toggle"><input type="checkbox" id="set-uiShowCaptions"><span class="switch"></span><span>Show file names and details below thumbnails</span></label><label class="row toggle"><input type="checkbox" id="set-uiVideoPreview"><span class="switch"></span><span>Play muted video previews on hover</span></label><label class="preference-row"><span><b>Open the app on</b><small>Choose your starting point.</small></span><select id="set-uiStartView" class="txt"><option value="overview">Home</option><option value="media">Library</option><option value="convo">Conversations</option></select></label></div><div class="sec"><div class="sec-title">Keyboard shortcuts</div><dl class="shortcut-list"><div><dt>Search your media</dt><dd>Ctrl K</dd></div><div><dt>Open settings</dt><dd>Ctrl ,</dd></div><div><dt>Close a preview or dialog</dt><dd>Esc</dd></div><div><dt>Previous / next media</dt><dd>← / →</dd></div></dl></div></div>
+        <div class="pane hidden" data-pane="appearance" role="tabpanel" id="setpane-appearance" aria-labelledby="settab-appearance"><div class="settings-intro"><h3>Appearance</h3></div><div class="sec"><h3 class="sec-title">Colour &amp; comfort</h3><label class="preference-row"><span><b>Colour theme</b><small>Follow Windows, or choose your own.</small></span><select id="set-uiTheme" class="txt"><option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label class="preference-row"><span><b>Interface density</b><small>More breathing room, or more files on screen.</small></span><select id="set-uiDensity" class="txt"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label><label class="row toggle"><input type="checkbox" id="set-uiReduceMotion"><span class="switch"></span><span>Reduce interface motion</span></label></div><div class="sec"><h3 class="sec-title">Your library</h3><label class="preference-row"><span><b>Default layout</b><small>A tidy grid, original proportions or a detailed list.</small></span><select id="set-uiLayout" class="txt"><option value="grid">Grid</option><option value="masonry">Masonry</option><option value="list">List</option></select></label><label class="row toggle"><input type="checkbox" id="set-uiShowCaptions"><span class="switch"></span><span>Show file names and details below thumbnails</span></label><label class="row toggle"><input type="checkbox" id="set-uiVideoPreview"><span class="switch"></span><span>Play muted video previews on hover</span></label><label class="preference-row"><span><b>Open the app on</b><small>Choose your starting point.</small></span><select id="set-uiStartView" class="txt"><option value="overview">Home</option><option value="media">Library</option><option value="convo">Conversations</option></select></label></div><div class="sec"><h3 class="sec-title">Keyboard shortcuts</h3><dl class="shortcut-list"><div><dt>Search your media</dt><dd>Ctrl K</dd></div><div><dt>Open settings</dt><dd>Ctrl ,</dd></div><div><dt>Close a preview or dialog</dt><dd>Esc</dd></div><div><dt>Previous / next media</dt><dd>← / →</dd></div></dl></div></div>
 <!-- Advanced -->
-        <div class="pane hidden" data-pane="advanced">
-          <div class="sec"><div class="sec-title">Responsiveness</div><p class="muted small">Check whether capture is responding and how much memory Windows has available. Background workload can be adjusted under AI settings.</p><button class="btn" id="performance-check">Check performance</button><p id="performance-result" role="status" class="muted small"></p></div>
+        <div class="pane hidden" data-pane="advanced" role="tabpanel" id="setpane-advanced" aria-labelledby="settab-advanced">
+          <div class="sec"><h3 class="sec-title">Responsiveness</h3><p class="muted small">Check whether capture is responding and how much memory Windows has available. Background workload can be adjusted under AI settings.</p><button class="btn" id="performance-check">Check performance</button><p id="performance-result" role="status" class="muted small"></p></div>
           <div class="sec">
-            <div class="sec-title">Dashboard</div>
+            <h3 class="sec-title">Dashboard</h3>
             <div class="row">
               <label class="lbl">Port <input id="set-port" type="number" min="1" max="65535" class="num" /></label>
               <span class="muted small">Change only if something else uses it.</span>
             </div>
           </div>
           <div class="sec">
-            <div class="sec-title">Downloads</div>
+            <h3 class="sec-title">Downloads</h3>
             <div class="row">
               <label class="lbl">Give up on a single download after
                 <input id="set-downloadTimeoutSec" type="number" min="10" max="600" step="10" class="num" /> seconds</label>
             </div>
           </div>
           <div class="sec">
-            <div class="sec-title">Logs</div>
+            <h3 class="sec-title">Logs</h3>
             <div class="row">
               <label class="lbl">Keep log files under
                 <input id="set-logMaxMB" type="number" min="1" max="100" class="num" /> MB</label>
             </div>
           </div>
           <div class="sec">
-            <div class="sec-title">Maintenance</div>
+            <h3 class="sec-title">Maintenance</h3>
             <div class="row wrap">
               <button id="btn-remove-samples" class="btn">Remove sample images</button>
             </div>

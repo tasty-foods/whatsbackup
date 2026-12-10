@@ -46,9 +46,39 @@ const state = {
   lastRun: null,
   nextScanAt: null,
   progress: null,
+  stopping: false,          // Stop was pressed and the import is winding down
 };
 let timer = null;
+let startTimer = null;      // the first look after start-up
 let browser = null;
+let stopper = null;         // the stop switch of the sign-in or import that is running
+let closing = false;        // the app is shutting down: nothing new is started
+let unsureLooks = 0;        // looks in a row that could not tell whether the sign-in still holds
+const idleWaiters = [];
+const UNSURE = 'Could not check the Gemini sign-in. It will try again later.';
+const SIGNED_OUT = 'Gemini is signed out - connect again.';
+const UNSURE_RETRY_MS = 30 * 60 * 1000;   // how soon to look again when the sign-in could not be checked
+const SIGN_IN_WAIT_MS = 20 * 1000;        // how long a look waits for the page to show who is signed in
+
+// Stop, Forget and closing the app all pull the same switch.
+const halted = () => !!(stopper && stopper.signal.aborted);
+// A wait that the switch cuts short.
+const pauseFor = (ms) => new Promise((resolve) => {
+  const signal = stopper && stopper.signal;
+  if (signal && signal.aborted) return resolve();
+  let t = null;
+  const done = () => { if (t) clearTimeout(t); if (signal) signal.removeEventListener('abort', done); resolve(); };
+  if (signal) signal.addEventListener('abort', done, { once: true });
+  t = setTimeout(done, ms);
+});
+const begin = () => { state.busy = true; state.stopping = false; stopper = new AbortController(); };
+const finish = () => { state.busy = false; state.stopping = false; stopper = null; for (const wake of idleWaiters.splice(0)) wake(); };
+// Resolves when nothing is running any more, or after capMs at the latest.
+const whenIdle = (capMs) => new Promise((resolve) => {
+  if (!state.busy) return resolve();
+  idleWaiters.push(resolve);
+  const t = setTimeout(resolve, capMs); if (t && t.unref) t.unref();
+});
 
 const log = (...a) => console.log('[gemini]', ...a);
 const MARKER = () => path.join(PROFILE_DIR, 'linked.json');
@@ -68,7 +98,8 @@ async function launch({ headed = false } = {}) {
   // once); see browser-profile.js.
   const profile = require('../browser-profile');
   profile.forgetTabs(PROFILE_DIR);
-  const args = ['--disable-gpu', ...profile.QUIET_ARGS, '--disable-blink-features=AutomationControlled'];
+  // English pages, so the sign-in check reads the same labels everywhere.
+  const args = ['--disable-gpu', ...profile.QUIET_ARGS, '--disable-blink-features=AutomationControlled', '--lang=en-US'];
   if (process.env.WB_NO_SANDBOX === '1') args.push('--no-sandbox', '--disable-setuid-sandbox');
   const opts = {
     headless: !headed, args, userDataDir: PROFILE_DIR,
@@ -81,14 +112,20 @@ async function launch({ headed = false } = {}) {
   return browser;
 }
 
+// A close already under way (Stop starts one) is waited for too, so nothing
+// opens the profile again or deletes it while that Chrome still holds it.
+let closingBrowser = null;
 async function closeBrowser() {
   const b = browser; browser = null;
-  if (b) { try { await b.close(); } catch (_) {} }
+  if (b) closingBrowser = (async () => { try { await b.close(); } catch (_) {} })();
+  const pending = closingBrowser;
+  if (pending) { await pending; if (closingBrowser === pending) closingBrowser = null; }
 }
 
 async function openPage(b, pathname) {
   const page = await b.newPage();
   page.setDefaultTimeout(PAGE_TIMEOUT_MS);
+  try { await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' }); } catch (_) {}
   try { const ua = await b.userAgent(); if (/HeadlessChrome/.test(ua)) await page.setUserAgent(ua.replace('HeadlessChrome', 'Chrome')); } catch (_) {}
   for (let i = 0; i <= NAV_RETRIES; i++) {
     try { await page.goto(ORIGIN + pathname, { waitUntil: 'domcontentloaded' }); return page; }
@@ -97,73 +134,140 @@ async function openPage(b, pathname) {
   return page;
 }
 
-// Signed in looks like the account button being there and the address not
-// being Google's sign-in. Checked in the page, where a navigation in progress
-// can throw — that is "not yet", not "no".
-async function signedIn(page) {
+// One look at the page. Three answers, because "could not tell" is not
+// "signed out":
+//   'in'       an account control is on the page (found by its link, which
+//              is the same in every language, or by its label)
+//   'out'      Google's sign-in page, or a visible sign-in link
+//   'unknown'  neither yet: the page is still drawing, a navigation is in
+//              progress, or the page could not be read
+// Only 'out' may ever take the saved sign-in away.
+async function signInState(page) {
   try {
-    if (/accounts\.google\.com/.test(page.url())) return false;
-    return await page.evaluate(() => !!document.querySelector('a[aria-label^="Google Account"], img[alt^="Google Account"]'));
-  } catch (_) { return false; }
+    if (page.isClosed && page.isClosed()) return 'unknown';
+    if (/^https:\/\/accounts\.google\.com\//.test(page.url())) return 'out';
+    const seen = await page.evaluate(() => {
+      const account = 'a[href*="accounts.google.com/SignOutOptions"], a[href*="accounts.google.com/SignOut"], a[href^="https://myaccount.google.com/"], '
+        + 'a[aria-label^="Google Account"], img[alt^="Google Account"], [aria-label*="Google Account"], [aria-label*="Google-account"], [aria-label*="Compte Google"], [aria-label*="Google-Konto"], [aria-label*="חשבון Google"]';
+      if (document.querySelector(account)) return 'in';
+      const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      for (const a of document.querySelectorAll('a[href*="accounts.google.com/ServiceLogin"], a[href*="/signin"]')) if (visible(a)) return 'out';
+      return 'unknown';
+    });
+    return seen === 'in' || seen === 'out' ? seen : 'unknown';
+  } catch (_) { return 'unknown'; }
 }
+
+// Keeps looking for up to waitMs while the page draws, so a busy PC is not
+// taken for a signed-out one.
+async function waitForSignIn(page, waitMs = SIGN_IN_WAIT_MS) {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const seen = await signInState(page);
+    if (seen !== 'unknown' || halted() || Date.now() >= until) return seen;
+    await pauseFor(1000);
+  }
+}
+
+// Kept for anything that only wants yes or no.
+async function signedIn(page) { return (await signInState(page)) === 'in'; }
 
 /* ---------------- linking ---------------- */
 
 async function connect() {
   if (state.busy) return { ok: false, error: 'already busy' };
-  state.busy = true; state.status = 'connecting'; state.lastError = null;
+  if (closing) return { ok: false, error: 'The app is closing.' };
+  const had = hasProfile();
+  let seen = null;
+  begin(); state.status = 'connecting'; state.lastError = null;
   try {
     const b = await launch({ headed: true });
     const page = await openPage(b, '/app');
     const until = Date.now() + LOGIN_TIMEOUT_MS;
     let ok = false;
-    while (Date.now() < until && !ok) {
+    while (Date.now() < until && !ok && !halted()) {
       if (page.isClosed()) break;
-      ok = await signedIn(page);
-      if (!ok) await new Promise((r) => setTimeout(r, 2500));
+      seen = await signInState(page);
+      ok = seen === 'in';
+      if (!ok) await pauseFor(2500);
     }
-    if (!ok) throw new Error(page.isClosed() ? 'the window was closed before signing in' : 'no sign-in within ten minutes');
+    if (!ok) throw new Error(halted() ? 'the sign-in was stopped' : page.isClosed() ? 'the window was closed before signing in' : 'no sign-in within ten minutes');
     markLinked(true);
-    state.linked = true; state.status = 'linked';
+    state.linked = true; state.status = 'linked'; unsureLooks = 0;
     log('linked');
     return { ok: true };
   } catch (e) {
-    markLinked(false);
-    state.linked = false;
-    state.status = state.linked ? 'linked' : 'unlinked';
+    // A sign-in that was there before this attempt is only given up when the
+    // page itself showed "signed out". A closed window or a time-out says
+    // nothing about the saved sign-in.
+    const keep = had && seen !== 'out';
+    if (!keep) markLinked(false);
+    state.linked = keep;
+    state.status = keep ? 'linked' : 'unlinked';
     state.lastError = e.message;
     return { ok: false, error: e.message };
   } finally {
     await closeBrowser();
-    state.busy = false;
+    finish();
     schedule();
   }
 }
 
+// Stops the import or the sign-in that is running. What is saved stays.
+function cancel() {
+  if (!state.busy || !stopper) return { ok: false, error: 'No Gemini import is running.' };
+  state.stopping = true;
+  stopper.abort();
+  // Closing the browser lets go of a page that is still loading.
+  closeBrowser();
+  return { ok: true };
+}
+
+// Forgetting the account is deleting the profile it lives in. An import that
+// is still running is stopped first, so the folder is not deleted under it.
 async function disconnect() {
+  cancel();
+  await whenIdle(15000);
   await closeBrowser();
-  clearTimeout(timer); timer = null;
+  clearTimeout(timer); clearTimeout(startTimer); timer = startTimer = null;
   try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); } catch (_) {}
   state.linked = false; state.status = 'unlinked'; state.nextScanAt = null;
   return { ok: true };
 }
 
+// The app is closing. Stops what is running and closes the browser, so its
+// profile is written out properly. Never throws; done within a few seconds.
+async function shutdown() {
+  closing = true;
+  try {
+    clearTimeout(timer); clearTimeout(startTimer); timer = startTimer = null; state.nextScanAt = null;
+    if (stopper) stopper.abort();
+    const cap = new Promise((resolve) => { const t = setTimeout(resolve, 6000); if (t && t.unref) t.unref(); });
+    await Promise.race([Promise.all([closeBrowser(), whenIdle(6000)]), cap]);
+  } catch (_) {}
+}
+
 async function checkLink() {
   if (!hasProfile()) { state.linked = false; state.status = 'unlinked'; return false; }
-  if (state.busy) return state.linked;
-  state.busy = true;
+  if (state.busy || closing) return state.linked;
+  begin();
   try {
     const b = await launch();
     const page = await openPage(b, '/app');
-    await new Promise((r) => setTimeout(r, 3000));
-    const ok = await signedIn(page);
-    state.linked = ok; markLinked(ok); state.status = ok ? 'linked' : 'unlinked';
-    if (!ok) state.lastError = 'signed out — connect again';
-    return ok;
+    const seen = await waitForSignIn(page);
+    if (seen === 'in') { state.linked = true; markLinked(true); state.status = 'linked'; unsureLooks = 0; return true; }
+    if (seen === 'out') {
+      state.linked = false; markLinked(false); state.status = 'unlinked';
+      state.lastError = SIGNED_OUT;
+      return false;
+    }
+    // No answer either way: the saved sign-in stays as it is.
+    state.lastError = UNSURE; state.status = 'error';
+    return state.linked;
   } catch (e) {
     state.lastError = e.message; state.status = 'error';
     return false;
-  } finally { await closeBrowser(); state.busy = false; }
+  } finally { await closeBrowser(); finish(); }
 }
 
 /* ---------------- the scan ---------------- */
@@ -171,34 +275,38 @@ async function checkLink() {
 // Scroll the library until it stops growing, then hand back every generated
 // picture's base address. The size suffix is dropped so one picture has one
 // address whatever size the page happened to draw it at.
+// Every round's pictures are kept as they come, so a grid that drops the
+// pictures scrolled past from the page still hands all of them back.
+let lastListTruncated = false;          // the last listing stopped at MAX_SCROLLS
 async function listLibrary(page) {
-  let last = -1, settled = 0;
-  for (let i = 0; i < MAX_SCROLLS && settled < SCROLL_SETTLE_ROUNDS; i++) {
-    const n = await page.evaluate(() => {
+  const found = new Map();
+  let last = -1, settled = 0, i = 0;
+  const collect = () => page.evaluate(() => {
+    const out = [];
+    for (const img of document.querySelectorAll('img[src*="lh3.googleusercontent.com/gg/"]')) {
+      const src = img.currentSrc || img.src;
+      const base = src.replace(/=[^=]*$/, '');
+      const token = base.split('/gg/')[1];
+      if (token) out.push({ token, base });
+    }
+    return out;
+  });
+  for (; i < MAX_SCROLLS && settled < SCROLL_SETTLE_ROUNDS && !halted(); i++) {
+    for (const it of await collect()) if (!found.has(it.token)) found.set(it.token, it);
+    await page.evaluate(() => {
       const els = document.querySelectorAll('img[src*="lh3.googleusercontent.com/gg/"]');
       const sc = document.scrollingElement || document.body;
       sc.scrollTop = sc.scrollHeight;
       for (const m of document.querySelectorAll('main, [role="main"]')) { try { m.scrollTop = m.scrollHeight; } catch (_) {} }
       if (els.length) { try { els[els.length - 1].scrollIntoView({ block: 'end' }); } catch (_) {} }
-      return els.length;
     });
-    settled = n === last ? settled + 1 : 0;
-    last = n;
-    await new Promise((r) => setTimeout(r, 1200));
+    settled = found.size === last ? settled + 1 : 0;
+    last = found.size;
+    await pauseFor(1200);
   }
-  return page.evaluate(() => {
-    const out = [];
-    const seen = new Set();
-    for (const img of document.querySelectorAll('img[src*="lh3.googleusercontent.com/gg/"]')) {
-      const src = img.currentSrc || img.src;
-      const base = src.replace(/=[^=]*$/, '');
-      const token = base.split('/gg/')[1];
-      if (!token || seen.has(token)) continue;
-      seen.add(token);
-      out.push({ token, base });
-    }
-    return out;
-  });
+  if (!halted()) for (const it of await collect()) if (!found.has(it.token)) found.set(it.token, it);
+  lastListTruncated = i >= MAX_SCROLLS && settled < SCROLL_SETTLE_ROUNDS;
+  return [...found.values()];
 }
 
 // Open the full-size address in its own tab and take the bytes. Tried at
@@ -207,6 +315,7 @@ async function listLibrary(page) {
 async function fetchImage(b, base) {
   const page = await b.newPage();
   page.setDefaultTimeout(PAGE_TIMEOUT_MS);
+  try { await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' }); } catch (_) {}
   try { const ua = await b.userAgent(); if (/HeadlessChrome/.test(ua)) await page.setUserAgent(ua.replace('HeadlessChrome', 'Chrome')); } catch (_) {}
   try {
     for (const suffix of ['=s0', '=d', '=w2048-h2048', '']) {
@@ -239,44 +348,69 @@ const extFor = (mime) => {
 
 const hashOf = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
 
-// Every Gemini picture already here, by content. Records written before this
-// existed carry no hash, so those are read from disk once; from then on the
-// hash is on the record and no file needs opening.
+// Every Gemini picture already here, by content - set-aside ones included,
+// or a picture put aside in Clean up would come back as new. Records written
+// before this existed carry no hash, so those are read from disk once and the
+// hash is kept on the record; from then on no file needs opening.
 function heldHashes() {
   const out = new Set();
   let records = [];
-  try { records = store.listRecords({}); } catch (_) { return out; }
+  try { records = typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({}); } catch (_) { return out; }
   for (const r of records) {
     if (r.source !== 'gemini') continue;
     if (r.hash) { out.add(r.hash); continue; }
-    try { out.add(hashOf(fs.readFileSync(path.join(cfg.IMAGES_DIR, r.filename)))); } catch (_) {}
+    try {
+      const hash = hashOf(fs.readFileSync(path.join(cfg.IMAGES_DIR, r.filename)));
+      out.add(hash);
+      if (typeof store.setField === 'function') store.setField(r.id, 'hash', hash);
+    } catch (_) {}
   }
   return out;
 }
 
 async function scan({ reason = 'manual' } = {}) {
   if (state.busy) return { ok: false, error: 'already busy' };
+  if (closing) return { ok: false, error: 'The app is closing.' };
   if (!hasProfile()) { state.status = 'unlinked'; return { ok: false, error: 'not connected' }; }
-  state.busy = true; state.status = 'scanning'; state.lastError = null;
+  begin(); state.status = 'scanning'; state.lastError = null;
   const run = { conversations: 0, images: 0, saved: 0, skipped: 0, failed: 0, at: Date.now(), reason };
+  let retryMs = 0;
+  const STOPPED = new Error('stopped');
   try {
     const b = await launch();
+    if (halted()) throw STOPPED;
     const page = await openPage(b, '/library');
-    await new Promise((r) => setTimeout(r, 3500));
-    if (!(await signedIn(page))) { markLinked(false); state.linked = false; throw new Error('signed out — connect again'); }
-    state.linked = true;
+    const seen = await waitForSignIn(page);
+    if (halted()) throw STOPPED;
+    // Only a clear "signed out" takes the saved sign-in away. A page that has
+    // not shown either yet leaves it, and the next look comes sooner.
+    if (seen === 'out') { markLinked(false); state.linked = false; throw new Error(SIGNED_OUT); }
+    if (seen !== 'in') {
+      if (unsureLooks < 3) { unsureLooks++; retryMs = UNSURE_RETRY_MS; }
+      throw new Error(UNSURE);
+    }
+    state.linked = true; unsureLooks = 0;
 
+    lastListTruncated = false;
     const items = await listLibrary(page);
+    if (halted()) throw STOPPED;
+    // An empty library where there were pictures before means the page could
+    // not be read (Google changed it), not that every picture is gone. Say so
+    // instead of reporting "nothing new"; the sign-in and the schedule stay.
+    const before = state.lastRun && Number(state.lastRun.images) || 0;
+    if (!items.length && before > 0) throw new Error('Gemini\'s library could not be read - it showed 0 pictures where there were ' + before + ' before. It will try again on the next look.');
     run.images = items.length;
     state.progress = { images: run.images, saved: 0 };
 
     fs.mkdirSync(cfg.IMAGES_DIR, { recursive: true });
     const held = heldHashes();
     for (const it of items) {
+      if (halted()) break;
       const id = 'gemini_' + it.token;
       if (store.has(id)) { run.skipped++; continue; }
       let got = null;
       try { got = await fetchImage(b, it.base); } catch (_) {}
+      if (halted()) break;                     // stopped mid-download: not a failed picture
       if (!got) { run.failed++; continue; }
       // A new token for a picture already here. Nothing to save.
       const hash = hashOf(got.bytes);
@@ -307,35 +441,51 @@ async function scan({ reason = 'manual' } = {}) {
         run.saved++;
         if (state.progress) state.progress.saved = run.saved;
         try { require('../ai').noteNewMedia(rec); } catch (_) {}
+        // Only this picture needs a cloud copy; no sweep of the whole archive.
+        try { require('../backup').nudge(rec); } catch (_) {}
       }
     }
+    if (halted()) run.cancelled = true;
+    if (lastListTruncated) run.truncated = true;
     state.lastScanAt = Date.now();
     state.lastRun = run;
     history.write('gemini', run);
     state.status = 'linked';
-    if (run.saved) { try { require('../backup').nudge(); } catch (_) {} }
+    // Saved what was read, but the library went on further than one look reads.
+    if (run.truncated) { state.status = 'error'; state.lastError = 'Gemini\'s library is longer than one look can read. The pictures that were read are saved; older ones may be missing.'; }
     log(`scan (${reason}): ${run.images} pictures in the library, ${run.saved} new, ${run.skipped} already had, ${run.failed} failed`);
     return { ok: true, ...run };
   } catch (e) {
+    // Stopped on purpose: nothing went wrong, and what was saved is kept.
+    if (e === STOPPED || halted()) {
+      run.cancelled = true;
+      state.status = state.linked ? 'linked' : 'unlinked';
+      log('scan stopped');
+      return { ok: true, ...run };
+    }
     state.lastError = e.message;
-    state.status = state.linked ? 'error' : 'unlinked';
+    // A sign-in that could not be checked is still saved: an error, not "unlinked".
+    state.status = (state.linked || e.message === UNSURE) ? 'error' : 'unlinked';
     log('scan failed:', e.message);
     return { ok: false, error: e.message };
   } finally {
     await closeBrowser();
-    state.busy = false; state.progress = null;
-    schedule();
+    state.progress = null;
+    finish();
+    schedule(retryMs);
   }
 }
 
 /* ---------------- schedule ---------------- */
 
-function schedule() {
+// retryMs: look again sooner than the usual interval, after a look that could
+// not tell whether the sign-in still holds.
+function schedule(retryMs) {
   clearTimeout(timer); timer = null;
   const s = settings.read();
-  if (!s.geminiEnabled || !hasProfile()) { state.nextScanAt = null; return; }
+  if (closing || !s.geminiEnabled || !hasProfile()) { state.nextScanAt = null; return; }
   const hours = Math.max(1, Math.min(168, parseInt(s.geminiScanHours, 10) || 6));
-  const delay = hours * 3600 * 1000;
+  const delay = retryMs > 0 ? Math.min(retryMs, hours * 3600 * 1000) : hours * 3600 * 1000;
   state.nextScanAt = Date.now() + delay;
   timer = setTimeout(() => { scan({ reason: 'scheduled' }); }, delay);
   if (timer.unref) timer.unref();
@@ -351,12 +501,12 @@ function init() {
   if (state.linked) {
     // Two minutes after start, so the phone link and ChatGPT's first look
     // are not all opening browsers at once.
-    const t = setTimeout(() => { scan({ reason: 'startup' }); }, 120 * 1000);
-    if (t.unref) t.unref();
+    startTimer = setTimeout(() => { startTimer = null; scan({ reason: 'startup' }); }, 120 * 1000);
+    if (startTimer && startTimer.unref) startTimer.unref();
   }
   schedule();
 }
 
 const getState = () => ({ ...state, enabled: !!settings.read().geminiEnabled, scanHours: settings.read().geminiScanHours || 6 });
 
-module.exports = { init, connect, disconnect, checkLink, scan, schedule, getState };
+module.exports = { init, connect, disconnect, checkLink, scan, cancel, shutdown, schedule, getState };

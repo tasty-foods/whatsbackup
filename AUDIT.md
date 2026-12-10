@@ -1,3 +1,43 @@
+# Whole-app audit and fixes - after 2.4.6 (not released yet)
+
+A 14-part audit of the desktop shell, capture engine, data layer, importers,
+AI, Status Studio and dashboard found 224 problems, each one checked by a
+second reviewer. 171 were fixed. A fresh reviewer then went over every changed
+area again and fixed 37 bugs the fixes had introduced. 504 automated checks
+pass (277 before).
+
+Most important changes:
+- Capture: a dead WhatsApp browser or page is now noticed and reconnected.
+  Catch-up reads back until it meets the last saved message instead of
+  stopping at the newest 80, and archived chats are caught up too. A full or
+  missing media folder is reported ("Cannot save new files") instead of
+  "Downloads working".
+- The tray says what is really going on (Connecting, Scan the QR code,
+  WhatsApp is not connected, Cannot save new files, Not responding) and
+  notifies once per problem. A ready update gets its own tray item.
+- Quit, restart and updates close every browser properly (12 s grace).
+- Data safety: settings.json and the index are flushed to disk with a backup
+  copy and restored from it when damaged. The installer no longer offers a
+  program folder that updates would wipe, and media folders inside it are
+  refused.
+- Security: other websites and ports are refused by the local API. Imported
+  files are served with a sandbox policy, so an HTML or SVG attachment cannot
+  run as a page. The dashboard has an enforced script policy. The desktop
+  bridge opens folders only, and only web and mail links.
+- AI cost and privacy: outages rest the provider instead of failing items.
+  Search never contacts the AI service without permission. Document text is
+  sent only when the new switch is on. Album sorting is split into smaller
+  requests. Wiping AI labels keeps this month's spending.
+- Skipped chats are now not saved at all: no files and no text.
+- Dashboard: the Library keeps its place when new files or labels arrive and
+  fetches only what changed. Settings no longer drops typed values. Many
+  double-click, stale-state and accessibility fixes.
+
+Not in this round: an access token for the local API, code signing, newer
+bundled Chrome/ffmpeg/Electron, a visual redesign. WhatsApp link changes are
+covered by tests with a fake client only; they still need a run on the
+installed app with the real link.
+
 # Google Photos browser import — 2.4.3
 
 The automatic Google Photos import had not read a single picture since

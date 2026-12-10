@@ -4,11 +4,11 @@
 // The capture engine (Express + whatsapp-web.js + its own Chrome) runs in a
 // utilityProcess so a crash there can't take the window with it; this process
 // owns the window, the tray, startup registration, updates, and supervision.
-const { app, BrowserWindow, Tray, Menu, dialog, ipcMain, shell, Notification, nativeImage, safeStorage, utilityProcess } = require('electron');
+const { app, BrowserWindow, BaseWindow, Tray, Menu, dialog, ipcMain, shell, session, Notification, nativeImage, safeStorage, utilityProcess } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, URL: NodeURL } = require('url');
 
 const APP_NAME = 'WhatsBackUp';
 const HOME = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), APP_NAME);
@@ -29,6 +29,8 @@ const isPackaged = app.isPackaged;
 
 const settings = require(path.join(ROOT, 'src', 'settings.js'));
 const migrate = require('./migrate');
+const trayState = require(path.join(__dirname, 'tray-state'));
+const { isInside } = require(path.join(__dirname, 'file-actions'));
 
 let win = null;
 let tray = null;
@@ -42,6 +44,67 @@ let dashboardRequested = false;
 let lastHealthy = true;
 let restartTimer = null;    // pending crash-restart backoff timer, so it can be cancelled
 let portConflict = false;   // engine can't bind the port — surface the dialog only once
+
+// What the engine last said about itself, for the tray and the alerts.
+let lastFailures = 0;       // downloads that failed in a row
+let lastStorageOk = true;   // false while new files cannot be written to the media folder
+let lastStorageError = '';
+let lastLink = null;        // { status, needsRelink, disabled } — the WhatsApp link, when the engine reports it
+let linkDownSince = 0;      // when the link was first seen not ready; 0 while it is ready
+let healthSeen = false;     // this engine has answered a health check since it got ready
+let healthMisses = 0;       // health checks in a row without an answer
+let failedStarts = 0;       // engine exits in a row before it ever got ready
+let engineStartedAt = 0;
+let slowStart = false;      // the engine has been starting for minutes
+let lastWatchdogRestart = 0;
+let healthTimer = null;     // the health check loop; null until the app is ready
+let healthPolling = false;
+let healthSoon = false;     // a check was asked for while one was running
+const HEALTH_POLL_MS = 30000;
+const HEALTH_FIRST_MS = 1500;                  // first look at an engine that just got ready
+const HEALTH_MISSES_WARN = 3;                  // unanswered checks before the tray says so
+const HEALTH_MISSES_RESTART = 20;              // ten minutes of silence before the engine is restarted
+const WATCHDOG_GAP_MS = 60 * 60 * 1000;        // and never more often than this
+const START_SLOW_MS = 3 * 60 * 1000;           // not ready after this: say so
+const START_KILL_MS = 15 * 60 * 1000;          // not ready after this: end it, the normal restart takes over
+let dashboardUrl = null;    // where the dashboard lives right now
+let dashboardOrigin = null; // its origin — the window may not leave it, and only it may use the bridge
+
+// ---------- the shell's own log ----------
+// An installed build has no console. What the shell sees of the engine — exit
+// codes, restarts, the last lines it printed before dying — goes to a small
+// file next to the engine's log, so there is something to send to support.
+function fileLog(file) {
+  return (level, ...args) => {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (fs.existsSync(file) && fs.statSync(file).size > 1024 * 1024) {
+        fs.copyFileSync(file, file + '.previous');
+        fs.writeFileSync(file, '');
+      }
+      fs.appendFileSync(file, new Date().toISOString() + ' [' + level + '] ' + args.map(String).join(' ') + '\n');
+    } catch (_) {} // A locked log must not break the app.
+  };
+}
+const shellLog = fileLog(path.join(HOME, 'logs', 'shell.log'));
+
+// ---------- the program folder ----------
+// An update removes the program folder and everything in it. Media kept there
+// would go with it, so the engine refuses such a folder and updates wait while
+// one is still configured.
+const installFolder = () => (isPackaged && process.execPath ? path.dirname(process.execPath) : '');
+function foldersAtRisk() {
+  const dir = installFolder();
+  if (!dir) return [];
+  const s = settings.read();
+  return [s.mediaRoot, s.cloudRoot].filter(v => typeof v === 'string' && v.trim() && isInside(dir, v));
+}
+function updateBlocked() {
+  const risky = foldersAtRisk();
+  return risky.length
+    ? `Updates are on hold. ${risky.join(' and ')} is inside the WhatsBackUp program folder, and an update replaces that folder. Choose another folder in Settings - Where, move your files there, then restart the app.`
+    : null;
+}
 
 // ---------- the Chrome we ship ----------
 // Packaged builds carry their own Chrome so the target machine needs nothing
@@ -120,6 +183,8 @@ function startEngine() {
     WB_HOME: HOME,
     WB_VERSION: app.getVersion(),
   };
+  // The engine refuses a media or cloud folder inside the program folder.
+  if (installFolder()) env.WB_INSTALL_DIR = installFolder();
   // Node reads this at startup, so it has to be in place before the fork.
   const caBundle = refreshCaBundle();
   if (caBundle) env.NODE_EXTRA_CA_CERTS = caBundle;
@@ -132,10 +197,23 @@ function startEngine() {
     // an AI provider stays reachable on a network that inspects HTTPS.
     execArgv: ['--use-system-ca'],
   });
+  let listened = false;        // did this engine ever get ready
+  const tail = [];             // the last lines it printed, for the log if it dies
+  engineStartedAt = Date.now();
+  slowStart = false;
+  healthSeen = false;
+  healthMisses = 0;
 
   // The engine logs to its own rotating file; mirror to stdout for `npm run dev`.
-  if (child.stdout) child.stdout.on('data', (d) => process.stdout.write(d));
-  if (child.stderr) child.stderr.on('data', (d) => process.stderr.write(d));
+  if (child.stdout) child.stdout.on('data', (d) => process.stdout?.write(d));
+  if (child.stderr) child.stderr.on('data', (d) => {
+    process.stderr?.write(d);
+    for (const line of String(d).split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      tail.push(line.slice(0, 2000));
+      if (tail.length > 40) tail.shift();
+    }
+  });
 
   child.on('message', (msg) => {
     if (!msg || typeof msg !== 'object') return;
@@ -145,6 +223,9 @@ function startEngine() {
       return;
     }
     if (msg.type === 'listening') {
+      listened = true;
+      if (failedStarts) shellLog('info', 'capture engine is running again on port ' + msg.port);
+      failedStarts = 0;
       childRestarts = 0;
       portConflict = false;
       sendAiKey();
@@ -204,10 +285,11 @@ function startEngine() {
     }
     if (msg.type === 'restart-requested') restartEngine();
     if (msg.type === 'port-in-use') {
+      shellLog('error', `port ${msg.port} is already in use, so the dashboard cannot start`);
       if (!portConflict) {
         portConflict = true;
         dialog.showErrorBox(APP_NAME,
-          `Port ${msg.port} is already in use, so the dashboard can't start.\n\nChange the port in Settings, or close whatever is using it.`);
+          `Port ${msg.port} is already in use, so the dashboard can't start.\n\nClose the other copy of WhatsBackUp or the program that uses this port. Then right-click the WhatsBackUp tray icon and choose Try again now.`);
       }
     }
   });
@@ -215,12 +297,17 @@ function startEngine() {
   child.on('exit', (code) => {
     child = null;
     serverPort = null;
-    if (quitting || suspended) return;
+    healthSeen = false;
+    lastLink = null;            // whatever the old engine said about the link is stale now
+    if (quitting || suspended) { shellLog('info', `capture engine stopped (code ${code})`); return; }
+    if (!listened) failedStarts++;
     // Back off so a permanently broken engine doesn't spin the CPU.
     const delay = Math.min(60000, 2000 * Math.pow(2, childRestarts));
     childRestarts++;
     console.error(`[shell] capture engine exited (code ${code}) — restarting in ${Math.round(delay / 1000)}s`);
-    updateTray();
+    shellLog('error', `capture engine exited (code ${code})${listened ? '' : ' before it was ready'} - restarting in ${Math.round(delay / 1000)}s`);
+    if (code !== 0 && tail.length) shellLog('error', 'the last lines the engine printed:\n' + tail.join('\n'));
+    announce();
     if (restartTimer) clearTimeout(restartTimer);
     // Re-check state when the timer fires, not just when it's set: a migration
     // may have suspended the engine during the backoff window, and launching it
@@ -236,6 +323,12 @@ function restartEngine() {
 
 // Stop the engine and wait for it to actually be gone. Chrome takes a moment to
 // release the session folder, hence the grace period after exit.
+//
+// The engine is asked first and gets time to close its browsers properly: a
+// WhatsApp profile cut off in mid-write is how a link ends up asking for a new
+// QR code. It answers within 10 seconds; the grace below allows a little more.
+const STOP_GRACE_MS = 12000;   // wait this long for the engine's "ready to stop"
+const STOP_CAP_MS = 20000;     // never hang the UI on a stuck child
 function stopEngine() {
   return new Promise((resolve) => {
     // Set suspended (and cancel any pending crash-restart) up front, even if the
@@ -250,10 +343,10 @@ function stopEngine() {
     let killed=false;
     const finishStop=()=>{if(killed)return;killed=true;c.removeListener('message',onPrepared);clearTimeout(grace);try{c.kill();}catch(_){done();}};
     const onPrepared=msg=>{if(msg?.type==='prepared-stop')finishStop();};
-    const grace=setTimeout(finishStop,7500);grace.unref?.();
+    const grace=setTimeout(finishStop,STOP_GRACE_MS);grace.unref?.();
     c.on('message',onPrepared);c.once('exit',()=>{clearTimeout(grace);c.removeListener('message',onPrepared);});
     try { c.postMessage({type:'prepare-stop'}); } catch (_) { finishStop(); }
-    setTimeout(() => resolve(), 15000);     // never hang the UI on a stuck child
+    setTimeout(() => resolve(), STOP_CAP_MS);     // never hang the UI on a stuck child
   });
 }
 
@@ -281,6 +374,7 @@ function framesWindow() {
     },
   });
   framesWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  framesWin.webContents.on('will-navigate', (e) => e.preventDefault());   // it shows one page of ours and never leaves it
   framesWin.webContents.setFrameRate(5);
   framesReady = framesWin.loadURL('data:text/html,<!doctype html><title>frames</title>');
   return framesWin;
@@ -350,16 +444,36 @@ function extractFrames(file, count, max) {
 const DASHBOARD_IDLE_MS = 30000;
 let dashboardSession = null, dashboardBounds = null;
 
+const originOf = (address) => { try { return new NodeURL(String(address)).origin; } catch (_) { return null; } };
+
+// Links that leave the dashboard open in the real browser or the mail app.
+// Nothing else: a page must not be able to start another program by naming it.
+function openExternally(address) {
+  let protocol = '';
+  try { protocol = new NodeURL(String(address)).protocol; } catch (_) { return false; }
+  if (protocol !== 'http:' && protocol !== 'https:' && protocol !== 'mailto:') return false;
+  shell.openExternal(String(address));
+  return true;
+}
+
 function engineListening(port) {
   serverPort = port;
+  dashboardUrl = `http://127.0.0.1:${port}/`;
+  dashboardOrigin = originOf(dashboardUrl);
   const showOnLaunch = !engineHasStarted && !(settings.read().startMinimized && process.argv.includes('--hidden'));
   engineHasStarted = true;
   updateTray();
+  if (healthTimer) watchHealth(HEALTH_FIRST_MS);   // ask the new engine how it is doing straight away
+  // A window left open across a port change still points at the old address,
+  // where nothing answers any more. Bring it along.
+  if (win && !win.isDestroyed() && originOf(win.webContents.getURL()) !== dashboardOrigin) {
+    win.loadURL(dashboardUrl).catch(error => console.warn('[dashboard]', error.message));
+  }
   // A hidden launch and an engine restart can both run without a dashboard.
   if (showOnLaunch || dashboardRequested) openWindow();
 }
 
-function watchDashboardIdle(w, url) {
+function watchDashboardIdle(w) {
   let timer, generation = 0;
   const cancel = () => {
     clearTimeout(timer);
@@ -371,6 +485,13 @@ function watchDashboardIdle(w, url) {
     const scheduled = generation;
     timer = setTimeout(async () => {
       if (!inactive()) return;
+      const url = dashboardUrl;
+      // Not showing the dashboard at all: there is nothing to save, let it go.
+      if (originOf(w.webContents.getURL()) !== dashboardOrigin) {
+        dashboardBounds = { ...w.getNormalBounds(), maximized: w.isMaximized() };
+        w.destroy();
+        return;
+      }
       if (w.webContents.getURL() !== url) { schedule(); return; }
       let snapshot;
       try { snapshot = await w.webContents.executeJavaScript('window.DashboardResume?.snapshot()'); }
@@ -400,7 +521,8 @@ function openWindow() {
   }
   if (!serverPort) { dashboardRequested = true; return; }
   dashboardRequested = false;
-  const url = `http://127.0.0.1:${serverPort}/`;
+  const url = dashboardUrl = `http://127.0.0.1:${serverPort}/`;
+  dashboardOrigin = originOf(url);
   const { maximized, ...bounds } = dashboardBounds || {};
   const snapshot = dashboardSession;
 
@@ -415,10 +537,26 @@ function openWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
 
-  watchDashboardIdle(w, url);
+  watchDashboardIdle(w);
+  // The window shows the dashboard and nothing else. A file dropped on it, a
+  // link without a new-tab mark or a redirect would otherwise replace the
+  // dashboard with a page that inherits the desktop bridge and has no way back.
+  w.webContents.on('will-navigate', (event, target) => {
+    const to = event.url || target;
+    if (originOf(to) === dashboardOrigin) return;
+    event.preventDefault();
+    openExternally(to);          // a web or mail link still opens, outside
+  });
+  w.webContents.on('will-redirect', (event, target) => {
+    if (originOf(event.url || target) !== dashboardOrigin) event.preventDefault();
+  });
+  // Closed to the tray means out of sight: nothing in it should still be heard.
+  w.on('hide', () => w.webContents.setAudioMuted(true));
+  w.on('show', () => w.webContents.setAudioMuted(false));
   w.once('closed', () => { if (win === w) win = null; });
   w.once('ready-to-show', () => {
     if (maximized) w.maximize();
@@ -432,29 +570,60 @@ function openWindow() {
   }).catch(error => { if (!w.isDestroyed()) console.warn('[dashboard]', error.message); });
 
   // Links to anywhere else open in the real browser, never in this window.
-  w.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.setWindowOpenHandler(({ url }) => { openExternally(url); return { action: 'deny' }; });
 
   w.on('close', (e) => {
     if (quitting || !settings.read().closeToTray) return;
     e.preventDefault();
     w.hide();
-    notifyOnce('closeToTray', APP_NAME, 'Still running in the background — find it in the system tray.');
+    notifyOnce('closeToTray', APP_NAME, 'Still running in the background - find it in the system tray.');
   });
 }
 
 // ---------- tray ----------
-let trayLabel;
-function updateTray() {
-  if (!tray) return;
+// The facts the tray is drawn from. Until a freshly started engine has
+// answered its first health check the link counts as connecting: that is what
+// it is doing, and "Capturing" would be a guess.
+function trayFacts() {
   const engineUp = !!child && serverPort !== null;
-  const label = !engineUp ? 'Starting…' : lastHealthy ? 'Capturing' : 'Capture may be broken';
-  if (label === trayLabel) return;
-  trayLabel = label;
-  tray.setToolTip(`${APP_NAME} — ${label}`);
-  tray.setImage(icon(!engineUp ? 'tray-off.ico' : lastHealthy ? 'tray-ok.ico' : 'tray-warn.ico'));
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: `${APP_NAME} — ${label}`, enabled: false },
-    { type: 'separator' },
+  const link = lastLink;
+  return {
+    engineUp,
+    failedStarts,
+    slowStart,
+    unresponsive: healthMisses >= HEALTH_MISSES_WARN,
+    status: link ? link.status : (engineUp && healthTimer && !healthSeen ? 'starting' : undefined),
+    needsRelink: !!(link && link.needsRelink),
+    linkDisabled: !!(link && link.disabled),
+    healthy: lastHealthy,
+    storageOk: lastStorageOk,
+    downMs: linkDownSince ? Math.max(0, Date.now() - linkDownSince) : 0,
+  };
+}
+
+let trayKey;
+function updateTray() {
+  const facts = trayFacts();
+  const state = trayState.describe(facts);
+  if (!tray) return state;
+  const update = updates.status();
+  const updateReady = update.status === 'ready' && !update.blocked ? update.version : '';
+  const stuck = !facts.engineUp && failedStarts > 0;
+  const key = [state.label, state.icon, updateReady, stuck].join('|');
+  if (key === trayKey) return state;
+  trayKey = key;
+  tray.setToolTip(`${APP_NAME} - ${state.label}` + (updateReady ? ` - update ${updateReady} is ready` : ''));
+  tray.setImage(icon(state.icon));
+  const menu = [{ label: `${APP_NAME} - ${state.label}`, enabled: false }, { type: 'separator' }];
+  if (updateReady) menu.push({ label: `Install update ${updateReady} and restart`, click: () => installUpdateNow() }, { type: 'separator' });
+  if (stuck) {
+    menu.push(
+      { label: 'Try again now', click: () => { shellLog('info', 'starting the capture engine again on request'); failedStarts = 0; childRestarts = 0; trayKey = undefined; startEngine(); updateTray(); } },
+      { label: 'Open logs folder', click: () => shell.openPath(currentPaths().logs) },
+      { type: 'separator' },
+    );
+  }
+  menu.push(
     { label: 'Open dashboard', click: () => openWindow() },
     { label: 'Import history now', click: () => { post('/api/backfill'); openWindow(); } },
     { label: 'Reconnect', click: () => post('/api/reconnect') },
@@ -463,7 +632,9 @@ function updateTray() {
     { label: 'Check for updates', click: () => checkForUpdates(true) },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
-  ]));
+  );
+  tray.setContextMenu(Menu.buildFromTemplate(menu));
+  return state;
 }
 
 // Windows matches login items by the exact command line, so the same path and
@@ -580,54 +751,171 @@ function notify(title, body, force) {
   n.show();
 }
 
+// ---------- telling the owner ----------
+// One alert per problem, when it starts. While it lasts it is repeated twice a
+// day at most; a problem that comes and goes is not announced every time.
+// Nothing is shown while the dashboard is in front: it says the same thing
+// there, and the first-run wizard legitimately sits waiting for a QR scan.
+const ALERT_REPEAT_MS = 12 * 60 * 60 * 1000;
+const ALERT_QUIET_MS = 10 * 60 * 1000;
+const alerts = new Map();   // key -> { at: when it was last shown, over: the problem went away since }
+
+function alertText(key) {
+  if (key === 'relink') return ['WhatsApp needs linking again', 'Open the app and scan the QR code with your phone. Nothing is saved until then.'];
+  if (key === 'link-down') {
+    const minutes = Math.max(1, Math.round((Date.now() - linkDownSince) / 60000));
+    return ['WhatsApp is not connected', `Nothing has been saved for ${minutes} minutes. Open the app to check the connection.`];
+  }
+  if (key === 'storage') {
+    const reason = String(lastStorageError || '').trim().replace(/[.\s]+$/, '');
+    return ['new files cannot be saved', (reason ? reason + '. ' : '') + 'Free up disk space or check the media folder.'];
+  }
+  if (key === 'capture-broken') return ['capture may be broken', `${lastFailures || 'Several'} downloads failed in a row. WhatsApp may have changed - check for an update.`];
+  if (key === 'engine-failing') return ['capture cannot start', 'The capture engine stopped several times in a row. Right-click the tray icon to try again or to open the logs.'];
+  return null;
+}
+
+function raiseAlert(key) {
+  for (const [other, shown] of alerts) if (other !== key) shown.over = true;
+  if (!key) return false;
+  const text = alertText(key);
+  if (!text) return false;
+  const now = Date.now(), shown = alerts.get(key);
+  if (shown) {
+    const wait = !shown.over ? ALERT_REPEAT_MS : key === 'relink' ? 0 : ALERT_QUIET_MS;
+    if (now - shown.at < wait) { shown.over = false; return false; }
+  }
+  // Held back, not dropped: it is shown once the window is no longer in front.
+  const w = win;
+  if (w && !w.isDestroyed() && w.isVisible() && typeof w.isFocused === 'function' && w.isFocused()) return false;
+  alerts.set(key, { at: now, over: false });
+  notify(`${APP_NAME}: ${text[0]}`, text[1]);
+  return true;
+}
+
+// Redraw the tray and say so when the picture got worse.
+function announce() {
+  const state = updateTray();
+  raiseAlert(state.alertKey);
+  return state;
+}
+
 // Watch the engine's own health report. This is the safety net for the failure
 // that already bit once: WhatsApp changes something, downloads start failing,
-// and nothing tells anyone for weeks.
-function watchHealth() {
-  setInterval(async () => {
-    const st = await get('/api/health');
-    if (!st) return;
-    const healthy = !st.health || st.health.ok !== false;
-    if (healthy !== lastHealthy) {
-      lastHealthy = healthy;
+// and nothing tells anyone for weeks. The same report carries the WhatsApp
+// link and whether files can still be written, so "Capturing" is only shown
+// when all of it is true.
+async function pollHealth() {
+  if (quitting) return;
+  const engine = child, port = serverPort;
+  if (!engine) return;
+  if (port === null) {
+    // Started, but not ready. The engine is given a long time before anything
+    // drastic: it may be waiting for a slow drive.
+    if (suspended) return;
+    const waited = Date.now() - engineStartedAt;
+    if (waited >= START_SLOW_MS && !slowStart) {
+      slowStart = true;
+      shellLog('warn', `capture engine has not finished starting after ${Math.round(waited / 60000)} minutes`);
       updateTray();
-      if (!healthy) {
-        notify(`${APP_NAME}: capture may be broken`,
-          `${st.health.consecutiveFailures} downloads failed in a row. WhatsApp may have changed — check for an update.`);
-      }
     }
-    if (st.needsRelink) notifyOnce('relink', `${APP_NAME}: device unlinked`, 'Open the app and scan the QR code again to reconnect.');
-  }, 30000);
+    if (waited >= START_KILL_MS) {
+      shellLog('error', `capture engine never finished starting (${Math.round(waited / 60000)} minutes) - ending it so it can start again`);
+      try { engine.kill(); } catch (_) {}
+    }
+    return;
+  }
+  const st = await get('/api/health');
+  if (quitting || child !== engine || serverPort !== port) return;   // a different engine by now
+  if (!st) {
+    if (suspended) return;
+    healthMisses++;
+    if (healthMisses === HEALTH_MISSES_WARN) {
+      shellLog('warn', `capture engine did not answer ${healthMisses} health checks in a row`);
+      updateTray();
+    }
+    // Restarting is the last resort and never a loop: ten minutes of silence,
+    // and at most once an hour.
+    if (healthMisses >= HEALTH_MISSES_RESTART && Date.now() - lastWatchdogRestart >= WATCHDOG_GAP_MS) {
+      lastWatchdogRestart = Date.now();
+      healthMisses = 0;
+      shellLog('error', 'capture engine stopped answering - restarting it');
+      restartEngine();
+    }
+    return;
+  }
+  if (healthMisses >= HEALTH_MISSES_WARN) shellLog('info', 'capture engine answers again');
+  healthMisses = 0;
+  healthSeen = true;
+  const health = st.health && typeof st.health === 'object' ? st.health : null;
+  lastHealthy = !health || health.ok !== false;
+  lastFailures = health ? Number(health.consecutiveFailures) || 0 : 0;
+  lastStorageOk = !health || health.storageOk !== false;
+  lastStorageError = health && typeof health.storageError === 'string' ? health.storageError : '';
+  // An engine that does not report the link is treated as before: only a
+  // dropped device is known about.
+  const link = st.link && typeof st.link === 'object' ? st.link : null;
+  lastLink = link
+    ? { status: String(link.status || ''), needsRelink: !!(link.needsRelink || st.needsRelink), disabled: !!link.disabled }
+    : st.needsRelink ? { status: 'error', needsRelink: true, disabled: false } : null;
+  if (!lastLink || lastLink.disabled || lastLink.status === 'ready') linkDownSince = 0;
+  else if (!linkDownSince) linkDownSince = Math.min(Date.now(), Number(link && link.since) || Date.now());
+  announce();
+}
+
+// One loop, re-armed after each check, so a slow answer can never stack up.
+function watchHealth(delay = HEALTH_POLL_MS) {
+  if (healthPolling) { if (delay < HEALTH_POLL_MS) healthSoon = true; return; }
+  clearTimeout(healthTimer);
+  healthTimer = setTimeout(async () => {
+    healthPolling = true;
+    try { await pollHealth(); } catch (error) { shellLog('warn', 'health check failed: ' + (error && error.message || error)); }
+    healthPolling = false;
+    if (quitting) return;
+    const soon = healthSoon;
+    healthSoon = false;
+    watchHealth(soon ? HEALTH_FIRST_MS : HEALTH_POLL_MS);
+  }, delay);
+  healthTimer.unref?.();
 }
 
 // ---------- updates ----------
 // Persist desktop updater diagnostics; these requests run outside the capture
 // engine, so its log cannot explain an update failure.
-const updateLog = path.join(HOME, 'logs', 'updates.log');
-const updateLogger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [level, (...args) => {
-  try {
-    fs.mkdirSync(path.dirname(updateLog), { recursive: true });
-    if (fs.existsSync(updateLog) && fs.statSync(updateLog).size > 1024 * 1024) {
-      fs.copyFileSync(updateLog, updateLog + '.previous');
-      fs.writeFileSync(updateLog, '');
-    }
-    fs.appendFileSync(updateLog, new Date().toISOString() + ' [' + level + '] ' + args.map(String).join(' ') + '\n');
-  } catch (_) {} // A locked log must not break updates.
-}]));
+const writeUpdateLog = fileLog(path.join(HOME, 'logs', 'updates.log'));
+const updateLogger = Object.fromEntries(['info', 'warn', 'error', 'debug'].map(level => [level, (...args) => writeUpdateLog(level, ...args)]));
 const updates = require('./updates').createUpdates({
   getUpdater: () => require('electron-updater').autoUpdater,
   packaged: isPackaged,
   current: app.getVersion(),
   logger: updateLogger,
-  notify: version => notify(`${APP_NAME} ${version} is ready`, 'Choose Install and restart in the app, or quit to install it.', true),
-  onInstallError: () => { quitting = false; suspended = false; startEngine(); },
+  // Said again once a day while it waits: one toast is easily missed in the tray.
+  notify: version => { if (!updateBlocked()) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', true); },
+  // The health loop stops itself once quitting is set, so it is started again too.
+  onInstallError: () => { quitting = false; suspended = false; startEngine(); watchHealth(); },
+  // The tray shows a waiting update and offers to install it.
+  onChange: () => { updateTray(); },
+  blocked: updateBlocked,
 });
+
+// Stop capture, then hand over to the installer. Used by the dashboard button
+// and by the tray, so a waiting update is one click away without the window.
+async function installUpdateNow() {
+  if (updates.status().status !== 'ready') return false;
+  if (await updates.install(async () => { await stopEngine(); quitting = true; })) return true;
+  quitting = false;
+  suspended = false;
+  startEngine();
+  watchHealth();
+  return false;
+}
 
 async function checkForUpdates(interactive) {
   const u = await updates.check();
   if (!interactive) return;
   if (u.status === 'error') return dialog.showErrorBox(APP_NAME, 'Could not check for updates: ' + u.error);
   const message = !u.packaged ? 'Updates apply to the installed Windows app.'
+    : u.status === 'ready' && u.blocked ? `Version ${u.version} is ready, but it will not be installed yet. ${u.blocked}`
     : u.status === 'ready' ? `Version ${u.version} is ready. Choose Install and restart in the app, or quit to install it.`
     : u.status === 'downloading' ? `Version ${u.version} is downloading (${u.percent}%). The app will show when it is ready.`
     : u.status === 'current' ? `No newer compatible update is available. Installed version: ${u.current}. Latest release: ${u.latestVersion}.`
@@ -636,8 +924,28 @@ async function checkForUpdates(interactive) {
 }
 
 // ---------- IPC exposed to the dashboard ----------
+// The bridge belongs to the dashboard's own page, in the top frame of the
+// dashboard window. Anything else that manages to load in there is refused.
+function trustedSender(event) {
+  const frame = event ? event.senderFrame : undefined;
+  if (frame === undefined) return true;         // a direct call, not a message from a page
+  if (!frame || frame.parent) return false;     // the page is gone, or it is a frame inside another page
+  if (win && !win.isDestroyed() && event.sender && event.sender !== win.webContents) return false;
+  return !!dashboardOrigin && originOf(frame.url) === dashboardOrigin;
+}
+function handle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!trustedSender(event)) throw new Error('This page may not use the desktop bridge.');
+    return fn(event, ...args);
+  });
+}
+
+// The previous installation, looked for only while first-run setup is still
+// open: that is the only place it is offered, and looking walks whole folders.
+const oldInstallForSetup = () => (settings.read().setupComplete ? null : migrate.findOldInstall(ROOT));
+
 function registerIpc() {
-  ipcMain.handle('wb:gmailConfigure',async(_event,options={})=>{
+  handle('wb:gmailConfigure',async(_event,options={})=>{
     const clientId=String(options.clientId||'').trim(),secret=options.clientSecret;
     if(clientId&&!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId))return {ok:false,error:'Paste a valid Google desktop OAuth client ID.'};
     const patch={gmailClientId:clientId};
@@ -653,14 +961,14 @@ function registerIpc() {
     settings.write(patch);sendAiKey();
     return {ok:true};
   });
-  ipcMain.handle('wb:gmailConnect',async()=>{
+  handle('wb:gmailConnect',async()=>{
     const result=await post('/api/gmail/connect',{});
     if(!result?.ok||!result.authUrl)return result||{ok:false,error:'The capture engine is unavailable.'};
     const url=new URL(result.authUrl);
     if(url.protocol!=='https:'||url.hostname!=='accounts.google.com')return {ok:false,error:'Unexpected Google sign-in address.'};
     await shell.openExternal(url.href);return {ok:true};
   });
-  for(const [action,route,key,host]of [['connectGooglePhotos','connect','authUrl','accounts.google.com'],['chooseGooglePhotos','session','pickerUri','photos.google.com']])ipcMain.handle('wb:'+action,async()=>{
+  for(const [action,route,key,host]of [['connectGooglePhotos','connect','authUrl','accounts.google.com'],['chooseGooglePhotos','session','pickerUri','photos.google.com']])handle('wb:'+action,async()=>{
     const result=await post('/api/google-photos/picker/'+route,{});if(!result?.ok||!result[key])return result||{ok:false,error:'The capture engine is unavailable.'};
     const url=new URL(result[key]);if(url.protocol!=='https:'||url.hostname!==host)return {ok:false,error:'Unexpected Google Photos address.'};
     await shell.openExternal(url.href);return {ok:true};
@@ -671,18 +979,21 @@ function registerIpc() {
     writeText: text => require('electron').clipboard.writeText(text),
   });
   for (const action of ['copyPaths', 'copyFileLinks', 'copyFiles']) {
-    ipcMain.handle('wb:' + action, (_event, targets) => fileActions[action](targets));
+    handle('wb:' + action, (_event, targets) => fileActions[action](targets));
   }
-  ipcMain.handle('wb:info', () => ({
+  handle('wb:info', () => ({
     version: app.getVersion(),
     packaged: isPackaged,
     home: HOME,
     paths: currentPaths(),
     startWithWindows: startupEnabled(),
-    oldInstall: migrate.findOldInstall(ROOT),
+    oldInstall: oldInstallForSetup(),
   }));
+  handle('wb:findOldInstall', () => oldInstallForSetup());
+  // What Windows itself has registered, not what was last saved.
+  handle('wb:getStartup', () => ({ enabled: startupEnabled() }));
 
-  ipcMain.handle('wb:pickFolder', async (_e, { title, defaultPath } = {}) => {
+  handle('wb:pickFolder', async (_e, { title, defaultPath } = {}) => {
     const r = await dialog.showOpenDialog(win || undefined, {
       title: title || 'Choose a folder',
       defaultPath: defaultPath || undefined,
@@ -691,15 +1002,23 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
 
-  ipcMain.handle('wb:openPath', async (_e, target) => {
-    if (!target) return false;
-    await shell.openPath(target);
+  // Opens a folder in Explorer. Folders only: handed a file, Windows would run
+  // it, and a page must never be able to start a program by naming it. Network
+  // paths are refused too - looking at one already signs in to that computer.
+  handle('wb:openPath', async (_e, target) => {
+    if (typeof target !== 'string' || !target.trim() || /^[\\/]{2}/.test(target.trim())) return false;
+    let real;
+    try {
+      real = fs.realpathSync(target.trim());
+      if (!fs.statSync(real).isDirectory()) return false;
+    } catch (_) { return false; }
+    await shell.openPath(real);
     return true;
   });
 
   // Opens Explorer with the file selected. Only for files inside this app's
   // own folder or its cloud folder: the page asks, the shell checks.
-  ipcMain.handle('wb:showInFolder', async (_e, target) => {
+  handle('wb:showInFolder', async (_e, target) => {
     if (typeof target !== 'string' || !target) return false;
     const fsx = require('fs');
     let real;
@@ -716,36 +1035,42 @@ function registerIpc() {
     return true;
   });
 
-  ipcMain.handle('wb:setStartup', (_e, enabled) => {
+  handle('wb:setStartup', (_e, enabled) => {
     const now = setStartup(enabled);
     settings.write({ startWithWindows: now });
     return now;
   });
 
-  ipcMain.handle('wb:restart', () => { restartEngine(); return true; });
+  handle('wb:restart', () => { restartEngine(); return true; });
   // The header button reads the result itself; only the tray asks for a dialog.
-  ipcMain.handle('wb:checkUpdates', (_e, quiet) => { checkForUpdates(!quiet); return true; });
-  ipcMain.handle('wb:updateStatus', () => updates.status());
+  handle('wb:checkUpdates', (_e, quiet) => { checkForUpdates(!quiet); return true; });
+  handle('wb:updateStatus', () => updates.status());
   // Waiting for the next quit is fine by default, but someone who has just been
   // told an update is ready should be able to take it now.
-  ipcMain.handle('wb:installUpdate', async () => {
-    if (updates.status().status !== 'ready') return false;
-    if (await updates.install(async () => { await stopEngine(); quitting = true; })) return true;
-    quitting = false;
-    suspended = false;
-    startEngine();
-    return false;
-  });
-  ipcMain.handle('wb:quit', () => { quitting = true; app.quit(); return true; });
+  handle('wb:installUpdate', () => installUpdateNow());
+  handle('wb:quit', () => { quitting = true; app.quit(); return true; });
 
+  // Copies the previous installation into this one. Only first-run setup may
+  // ask, and only for the copy this app found by itself - the page does not
+  // get to name a folder. An archive that already has something in it is never
+  // replaced without a second, explicit yes ({ force: true }).
+  //
   // Chrome holds the session folder open, so the engine has to stand down
   // before anything copies a session on top of it.
-  ipcMain.handle('wb:migrate', async (_e, from) => {
+  handle('wb:migrate', async (_e, options) => {
+    if (settings.read().setupComplete) return { ok: false, message: 'This PC is already set up, so nothing was imported.' };
+    const old = migrate.findOldInstall(ROOT);
+    if (!old) return { ok: false, message: 'No previous installation was found.' };
+    const force = !!(options && typeof options === 'object' && options.force === true);
+    if (!force) {
+      const held = migrate.needsConfirm(old, HOME);
+      if (held) return held;                     // nothing touched, capture keeps running
+    }
     await stopEngine();
     try {
-      return await migrate.run(from, HOME, (m) => {
+      return await migrate.run(old.path, HOME, (m) => {
         if (win && !win.isDestroyed()) win.webContents.send('wb:migrate-progress', m);
-      });
+      }, { force });
     } finally {
       suspended = false;
       startEngine();
@@ -754,8 +1079,13 @@ function registerIpc() {
 
   // The renderer can set or clear the key and ask whether one is stored — it
   // can never read it back.
-  ipcMain.handle('wb:setAiKey', (_e, plain, provider) => saveAiKey(typeof plain === 'string' ? plain.trim() : '', provider));
-  ipcMain.handle('wb:hasAiKey', () => {
+  handle('wb:setAiKey', (_e, plain, provider) => {
+    // A provider is a short plain name. Anything else is not stored as a key name.
+    const who = provider == null ? '' : provider;
+    if (typeof who !== 'string' || (who.trim() && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(who.trim()))) return { ok: false, message: 'Choose a provider before saving its key.' };
+    return saveAiKey(typeof plain === 'string' ? plain.trim() : '', who);
+  });
+  handle('wb:hasAiKey', () => {
     const keys = readAiKeys();
     return {
       stored: !!settings.read().aiKeyEnc || Object.keys(settings.read().aiKeysEnc || {}).length > 0,
@@ -765,12 +1095,46 @@ function registerIpc() {
     };
   });
 
-  ipcMain.handle('wb:copyDiagnostics', async () => {
+  handle('wb:copyDiagnostics', async () => {
     const d = await get('/api/diagnostics');
     const { clipboard } = require('electron');
     clipboard.writeText(JSON.stringify(d, null, 2));
     return true;
   });
+}
+
+// ---------- Windows shutting down ----------
+// Shutdown, restart and sign-out do not go through quit: Windows tells every
+// window and ends the process a few seconds later. A small window that is
+// never shown is there to hear it, because the dashboard window is usually
+// released by then. This is best effort - there may not be enough time - but
+// the linked browsers get the chance to close instead of being cut off.
+const SESSION_END_RESUME_MS = 60000;
+let sessionWatcher = null;
+let sessionEnding = false;
+function sessionIsEnding() {
+  if (quitting || sessionEnding || !child) return;
+  sessionEnding = true;
+  shellLog('info', 'Windows is ending the session - stopping capture');
+  stopEngine();
+  // A shutdown can still be called off. If the app is still here in a minute,
+  // capture starts again.
+  const again = setTimeout(() => {
+    sessionEnding = false;
+    if (quitting) return;
+    shellLog('info', 'the session did not end - starting capture again');
+    suspended = false;
+    startEngine();
+  }, SESSION_END_RESUME_MS);
+  again.unref?.();
+}
+function watchSessionEnd() {
+  if (typeof BaseWindow !== 'function' || sessionWatcher) return;
+  try {
+    sessionWatcher = new BaseWindow({ show: false, width: 1, height: 1, skipTaskbar: true, focusable: false });
+    sessionWatcher.on('query-session-end', sessionIsEnding);
+    sessionWatcher.on('session-end', sessionIsEnding);
+  } catch (error) { sessionWatcher = null; shellLog('warn', 'cannot watch for Windows shutting down: ' + error.message); }
 }
 
 // ---------- lifecycle ----------
@@ -787,10 +1151,32 @@ if (!ownsInstance) {
     updateTray();
 
     // Keep the login-item registration in step with the saved setting, in case
-    // the app was moved or reinstalled.
+    // the app was moved or reinstalled. Not when the settings file could not be
+    // read: the values in hand are then defaults, and following them would
+    // switch "start with Windows" off behind the owner's back.
     const s = settings.read();
-    if (s.startWithWindows !== startupEnabled()) setStartup(s.startWithWindows);
+    if (!settings.unreadable?.() && s.startWithWindows !== startupEnabled()) setStartup(s.startWithWindows);
 
+    // The dashboard needs the clipboard and full-screen video. Nothing in it
+    // asks for the camera, the microphone or the location, so nothing gets them.
+    try {
+      session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
+        callback(permission === 'clipboard-sanitized-write' || permission === 'fullscreen');
+      });
+    } catch (error) { shellLog('warn', 'permission handler not set: ' + error.message); }
+
+    // Media inside the program folder would be deleted by the next update.
+    const risky = foldersAtRisk();
+    if (risky.length) {
+      shellLog('warn', 'updates are on hold: ' + risky.join(', ') + ' is inside the program folder ' + installFolder());
+      dialog.showMessageBox({
+        type: 'warning', title: APP_NAME, buttons: ['OK'],
+        message: 'Your files are inside the WhatsBackUp program folder',
+        detail: `${risky.join('\n')}\n\nAn update replaces the program folder and everything in it. Updates are on hold until you choose another folder in Settings - Where, move your files there and restart the app.`,
+      }).catch(() => {});
+    }
+
+    watchSessionEnd();
     startEngine();
     watchHealth();
     updates.startAutomatic(() => settings.read().autoUpdate);
@@ -801,7 +1187,9 @@ if (!ownsInstance) {
   let exitPrepared=false;
   app.on('before-quit', event => {
     quitting = true;
+    clearTimeout(healthTimer);
     if (framesWin) closeFramesWindow(framesWin);
+    updates.applyHold();      // decided now, not when the update was downloaded
     updates.stopAutomatic();
     if(child&&!exitPrepared){event.preventDefault();stopEngine().finally(()=>{exitPrepared=true;app.quit();});}
   });

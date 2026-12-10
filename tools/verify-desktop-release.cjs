@@ -43,8 +43,19 @@ async function verify(directory = path.resolve(__dirname, '../dist')) {
     assert.deepEqual(fs.readFileSync(path.join(resources,'app',relative)),fs.readFileSync(source),`Packaged runtime differs from source: ${relative}`);
   }
   assert.ok(fs.existsSync(path.join(resources, 'app/node_modules/puppeteer/package.json')), 'Missing source browser runtime');
+  verifyChrome(resources);
   return { version, installer, bytes: file.size, sha512, feed: 'tasty-foods/whatsbackup', assets: [filename, filename + '.blockmap', 'latest.yml'] };
 }
 
+// The installer must carry exactly one Chrome: the pinned build, complete.
+// A half-copied browser would stop WhatsApp capture on every PC that updates.
+function verifyChrome(resources) {
+  const chrome = require('./fetch-chrome.js');
+  const root = path.join(resources, 'chromium');
+  const exes = fs.readdirSync(root, { recursive: true }).filter(name => path.basename(name).toLowerCase() === 'chrome.exe');
+  assert.equal(exes.length, 1, `The installer must carry exactly one Chrome, found ${exes.length}`);
+  return chrome.checkBuild(chrome.buildDir(root));
+}
+
 if (require.main === module) verify().then(result => console.log(JSON.stringify(result, null, 2))).catch(error => { console.error(error.message); process.exitCode = 1; });
-module.exports = { verify };
+module.exports = { verify, verifyChrome };

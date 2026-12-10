@@ -8,8 +8,29 @@ const fs = require('fs');
 const zlib = require('zlib');
 
 const HOME = process.env.WB_HOME || path.join(__dirname, '..', '.dev-home');
+const MARKER = '.wb-dev-home';
+
+// This script wipes HOME, so it must never be pointed at a real archive.
+// Allowed: a missing or empty folder, the repo's own .dev-home, or a folder
+// this script made before (it leaves a marker file).
+function assertDisposable(home) {
+  const dir = path.resolve(home);
+  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const live = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'WhatsBackUp') : null;
+  if (live && same(dir, live)) throw new Error(`Refusing to wipe the installed app's data folder: ${dir}`);
+  if (!fs.existsSync(dir)) return;
+  if (same(dir, path.join(__dirname, '..', '.dev-home'))) return;
+  if (fs.existsSync(path.join(dir, MARKER))) return;
+  if (fs.readdirSync(dir).length === 0) return;
+  throw new Error(`Refusing to wipe ${dir}: it is not empty and was not made by this script. Use an empty folder.`);
+}
+module.exports = { assertDisposable };
+
+if (require.main !== module) return;
+try { assertDisposable(HOME); } catch (e) { console.error(e.message); process.exit(1); }
 fs.rmSync(HOME, { recursive: true, force: true });
 fs.mkdirSync(path.join(HOME, 'data'), { recursive: true });
+fs.writeFileSync(path.join(HOME, MARKER), 'Made by tools/seed-dev.js - safe to delete.\n');
 const MEDIA = path.join(HOME, 'media');
 for (const d of ['images', 'videos', 'files']) fs.mkdirSync(path.join(MEDIA, d), { recursive: true });
 

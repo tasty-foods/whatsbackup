@@ -128,7 +128,7 @@ Nothing writable lives next to the program. Installed, everything is under
 | `logs\` | rotating log, capped by the `logMaxMB` setting |
 | `media\` | images / videos / files, unless the user chose another folder |
 
-Run only the server (`npm run server`) without `WB_HOME` and data falls back to the project folder. The Electron shell (`npm start`) sets `WB_HOME` to the installed app's data folder even in development, so it shares that archive. Use a separate `WB_HOME` with the server for isolated testing. `src/paths.js` is the switch.
+`npm run server` starts the dev server: a throwaway archive in `.dev-home/` on port 8799, WhatsApp link off. Running `node src/index.js` directly without `WB_HOME` still falls back to the project folder. The Electron shell (`npm start`) sets `WB_HOME` to the installed app's data folder even in development, so it shares that archive. Use a separate `WB_HOME` with the server for isolated testing. `src/paths.js` is the switch.
 
 `electron/migrate.js` imports an older install: it refuses to run while the old
 copy is alive (a live SQLite `-wal` holds writes the `.db` doesn't have yet),
@@ -266,7 +266,7 @@ installed immediately or on a full quit; closing to the tray is not quitting.
 Desktop updater diagnostics are saved under `<appHome>/logs/updates.log`.
 
 - `npm start` — run the desktop app from source
-- `npm run server` — run only the capture engine + dashboard (no Electron)
+- `npm run server` — the dev server on port 8799 with the throwaway `.dev-home/` archive (no Electron, no WhatsApp link)
 - `npm run icons` — regenerate app and tray icons
 - `node tools/seed-dev.js && node tools/dev-server.js` — a throwaway archive
   under `.dev-home/` (photos with three versions of one advert, a PDF, a Word

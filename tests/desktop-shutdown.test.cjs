@@ -38,7 +38,7 @@ function harness(t, { hiddenLaunch = false } = {}) {
       this.scripts = [];
       this.webContents = {
         getURL: () => this.url,
-        setWindowOpenHandler() {}, setFrameRate() {},
+        setWindowOpenHandler() {}, setFrameRate() {}, on() {}, setAudioMuted() {},
         executeJavaScript: async code => {
           this.scripts.push(code);
           if (code === 'window.DashboardResume?.snapshot()') return this.snapshot;
@@ -97,19 +97,20 @@ test('desktop shutdown waits for the engine prepared-stop reply before killing, 
   await h.timer.advance(1); await pending; assert.equal(resolved, true); assert.equal(h.state().suspended, true);
 });
 
-test('desktop shutdown kills a nonresponsive engine after the 7.5-second grace deadline and resolves if exit is absent', async t => {
+test('desktop shutdown kills a nonresponsive engine after the 12-second grace deadline and resolves by the 20-second cap if exit is absent', async t => {
   const h = harness(t); let resolved = false;
   const pending = h.stop().then(() => { resolved = true; });
-  await h.timer.advance(7499); assert.equal(h.kills(), 0); assert.equal(resolved, false);
+  await h.timer.advance(11999); assert.equal(h.kills(), 0); assert.equal(resolved, false);
   await h.timer.advance(1); assert.equal(h.kills(), 1); assert.equal(resolved, false);
-  await h.timer.advance(7500); await pending; assert.equal(resolved, true);
+  await h.timer.advance(7999); assert.equal(resolved, false);
+  await h.timer.advance(1); await pending; assert.equal(resolved, true);
   assert.equal(h.kills(), 1);
 });
 
 test('an engine exiting while preparing shutdown cancels the stale kill timer', async t => {
   const h = harness(t); const pending = h.stop();
   h.child.emit('exit', 1); await h.timer.advance(1500); await pending;
-  await h.timer.advance(15000); assert.equal(h.kills(), 0);
+  await h.timer.advance(20000); assert.equal(h.kills(), 0);
   assert.equal(h.child.listenerCount('message'), 0);
 });
 

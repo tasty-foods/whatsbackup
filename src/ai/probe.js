@@ -31,6 +31,48 @@ const COLOUR_SCHEMA = {
 
 const step = (ok, detail) => ({ ok, detail });
 
+// The image step alone: shown a plain red square, does the model name the
+// colour? The runner asks this once before it calls a model blind, because
+// two refused photos in a row are far more often two bad files.
+// Returns { vision, visionVerdict: yes | no | unknown } (visionError hidden).
+async function probeVision(cfg) {
+  const out = {};
+  try {
+    const r = await complete(cfg, {
+      system: 'You describe images literally.',
+      user: 'What colour fills this image? Answer with one colour word.',
+      images: [{ mediaType: 'image/png', data: RED_PNG }],
+      schema: COLOUR_SCHEMA, schemaName: 'colour', maxTokens: 300,
+    });
+    const said = String((r.json && r.json.colour) || r.text || '').toLowerCase();
+    // Asked for a colour word, a model that answers "#ff0000" has read the
+    // square perfectly and only disagreed about the wording. Failing it here is
+    // not cosmetic: a failed probe marks the provider blind, and the runner then
+    // skips every photo. So the hex and rgb spellings count as seeing red too.
+    const flat = said.replace(/\s+/g, '');
+    const saysRed = /red|rood|rouge|rot|rojo|rosso|vermelho|crimson|scarlet/.test(said)
+      || /#?ff0000|#f00(?![0-9a-f])/.test(flat)
+      || /rgba?\(255,0,0/.test(flat)
+      || /(^|[^0-9])255,0,0([^0-9]|$)/.test(flat);
+    out.vision = saysRed
+      ? step(true, 'the model can see images')
+      : step(false, `shown a red square, it said "${said.slice(0, 40)}" — image sorting will be unavailable`);
+    out.visionVerdict = saysRed ? 'yes' : 'no';
+  } catch (e) {
+    // Only a refusal of the image itself says the model is blind. Running out
+    // of quota, a busy server or a dropped connection on this third request
+    // says nothing about its eyes — on 2026-10-12 a daily limit reached here
+    // marked Gemini and Groq blind, and every photo would have skipped them.
+    const aboutImages = (e.kind === 'model' || e.status === 400) && e.kind !== 'billing' && e.kind !== 'auth'
+      && /image|vision|multimodal|media type|input_image/i.test(String(e.message || ''));
+    out.vision = step(false, aboutImages ? 'this model cannot accept images — image sorting will be unavailable (' + String(e.message || '').slice(0, 200) + ')' : e.message);
+    out.visionVerdict = aboutImages ? 'no' : 'unknown';
+    if (!aboutImages) Object.defineProperty(out, 'visionError', { value: e, enumerable: false });
+  }
+
+  return out;
+}
+
 async function probe(cfg) {
   const out = { provider: cfg.provider, model: cfg.model, at: Date.now() };
 
@@ -68,40 +110,11 @@ async function probe(cfg) {
   }
 
   // 3. Images survive the route
-  try {
-    const r = await complete(cfg, {
-      system: 'You describe images literally.',
-      user: 'What colour fills this image? Answer with one colour word.',
-      images: [{ mediaType: 'image/png', data: RED_PNG }],
-      schema: COLOUR_SCHEMA, schemaName: 'colour', maxTokens: 300,
-    });
-    const said = String((r.json && r.json.colour) || r.text || '').toLowerCase();
-    // Asked for a colour word, a model that answers "#ff0000" has read the
-    // square perfectly and only disagreed about the wording. Failing it here is
-    // not cosmetic: a failed probe marks the provider blind, and the runner then
-    // skips every photo. So the hex and rgb spellings count as seeing red too.
-    const flat = said.replace(/\s+/g, '');
-    const saysRed = /red|rood|rouge|rot|rojo|rosso|vermelho|crimson|scarlet/.test(said)
-      || /#?ff0000|#f00(?![0-9a-f])/.test(flat)
-      || /rgba?\(255,0,0/.test(flat)
-      || /(^|[^0-9])255,0,0([^0-9]|$)/.test(flat);
-    out.vision = saysRed
-      ? step(true, 'the model can see images')
-      : step(false, `shown a red square, it said "${said.slice(0, 40)}" — image sorting will be unavailable`);
-    out.visionVerdict = saysRed ? 'yes' : 'no';
-  } catch (e) {
-    // Only a refusal of the image itself says the model is blind. Running out
-    // of quota, a busy server or a dropped connection on this third request
-    // says nothing about its eyes — on 2026-10-12 a daily limit reached here
-    // marked Gemini and Groq blind, and every photo would have skipped them.
-    const aboutImages = (e.kind === 'model' || e.status === 400) && e.kind !== 'billing' && e.kind !== 'auth'
-      && /image|vision|multimodal|media type|input_image/i.test(String(e.message || ''));
-    out.vision = step(false, aboutImages ? 'this model cannot accept images — image sorting will be unavailable (' + String(e.message || '').slice(0, 200) + ')' : e.message);
-    out.visionVerdict = aboutImages ? 'no' : 'unknown';
-    if (!aboutImages) Object.defineProperty(out, 'visionError', { value: e, enumerable: false });
-  }
+  const seen = await probeVision(cfg);
+  Object.assign(out, seen);
+  if (seen.visionError) Object.defineProperty(out, 'visionError', { value: seen.visionError, enumerable: false });
 
   return out;
 }
 
-module.exports = { probe, RED_PNG };
+module.exports = { probe, probeVision, RED_PNG };

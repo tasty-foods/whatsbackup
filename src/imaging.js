@@ -38,10 +38,25 @@ async function resize(bytes, max) {
 }
 
 // A few frames from a video, as JPEG buffers, or null when nothing can decode it.
+// The shell decodes one video at a time, so requests wait their turn here:
+// the 45 s allowed for an answer starts when it is this request's turn, not
+// while it stands behind slow clips from the cloud drive.
+const FRAMES_TIMEOUT_MS = 45000;
+let framesTurn = Promise.resolve();
+function askFrames(file, count, max) {
+  const turn = framesTurn.then(async () => {
+    const started = Date.now();
+    const r = await shell.request('frames', { file, count, max }, FRAMES_TIMEOUT_MS);
+    if (r && Array.isArray(r.frames) && r.frames.length) return { frames: r.frames.map((f) => Buffer.from(f)) };
+    // An answer well before the deadline is a refusal; one at the deadline is
+    // no answer at all (the shell busy or gone), which says nothing about the file.
+    return { frames: null, refused: shell.available() && Date.now() - started < FRAMES_TIMEOUT_MS - 5000 };
+  });
+  framesTurn = turn.catch(() => {});
+  return turn;
+}
 async function videoFrames(file, { count = 3, max = FRAME_EDGE } = {}) {
-  const r = await shell.request('frames', { file, count, max }, 45000);
-  if (r && Array.isArray(r.frames) && r.frames.length) return r.frames.map((f) => Buffer.from(f));
-  return null;
+  return (await askFrames(file, count, max)).frames;
 }
 
 // A perceptual fingerprint (difference hash, 64 bits) plus the image size.
@@ -84,31 +99,62 @@ function hammingHex(a, b) {
 const thumbPath = (id) => path.join(THUMB_DIR, crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 24) + '.jpg');
 const inflight = new Map();
 
+// Thumbnails that could not be made, so a clip no decoder can read is not
+// fetched from the cloud drive and queued again on every view. A refusal is
+// remembered for 6 hours, or until the file changes size; a request that got
+// no answer at all only for 10 minutes. Forgotten on restart.
+const FAILED_FOR_MS = 6 * 3600 * 1000;
+const NO_ANSWER_FOR_MS = 10 * 60 * 1000;
+const failures = new Map();              // id -> { until, size }
+function failedRecently(id, size) {
+  const f = failures.get(id);
+  if (!f) return false;
+  if (Date.now() < f.until && (size == null || f.size == null || f.size === size)) return true;
+  failures.delete(id);
+  return false;
+}
+const noteFailed = (id, size, forMs) => failures.set(id, { until: Date.now() + forMs, size });
+// For the poster route: whether this item's thumbnail failed a short while ago.
+const thumbnailFailed = (id) => failedRecently(id, null);
+
+// The cached thumbnail's path when it was made before, without touching the original.
+function cachedThumbnail(id) {
+  const out = thumbPath(id);
+  try { return fs.existsSync(out) ? out : null; } catch (_) { return null; }
+}
+
 // The cached thumbnail's path, made on first request. Images are resized;
 // videos get their first usable frame. Null when it cannot be made, in which
-// case the caller serves the original.
+// case the caller serves the original. Without `file` only the cache is asked.
 async function thumbnail(rec, file) {
-  if (!rec || !file) return null;
+  if (!rec) return null;
   const out = thumbPath(rec.id);
-  try { if (fs.existsSync(out)) return out; } catch (_) {}
+  try { await fs.promises.access(out); return out; } catch (_) {}
+  if (!file) return null;
   if (inflight.has(rec.id)) return inflight.get(rec.id);
   const job = (async () => {
+    let size = null;
     try {
-      fs.mkdirSync(THUMB_DIR, { recursive: true });
+      try { size = (await fs.promises.stat(file)).size; } catch (_) {}
+      if (failedRecently(rec.id, size)) return null;
+      await fs.promises.mkdir(THUMB_DIR, { recursive: true });
       let jpeg = null;
       if (rec.kind === 'video') {
-        const frames = await videoFrames(file, { count: 1, max: THUMB_EDGE });
-        jpeg = frames && frames[0];
+        const answer = await askFrames(file, 1, THUMB_EDGE);
+        jpeg = answer.frames && answer.frames[0];
+        if (!jpeg && hasShell()) noteFailed(rec.id, size, answer.refused ? FAILED_FOR_MS : NO_ANSWER_FOR_MS);
       } else if (rec.kind === 'image' || rec.kind === 'sticker') {
-        const bytes = fs.readFileSync(file);
+        const bytes = await fs.promises.readFile(file);
         jpeg = await resize(bytes, THUMB_EDGE);
         // Nothing to shrink (a small picture already) — serve the original.
         if (!jpeg && bytes.length < 120 * 1024) return null;
+        if (!jpeg && (hasShell() || sharp)) noteFailed(rec.id, size, FAILED_FOR_MS);
       }
       if (!jpeg) return null;
       const tmp = out + '.part';
-      fs.writeFileSync(tmp, jpeg);
-      fs.renameSync(tmp, out);
+      await fs.promises.writeFile(tmp, jpeg);
+      await fs.promises.rename(tmp, out);
+      failures.delete(rec.id);
       return out;
     } catch (_) { return null; }
     finally { inflight.delete(rec.id); }
@@ -117,6 +163,6 @@ async function thumbnail(rec, file) {
   return job;
 }
 
-function dropThumbnail(id) { try { fs.rmSync(thumbPath(id), { force: true }); } catch (_) {} }
+function dropThumbnail(id) { failures.delete(id); try { fs.rmSync(thumbPath(id), { force: true }); } catch (_) {} }
 
-module.exports = { resize, videoFrames, fingerprint, dhashFromGray, hammingHex, thumbnail, dropThumbnail, hasShell, THUMB_DIR, hasSharp: () => !!sharp };
+module.exports = { resize, videoFrames, fingerprint, dhashFromGray, hammingHex, thumbnail, cachedThumbnail, thumbnailFailed, dropThumbnail, hasShell, THUMB_DIR, hasSharp: () => !!sharp };

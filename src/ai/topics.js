@@ -89,28 +89,87 @@ function validate(json, count) {
   return out;
 }
 
-// How many windows a chat still has to read — for the estimate.
+// Messages older than where the reading started: history imported later,
+// with dates before the first topic. Counted and read straight from the
+// messages table; null when that table cannot be reached.
+function olderCount(chatId, cur) {
+  if (!cur || cur.first_ts == null || typeof messages.handle !== 'function') return 0;
+  try {
+    return (messages.handle().prepare(`SELECT COUNT(*) c FROM messages WHERE chat_id = ? AND (ts < ? OR (ts = ? AND id < ?))`)
+      .get(chatId, cur.first_ts, cur.first_ts, cur.first_id || '') || {}).c || 0;
+  } catch (_) { return 0; }
+}
+// The window that ends just before `cur.first_*`, oldest first.
+function olderWindow(chatId, cur, limit) {
+  const h = messages.handle();
+  const back = h.prepare(`SELECT id, ts FROM messages WHERE chat_id = ? AND (ts < ? OR (ts = ? AND id < ?))
+    ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?`).get(chatId, cur.first_ts, cur.first_ts, cur.first_id || '', limit);
+  const rows = messages.windowFrom(chatId, back ? back.ts : 0, back ? back.id : '', limit);
+  return rows.filter((m) => m.ts < cur.first_ts || (m.ts === cur.first_ts && String(m.id) < String(cur.first_id || '')));
+}
+
+// How many windows a chat still has to read - for the estimate.
 function pendingWindows(chatId) {
   const cur = ai.topicCursor(chatId);
   const fp = messages.chatFingerprint(chatId);
   if (!fp.count) return 0;
   if (!cur) return fp.count >= 3 ? Math.max(1, Math.ceil(fp.count / WINDOW)) : 0;
-  if (fp.last <= cur.last_ts) return 0;
+  const older = olderCount(chatId, cur);
+  const back = older >= MIN_NEW ? Math.ceil(older / WINDOW) : 0;
+  if (fp.last <= cur.last_ts) return back;
   // Only what came after the cursor counts; a rough but cheap count.
   const rows = messages.windowFrom(chatId, cur.last_ts, cur.last_id, 2000);
   const n = rows.filter(readable).length;
-  return n < MIN_NEW ? 0 : Math.ceil(n / WINDOW);
+  return (n < MIN_NEW ? 0 : Math.ceil(n / WINDOW)) + back;
 }
 
-// One job: read up to MAX_WINDOWS_PER_JOB windows from the cursor on.
+// One job: read up to MAX_WINDOWS_PER_JOB windows from the cursor on, then,
+// when nothing new is left, the older history before where reading started.
+// Returns more: true when the cap stopped it with more to read, so the runner
+// queues the chat again straight away rather than at the next run.
 async function extractTopics(cfg, chatId, { chatName } = {}) {
   let cur = ai.topicCursor(chatId) || { last_ts: 0, last_id: '' };
   const name = chatName || (messages.listChats().find((c) => c.chatId === chatId) || {}).chatName || chatId;
-  let usage = { in: 0, out: 0 }, cost = 0, costCap = 0, made = 0, windows = 0, skipped = null;
+  let usage = { in: 0, out: 0 }, cost = 0, costCap = 0, made = 0, windows = 0, skipped = null, more = false, backwards = false;
+  // Where reading started, so history imported later is recognised as older.
+  // Set once, from the very first row this chat was read from - also when
+  // that first stretch had nothing readable and was stepped over.
+  let startAt = ai.topicCursor(chatId) ? null : undefined;
+  const markStart = () => {
+    if (startAt && typeof ai.setTopicFirst === 'function') ai.setTopicFirst(chatId, startAt.ts, startAt.id);
+    startAt = null;
+  };
   for (let w = 0; w < MAX_WINDOWS_PER_JOB; w++) {
-    const rows = messages.windowFrom(chatId, cur.last_ts, cur.last_id, WINDOW * 2).filter(readable).slice(0, WINDOW);
+    let fetched = backwards ? [] : messages.windowFrom(chatId, cur.last_ts, cur.last_id, WINDOW * 2);
+    if (startAt === undefined && fetched.length) startAt = fetched[0];
+    let rows = fetched.filter(readable).slice(0, WINDOW);
+    // A long stretch with almost nothing to read (a run of photos without
+    // captions) is stepped over, or the chat would stop there for good.
+    if (!backwards && rows.length < MIN_NEW && fetched.length === WINDOW * 2) {
+      const last = fetched[fetched.length - 1];
+      ai.setTopicCursor(chatId, last.ts, last.id);
+      markStart();
+      cur = { ...cur, last_ts: last.ts, last_id: last.id };
+      w--; continue;
+    }
+    if (!rows.length || (rows.length < MIN_NEW && ai.topicCursor(chatId))) {
+      // Nothing new forward: older history imported later, if there is any.
+      const known = ai.topicCursor(chatId);
+      if (known && olderCount(chatId, known) >= MIN_NEW) {
+        backwards = true;
+        cur = known;
+        fetched = olderWindow(chatId, known, WINDOW * 2);
+        rows = fetched.filter(readable).slice(-WINDOW);
+        if (rows.length < MIN_NEW) {
+          // Older rows, but next to nothing readable among them: step back past them.
+          if (fetched.length && typeof ai.setTopicFirst === 'function') ai.setTopicFirst(chatId, fetched[0].ts, fetched[0].id);
+          if (fetched.length === WINDOW * 2) { w--; continue; }
+          break;
+        }
+      }
+    }
     if (!rows.length) break;
-    // A thin tail is left for later, when there is more to read with it —
+    // A thin tail is left for later, when there is more to read with it -
     // unless nothing has ever been read, in which case a few lines is all
     // there is and they deserve a topic too.
     const first = !ai.topicCursor(chatId) && w === 0;
@@ -119,7 +178,7 @@ async function extractTopics(cfg, chatId, { chatName } = {}) {
     const prev = ai.topicsOf(chatId).slice(-4).map((t) => `- ${t.title}`).join('\n');
     const res = await complete(cfg, {
       system: SYSTEM,
-      user: `chat: ${name}\n${prev ? `topics already found earlier in this chat (continue them only if these messages are about the same matter):\n${prev}\n\n` : ''}messages ${w + 1 > 1 ? '(continued) ' : ''}oldest first:\n${list}\n\nList the topics.`,
+      user: `chat: ${name}\n${prev && !backwards ? `topics already found earlier in this chat (continue them only if these messages are about the same matter):\n${prev}\n\n` : ''}messages ${w + 1 > 1 ? '(continued) ' : ''}oldest first:\n${list}\n\nList the topics.`,
       schema: SCHEMA, schemaName: 'topics', maxTokens: Math.min(4000, 600 + rows.length * 18),
     });
     usage.in += res.usage.in; usage.out += res.usage.out;
@@ -132,13 +191,24 @@ async function extractTopics(cfg, chatId, { chatName } = {}) {
       fromTs: rows[t.a - 1].ts, toTs: rows[t.b - 1].ts, msgCount: t.b - t.a + 1, firstId: rows[t.a - 1].id, lastId: rows[t.b - 1].id,
     }));
     if (topics.length) { ai.putTopics(chatId, topics, { model: cfg.model, provider: cfg.provider }); made += topics.length; }
-    const last = rows[rows.length - 1];
-    ai.setTopicCursor(chatId, last.ts, last.id);
-    cur = { last_ts: last.ts, last_id: last.id };
-    if (rows.length < WINDOW) break;
+    if (backwards) {
+      // Everything fetched before the first row read was unreadable, unless
+      // there were more readable rows than one window takes.
+      const head = fetched.filter(readable).length > WINDOW ? rows[0] : fetched[0];
+      if (typeof ai.setTopicFirst === 'function') ai.setTopicFirst(chatId, head.ts, head.id);
+      cur = ai.topicCursor(chatId) || cur;
+      if (olderCount(chatId, cur) < MIN_NEW) break;
+    } else {
+      const last = rows[rows.length - 1];
+      ai.setTopicCursor(chatId, last.ts, last.id);
+      markStart();
+      cur = { ...cur, last_ts: last.ts, last_id: last.id };
+      if (rows.length < WINDOW && olderCount(chatId, ai.topicCursor(chatId) || cur) < MIN_NEW) break;
+    }
+    if (w === MAX_WINDOWS_PER_JOB - 1) more = true;
   }
   if (!windows && skipped) return { skipped };
-  return { usage, cost, costCap, topics: made, windows };
+  return { usage, cost, costCap, topics: made, windows, ...(more ? { more: true } : {}) };
 }
 
 // The topics as entries for the arrange pass, which groups them into themes
@@ -152,4 +222,4 @@ function entries() {
   }));
 }
 
-module.exports = { extractTopics, pendingWindows, entries, validate, WINDOW };
+module.exports = { extractTopics, pendingWindows, entries, validate, WINDOW, MAX_WINDOWS_PER_JOB };

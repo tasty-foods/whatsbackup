@@ -83,14 +83,21 @@ test('performance diagnostics only sample on demand and share one measurement', 
 });
 
 test('the archive revision changes for captures, quarantine, restore and same-count edits', () => {
-  const files = new Map();
+  const files = new Map(), open = [];
+  const missing = () => Object.assign(Error('missing'), { code: 'ENOENT' });
   const store = fixture('store.js', {
     './config': { INDEX_FILE: 'index.ndjson', DATA_DIR: 'data' },
     fs: {
-      readFileSync(file) { if (!files.has(file)) throw Error('missing'); return files.get(file); },
-      writeFileSync(file, content) { files.set(file, content); },
+      readFileSync(file) { if (!files.has(file)) throw missing(); return files.get(file); },
+      // The index is written through a file handle so it can be flushed first.
+      openSync(file) { files.set(file, ''); return open.push(file) - 1; },
+      writeFileSync(file, content) { files.set(typeof file === 'number' ? open[file] : file, content); },
+      fsyncSync() {}, closeSync() {}, utimesSync() {},
       appendFileSync(file, content) { files.set(file, (files.get(file) || '') + content); },
       renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
+      copyFileSync(from, to) { if (!files.has(from)) throw missing(); files.set(to, files.get(from)); },
+      statSync(file) { if (!files.has(file)) throw missing(); return { mtimeMs: 1 }; },
+      existsSync(file) { return files.has(file); },
     },
   });
   const rec = { id: 'true_123@c.us_msg', kind: 'image', ts: 1, chat: 'Old name' };

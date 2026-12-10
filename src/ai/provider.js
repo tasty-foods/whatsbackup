@@ -34,8 +34,18 @@ const redact = (value, cfg) => cfg.apiKey ? String(value || '').split(cfg.apiKey
 // Turn whatever the network threw at us into something a person can act on.
 // The cert case matters: on a network that inspects TLS, Node's bundled roots
 // reject the proxy's certificate and the raw message is just "fetch failed".
+//
+// The real reason can sit several causes deep: Anthropic's SDK throws
+// "Connection error." whose cause is "fetch failed" whose cause carries the
+// code. Read only one level, every dropped line looked like nothing at all.
+function causeCode(e) {
+  for (let c = e && e.cause, depth = 0; c && depth < 5; c = c.cause, depth++) {
+    if (c.code) return String(c.code);
+  }
+  return '';
+}
 function wrapNetworkError(e, label) {
-  const code = (e && e.cause && (e.cause.code || e.cause.message)) || e.code || '';
+  const code = causeCode(e) || (e && e.cause && e.cause.message) || (e && e.code) || '';
   const certish = /UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT|CERT_|DEPTH_ZERO/i.test(String(code));
   if (certish) {
     return new AiError(
@@ -49,7 +59,11 @@ function wrapNetworkError(e, label) {
   if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(String(code))) {
     return new AiError(`Nothing is listening at ${label}. If this is a local AI, start it first.`, { kind: 'down' });
   }
-  if (/ABORT_ERR|AbortError/i.test(String(e && e.name) + code)) {
+  // Too slow, whoever noticed: our own timer, the SDK's own timeout, or the
+  // connection that never opened. The model rests a little; see limits.js.
+  const ctor = (e && e.constructor && e.constructor.name) || '';
+  if (/ABORT_ERR|AbortError/i.test(String(e && e.name) + code) || ctor === 'APIConnectionTimeoutError'
+    || /timed? ?out/i.test(code + ' ' + ((e && e.message) || ''))) {
     return new AiError(`${label} took too long to answer.`, { kind: 'timeout', retryable: true });
   }
   return new AiError(`Could not reach ${label}: ${(e && e.message) || code || 'unknown error'}`, { kind: 'network', retryable: true });
@@ -134,18 +148,23 @@ async function completeAnthropic(cfg, req) {
   }
 
   const text = (res.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+  // The reply has arrived and is billed, whatever is wrong with it: anything
+  // that fails from here on carries the usage, so it is booked once and not
+  // bought again (aicore-06).
+  const usage = { in: (res.usage && res.usage.input_tokens) || 0, out: (res.usage && res.usage.output_tokens) || 0 };
   // A reply that ran out of room is not a reply in the wrong shape, and saying
   // so sends the reader to the wrong problem. The half that arrived is real
   // JSON up to the point it stops, which is exactly what makes it unparseable.
   if (res.stop_reason === 'max_tokens') {
-    throw new AiError('Anthropic ran out of room mid-answer (' + (res.usage && res.usage.output_tokens)
-      + ' tokens) — the reply was cut off, not malformed.', { kind: 'length', retryable: false });
+    throw answeredError(new AiError('Anthropic ran out of room mid-answer (' + usage.out
+      + ' tokens) — the reply was cut off, not malformed.', { kind: 'length', retryable: false }), usage, null, 'anthropic');
   }
-  return {
-    json: req.schema ? parseJson(text) : null,
-    text,
-    usage: { in: res.usage.input_tokens || 0, out: res.usage.output_tokens || 0 },
-  };
+  if (res.stop_reason === 'refusal') {
+    throw answeredError(new AiError('Anthropic declined this request. Review the file before trying again.', { kind: 'refusal', retryable: false }), usage, null, 'anthropic');
+  }
+  let json = null;
+  try { json = req.schema ? parseJson(text) : null; } catch (e) { throw answeredError(e, usage, null, 'anthropic'); }
+  return { json, text, usage };
 }
 
 /* ---------------- official OpenAI Responses ---------------- */
@@ -387,15 +406,20 @@ async function completeChatCompletions(cfg, req) {
   try { payload = JSON.parse(raw); } catch (_) {
     throw new AiError(`${label} returned something that isn't an API response.`, { kind: 'error' });
   }
-  const text = payload.choices && payload.choices[0] && payload.choices[0].message
-    ? (payload.choices[0].message.content || '') : '';
-  const usage = payload.usage || {};
-  return {
-    json: req.schema ? parseJson(text) : null,
-    text,
-    usage: { in: usage.prompt_tokens || 0, out: usage.completion_tokens || 0 },
-    headers: res.headers,
-  };
+  const choice = payload.choices && payload.choices[0];
+  const text = choice && choice.message ? (choice.message.content || '') : '';
+  const reported = payload.usage || {};
+  const usage = { in: reported.prompt_tokens || 0, out: reported.completion_tokens || 0 };
+  // The reply is billed from here on: a failure carries its usage, so it is
+  // booked once and, when it cost money, not bought again (aicore-06). A
+  // JSON answer that ran out of room says so, rather than "invalid JSON",
+  // which was asked for three times.
+  if (req.schema && choice && choice.finish_reason === 'length') {
+    throw answeredError(new AiError(`${label} ran out of room mid-answer (${usage.out} tokens) — the reply was cut off, not malformed.`, { kind: 'length', retryable: false }), usage, res.headers, 'chat');
+  }
+  let json = null;
+  try { json = req.schema ? parseJson(text) : null; } catch (e) { throw answeredError(e, usage, res.headers, 'chat'); }
+  return { json, text, usage, headers: res.headers };
 }
 
 /* ---------------- speech to text ----------------
@@ -435,15 +459,20 @@ async function transcribeOpenAi(cfg, req) {
 // cfg: { provider, audioModel, apiKey, baseUrl }; req: { bytes, mimetype, filename, language?, prompt?, seconds? }
 async function transcribe(cfg, req) {
   const preset = PRESETS[cfg.provider] || PRESETS.custom;
+  const lane = cfg.provider + '|' + cfg.audioModel;
+  if (preset.api !== 'demo' && !preset.local && typeof limits.pace === 'function') await limits.pace(lane, preset.minIntervalMs || 0);
+  beforeSending(cfg);
   const started = Date.now();
   let out;
-  if (preset.api === 'demo') out = await require('./demo').transcribe(cfg, req);
-  else if (preset.api === 'openai') out = await transcribeOpenAi({ ...preset, ...cfg, local: !!preset.local }, req);
-  else throw new AiError(`${preset.label} does not transcribe audio.`, { kind: 'model' });
+  try {
+    if (preset.api === 'demo') out = await require('./demo').transcribe(cfg, req);
+    else if (preset.api === 'openai') out = await transcribeOpenAi({ ...preset, ...cfg, local: !!preset.local }, req);
+    else throw new AiError(`${preset.label} does not transcribe audio.`, { kind: 'model' });
+  } catch (e) { throw tagError(e, cfg.provider, cfg.audioModel, 'audio'); }
+  noteDone(cfg.provider, cfg.audioModel, out);
   out.ms = Date.now() - started;
   const { audioCostOf, audioCapCostOf } = require('./presets');
-  out.cost = audioCostOf(cfg.provider, cfg.audioModel, out.seconds || 0);
-  out.costCap = audioCapCostOf(cfg.provider, cfg.audioModel, out.seconds || 0);
+  priced(cfg.provider, out, audioCostOf(cfg.provider, cfg.audioModel, out.seconds || 0), audioCapCostOf(cfg.provider, cfg.audioModel, out.seconds || 0));
   if (cfg.onUsage) cfg.onUsage(out);
   return out;
 }
@@ -452,7 +481,9 @@ async function transcribe(cfg, req) {
    Vectors for "find me the thing that means this", over the same
    OpenAI-compatible shape. Gemini's shim and NVIDIA's gateway both answer
    it; NVIDIA additionally insists on being told query or passage. */
-async function embedOpenAi(cfg, texts, { inputType } = {}) {
+// timeoutMs: a search asks with a short one (a few seconds) so the local
+// results are not held up by a slow provider; the request is really stopped.
+async function embedOpenAi(cfg, texts, { inputType, timeoutMs } = {}) {
   const base = openaiBase(cfg) || (cfg.baseUrl || '').replace(/\/+$/, '');
   if (!base) throw new AiError('No server address is configured for this provider.', { kind: 'error' });
   const label = new URL(base).host;
@@ -462,7 +493,7 @@ async function embedOpenAi(cfg, texts, { inputType } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (cfg.apiKey && !cfg.local) headers.authorization = `Bearer ${cfg.apiKey}`;
   const timer = new AbortController();
-  const to = setTimeout(() => timer.abort(), TIMEOUT_MS);
+  const to = setTimeout(() => timer.abort(), Number(timeoutMs) > 0 ? Math.min(Number(timeoutMs), TIMEOUT_MS) : TIMEOUT_MS);
   let res, raw;
   try {
     res = await fetch(`${base}/embeddings`, { method: 'POST', redirect: 'error', headers, body: JSON.stringify(body), signal: timer.signal });
@@ -482,19 +513,53 @@ async function embedOpenAi(cfg, texts, { inputType } = {}) {
 // cfg: { provider, embedModel, embedDims, embedInputType, apiKey, baseUrl }
 async function embed(cfg, texts, opts) {
   const preset = PRESETS[cfg.provider] || PRESETS.custom;
+  beforeSending(cfg);
   const started = Date.now();
   let out;
-  if (preset.api === 'demo') out = await require('./demo').embed(cfg, texts);
-  else if (preset.api === 'openai') out = await embedOpenAi({ ...preset, ...cfg, local: !!preset.local }, texts, opts);
-  else throw new AiError(`${preset.label} does not make embeddings.`, { kind: 'model' });
+  try {
+    if (preset.api === 'demo') out = await require('./demo').embed(cfg, texts);
+    else if (preset.api === 'openai') out = await embedOpenAi({ ...preset, ...cfg, local: !!preset.local }, texts, opts);
+    else throw new AiError(`${preset.label} does not make embeddings.`, { kind: 'model' });
+  } catch (e) { throw tagError(e, cfg.provider, cfg.embedModel, 'embed'); }
+  noteDone(cfg.provider, cfg.embedModel, out);
   out.ms = Date.now() - started;
-  out.cost = costOf(cfg.provider, cfg.embedModel, out.usage.in, 0);
-  out.costCap = capCostOf(cfg.provider, cfg.embedModel, out.usage.in, 0);
+  priced(cfg.provider, out, costOf(cfg.provider, cfg.embedModel, out.usage.in, 0), capCostOf(cfg.provider, cfg.embedModel, out.usage.in, 0));
   if (cfg.onUsage) cfg.onUsage(out);
   return out;
 }
 
 /* ---------------- public ---------------- */
+// Who refused, and which endpoint: the runner rests the model that actually
+// said no (the chat model that summarises a voice note is not the one that
+// transcribed it), and only a refusal from the audio or embeddings endpoint
+// itself can say that endpoint is missing. Never overwrites a tag set deeper.
+function tagError(e, provider, model, endpoint) {
+  if (!e || typeof e !== 'object') return e;
+  try {
+    if (e.askedProvider == null) e.askedProvider = provider;
+    if (e.model == null && model) e.model = model;
+    if (endpoint && e.endpoint == null) e.endpoint = endpoint;
+  } catch (_) {}
+  return e;
+}
+// A free plan is not billed, for speech and vectors as for text. Priced at
+// the paid rate, a free Groq key showed spend that was never charged and
+// could stop a chain that costs nothing at the cap.
+function priced(provider, out, cost, costCap) {
+  const free = limits.onFreePlan(provider);
+  out.cost = free ? 0 : cost;
+  out.costCap = free ? 0 : costCap;
+  if (free) out.freePlan = true;
+  return out;
+}
+// The caller's last word before a request goes out: the runner throws here
+// once the monthly cap is reached, so a job of many calls stops at the first
+// one over it instead of finishing on money that was not there.
+function beforeSending(cfg) { if (cfg && typeof cfg.beforeCall === 'function') cfg.beforeCall(); }
+function noteDone(provider, model, out) {
+  if (out && out.headers) { try { limits.noteHeaders(provider, out.headers); } catch (_) {} delete out.headers; }
+  try { limits.noteSuccess(provider, model); } catch (_) {}
+}
 function bookCompletion(cfg, out, started) {
   if (out.headers) { limits.noteHeaders(cfg.provider, out.headers); delete out.headers; }
   out.ms = Date.now() - started;
@@ -515,6 +580,7 @@ async function complete(cfg, req) {
   // rarely hit at all; told "too many", the gap widens by itself.
   const lane = cfg.provider + '|' + cfg.model;
   if (api !== 'demo' && !preset.local) await limits.pace(lane, preset.minIntervalMs || 0);
+  beforeSending(cfg);
   const started = Date.now();
   // `local` is a property of the provider, not of whatever the caller passed —
   // reading it off cfg let an overridden provider look remote and be handed a key.
@@ -527,11 +593,16 @@ async function complete(cfg, req) {
     if (e.paidResponse && e.usage) {
       const spent = bookCompletion(cfg, { usage: e.usage, headers: e.headers, transport: e.transport }, started);
       e.cost = spent.cost; e.costCap = spent.costCap; e.ms = spent.ms;
-      e.usageCharged = typeof cfg.onUsage === 'function';
-      e.retryable = false;
+      // Only money makes a reply "paid for, never ask again". A reply that
+      // cost nothing (a free plan, a local model) keeps its own retry rule:
+      // one malformed answer from a free model is not a permanent failure.
+      if (typeof cfg.onUsage === 'function' && ((spent.cost || 0) > 0 || (spent.costCap || 0) > 0)) {
+        e.usageCharged = true;
+        e.retryable = false;
+      }
     }
     if (e && e.kind === 'rate' && !(e.refusal && e.refusal.scope === 'day')) limits.slower(lane);
-    throw e;
+    throw tagError(e, cfg.provider, cfg.model, null);
   }
   limits.faster(lane);
   limits.noteSuccess(cfg.provider, cfg.model);

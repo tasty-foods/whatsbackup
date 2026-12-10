@@ -45,6 +45,17 @@ function writeFileDropList(files, { execFile = require('node:child_process').exe
   });
 }
 
+// True when `child` is `parent` itself or sits anywhere below it. The shell uses
+// it to keep the user's folders out of the program folder, which every update
+// replaces. Names only: nothing is read from disk, so a missing drive is fine.
+function isInside(parent, child, platform = process.platform) {
+  if (typeof parent !== 'string' || typeof child !== 'string' || !parent.trim() || !child.trim()) return false;
+  const p = platform === 'win32' ? path.win32 : path;
+  const fold = value => platform === 'win32' ? value.toLowerCase() : value;
+  const relative = p.relative(fold(p.resolve(parent.trim())), fold(p.resolve(child.trim())));
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + p.sep) && !p.isAbsolute(relative));
+}
+
 function createFileActions({ getRoots, writeText, writeFiles = writeFileDropList, platform = process.platform }) {
   const canonical = value => platform === 'win32' ? value.toLowerCase() : value;
   async function validate(targets) {
@@ -77,4 +88,4 @@ function createFileActions({ getRoots, writeText, writeFiles = writeFileDropList
     }),
   };
 }
-module.exports = { createFileActions, writeFileDropList, FILE_CLIPBOARD_SCRIPT };
+module.exports = { createFileActions, writeFileDropList, isInside, FILE_CLIPBOARD_SCRIPT };

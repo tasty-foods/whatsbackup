@@ -1,4 +1,27 @@
 'use strict';
+// Until the dashboard is listening, an uncaught error means this engine can
+// never get ready: say why in the log file and exit with an error, so the shell
+// counts a failed start instead of waiting on a process that does nothing.
+// The log's own writer is asynchronous and process.exit would drop the line,
+// so it is appended directly. After 'listening' the engine stays up as before.
+const fs = require('fs');
+let booting = true;
+const describeError = e => (e && (e.stack || e.message)) || String(e);
+function writeFatal(text) {
+  const line = new Date().toISOString() + ' error ' + text + '\n';
+  try { process.stderr.write(line); } catch (_) {}
+  try {
+    const file = require('./logger').FILE;
+    fs.mkdirSync(require('path').dirname(file), { recursive: true });
+    fs.appendFileSync(file, line);
+  } catch (_) {}
+}
+process.on('uncaughtException', (e) => {
+  if (booting) { writeFatal('[startup] could not start: ' + describeError(e)); process.exit(1); }
+  console.error('[uncaughtException]', describeError(e));
+});
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', describeError(e)));
+
 const settings = require('./settings');
 const logger = require('./logger');
 logger.init({ maxMB: settings.read().logMaxMB });
@@ -22,6 +45,7 @@ const app = createApp();
 // Bind to loopback only — this dashboard exposes your private WhatsApp media,
 // so it must not be reachable from other devices on the network.
 const server = app.listen(cfg.PORT, '127.0.0.1', () => {
+  booting = false;
   console.log('====================================================');
   console.log('  WhatsBackUp');
   console.log('  Open:    http://localhost:' + cfg.PORT);
@@ -42,7 +66,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
       // Replies to what the engine asked the shell for (resized pictures,
       // video frames, fingerprints) are matched up by id in src/shell.js.
       if (require('./shell').accept(msg)) return;
-      if(msg?.type==='prepare-stop'){Promise.allSettled([gmail.shutdown(),photosPicker.shutdown()]).finally(()=>{try{process.parentPort.postMessage({type:'prepared-stop'});}catch(_){}});return;}
+      if(msg?.type==='prepare-stop'){prepareStop().then(()=>{try{process.parentPort.postMessage({type:'prepared-stop'});}catch(_){}});return;}
       if(msg?.type==='gmail-secret'){gmail.setClientSecret(msg.secret||'');photosPicker.setClientSecret(msg.secret||'');}
       if (msg && msg.type === 'ai-keys') {
         const keys = msg.keys || {};
@@ -75,8 +99,12 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   try {
     const messages = require('./messages');
     const store = require('./store');
-    let n = 0;
-    for (const id of messages.unknownChatIds()) { const name = messages.bestNameFor(id); if (name) { messages.renameChat(id, name); store.renameChat(id, name); n++; } }
+    const pairs = [];
+    for (const id of messages.unknownChatIds()) { const name = messages.bestNameFor(id); if (name) { messages.renameChat(id, name); pairs.push({ chatId: id, name }); } }
+    // One pass over the index and at most one rewrite for all of them.
+    if (pairs.length && typeof store.renameChats === 'function') store.renameChats(pairs, { onlyUnknown: true });
+    else for (const p of pairs) store.renameChat(p.chatId, p.name);
+    const n = pairs.length;
     if (n) console.log('[names] start: ' + n + ' chats named from their own history');
   } catch (e) { console.warn('[names] start failed:', e.message); }
 
@@ -109,6 +137,10 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
     setInterval(async () => {
       if (await cfg.recheckCloud()) {
         console.log('[cloud] availability changed → ' + (cfg.CLOUD_AVAILABLE ? 'available' : 'UNAVAILABLE'));
+        // AI jobs set aside while the drive was away can run again.
+        if (cfg.CLOUD_AVAILABLE) {
+          try { const ai = require('./ai'); if (typeof ai.unpark === 'function') ai.unpark(); } catch (_) {}
+        }
       }
     }, 15000).unref();
   }
@@ -124,9 +156,23 @@ server.on('error', (err) => {
     }
     process.exit(0);
   }
-  console.error('[startup] server error:', err.message);
+  writeFatal('[startup] the dashboard could not start on port ' + cfg.PORT + ': ' + (err.code ? err.code + ' ' : '') + err.message);
   process.exit(1);
 });
 
-process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e && e.message ? e.message : e));
-process.on('uncaughtException', (e) => console.error('[uncaughtException]', e && e.message ? e.message : e));
+// Before the shell ends this process: close every browser and page properly
+// (a WhatsApp profile cut off mid-write is how a link asks for a new QR code),
+// stop the imports, then close the message database. Parts that are not loaded
+// are left alone; a part without shutdown() is skipped.
+function prepareStop() {
+  const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
+  const parts = [() => gmail.shutdown(), () => photosPicker.shutdown()];
+  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './status/renderer']) {
+    const mod = loaded(name);
+    if (mod && typeof mod.shutdown === 'function') parts.push(() => mod.shutdown());
+  }
+  return require('./shell').prepareStop(parts, {
+    timeoutMs: 10000,
+    finish: () => { const messages = loaded('./messages'); if (messages && typeof messages.close === 'function') messages.close(); },
+  });
+}

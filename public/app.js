@@ -1,5 +1,139 @@
 'use strict';
 
+/* dash-pure:start
+   Helpers that touch nothing on the page. tests/dash-pure.test.cjs loads the
+   text between these two markers, so keep this block free of DOM and globals. */
+const DashPure = (() => {
+  function sameRecord(a, b) {
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const k of keys) {
+      const x = a[k], y = b[k];
+      if (x === y) continue;
+      if (x === null || y === null || typeof x !== 'object' || typeof y !== 'object') return false;
+      if (JSON.stringify(x) !== JSON.stringify(y)) return false;
+    }
+    return true;
+  }
+
+  // What a fresh copy of the library changes, by id. `same` means there is
+  // nothing to redraw; `reordered` means rows that stayed swapped places.
+  function diffCatalog(oldItems, newItems) {
+    const position = new Map();
+    oldItems.forEach((r, i) => position.set(r.id, i));
+    const seen = new Set();
+    const added = [], changed = [], removed = [];
+    let last = -1, reordered = false;
+    for (const row of newItems) {
+      seen.add(row.id);
+      const at = position.get(row.id);
+      if (at === undefined) { added.push(row); continue; }
+      if (at < last) reordered = true;
+      last = at;
+      if (!sameRecord(oldItems[at], row)) changed.push(row);
+    }
+    for (const r of oldItems) if (!seen.has(r.id)) removed.push(r.id);
+    return { added, changed, removed, reordered, same: !added.length && !changed.length && !removed.length && !reordered };
+  }
+
+  // The parts of an AI label a gallery tile shows. Two labels with the same
+  // signature draw the same tile, so the tile can be left alone.
+  function labelSignature(row) {
+    if (!row) return '';
+    const l = row.label || {};
+    const transcript = String(l.transcript || '');
+    return [row.groupId, row.groupName, row.groupEmoji, l.caption, l.title, l.summary, l.doc_type, transcript.length, transcript.slice(0, 60)]
+      .map((v) => (v === undefined || v === null ? '' : String(v))).join('\u0001');
+  }
+
+  // Is something stopping new WhatsApp messages from being saved, and is it
+  // worth a banner yet? `state` is the /api/state reply, or null when the app
+  // did not answer. `downMs` is how long capture has not been ready, `polls`
+  // how many checks in a row saw that, `sticky` whether this outage was
+  // already announced, `linkedBefore` whether this archive ever had a link.
+  function captureProblem({ state, linkedBefore = false, downMs = 0, polls = 0, sticky = false } = {}) {
+    if (!state) {
+      if (!sticky && polls < 2 && downMs < 60000) return null;
+      return { kind: 'engine', tone: 'bad', text: 'The app is not answering. New messages are not being saved.', button: 'Open app settings', action: 'app' };
+    }
+    const link = state.link || {};
+    if (link.disabled) return null;
+    const status = link.status || state.status;
+    if (status === 'ready') return null;
+    if (state.needsRelink || link.needsRelink) {
+      return status === 'qr'
+        ? { kind: 'relink', tone: 'bad', text: 'WhatsApp is no longer linked. New messages are not being saved. Scan the QR code to link again.', button: 'Show QR code', action: 'qr' }
+        : { kind: 'relink', tone: 'bad', text: 'WhatsApp is no longer linked. New messages are not being saved.', button: 'Link again', action: 'connection' };
+    }
+    if (status === 'qr') {
+      return linkedBefore
+        ? { kind: 'qr', tone: 'bad', text: 'WhatsApp is not linked. New messages are not being saved.', button: 'Show QR code', action: 'qr' }
+        : null;
+    }
+    const connecting = status === 'starting' || status === 'authenticated';
+    const due = sticky || (connecting ? downMs >= 300000 : (polls >= 2 || downMs >= 60000));
+    if (!due) return null;
+    return connecting
+      ? { kind: 'down', tone: 'warn', text: 'WhatsApp is still connecting. New messages are not being saved yet.', button: 'Check connection', action: 'connection' }
+      : { kind: 'down', tone: 'bad', text: 'WhatsApp is not connected. New messages are not being saved.', button: 'Check connection', action: 'connection' };
+  }
+
+  // Dismissing hides one kind of problem. A different problem, or the same one
+  // returning after it had gone away, is shown again.
+  function keepDismissed(dismissedKind, problem) {
+    return problem && problem.kind === dismissedKind ? dismissedKind : null;
+  }
+
+  return { sameRecord, diffCatalog, labelSignature, captureProblem, keepDismissed };
+})();
+/* dash-pure:end */
+
+/* dash2-pure:start
+   More page-free helpers, for conversations, Quick play and the AI settings.
+   tests/dash2-pure.test.cjs loads the text between these markers. */
+const Dash2Pure = (() => {
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // A message search snippet marks the matching words with [[ and ]]. The text
+  // is escaped first, so only the markers become markup.
+  function snippetToHtml(snippet) {
+    return esc(snippet).replace(/\[\[([\s\S]*?)\]\]/g, '<mark>$1</mark>').replace(/\[\[|\]\]/g, '');
+  }
+
+  // Which Quick play slide a scroll position stands for. While a step is
+  // gliding towards `pending`, the positions on the way mean nothing: null.
+  function indexForScroll(scrollTop, height, pending) {
+    if (!(height > 0)) return null;
+    if (pending !== null && pending !== undefined) {
+      return Math.abs(scrollTop - pending * height) < 2 ? pending : null;
+    }
+    return Math.round(scrollTop / height);
+  }
+
+  // The monthly AI budget box: blank means "leave the saved cap alone" (null),
+  // otherwise a number of dollars rounded to cents. Not a number: NaN.
+  function parseMoney(text) {
+    const t = String(text == null ? '' : text).trim().replace(',', '.');
+    if (!t) return null;
+    const n = Number(t);
+    if (!Number.isFinite(n) || n < 0) return NaN;
+    return Math.round(n * 100) / 100;
+  }
+
+  // What the chat Sync button says when the app turns it down.
+  function syncRefusal(message) {
+    const m = String(message || '');
+    if (/already running/i.test(m)) return 'A sync of this chat is already running. Its new messages appear here when it finishes.';
+    if (/not linked|not connected|scan/i.test(m)) return 'WhatsApp is not connected on this PC, so nothing can be fetched right now.';
+    if (/history/i.test(m)) return 'The history import is running. Try Sync again when it has finished.';
+    if (/timeout|timed out|aborted/i.test(m)) return 'The sync is taking long. It goes on in the background - new messages appear when it is done.';
+    return m || 'Could not sync this chat.';
+  }
+
+  return { snippetToHtml, indexForScroll, parseMoney, syncRefusal };
+})();
+/* dash2-pure:end */
+
 const els = {
   sub: document.getElementById('sub'),
   link: document.getElementById('link'),
@@ -9,7 +143,6 @@ const els = {
   empty: document.getElementById('empty'),
   search: document.getElementById('search'),
   tabs: document.getElementById('kind'),
-  zip: document.getElementById('zip'),
   lightbox: document.getElementById('lightbox'),
   lbStage: document.getElementById('lb-stage'),
   lbMeta: document.getElementById('lb-meta'),
@@ -46,11 +179,16 @@ let renderedCount = 0;     // how many of filteredCache are in the DOM
 let lastDayRendered = null;
 let sentinel = null;
 let io = null;
-let newestTs = 0;
 let archiveRevision = null;
 let labelsRevision = null;
 let lastLabelRefresh = 0;
 let loadingItems = null;
+let listLoaded = false;    // the library has been drawn at least once
+let lastHeavyRefresh = 0;  // when a refresh last downloaded the whole list or rebuilt the gallery
+const HEAVY_REFRESH_MS = 20000;
+const viewScroll = {};     // how far down each view was when it was left
+let mediaAnchor = null;    // the Library tile that was at the top of the screen when it was left
+const tileLabelSig = new WeakMap();   // tile -> signature of the AI label it was drawn with
 let lbId = null;           // id of the item currently open in the lightbox
 const CHUNK = 72;
 
@@ -117,7 +255,7 @@ function tile(r) {
   const fin = typeof Finals !== 'undefined' ? (Finals.isKept(r.id) ? '<span class="fin" title="Kept as a final — a copy is in your Finals folder">★ Final</span>'
     : Finals.isSuggested(r.id) ? '<span class="fin sug" title="One of several versions — the AI has a suggestion. See Finals.">✦ versions</span>' : '') : '';
   if (r.kind === 'image' || r.kind === 'sticker') {
-    el.innerHTML = `<img loading="lazy" decoding="async" src="/api/thumbnail/${encodeURIComponent(r.id)}" alt="${escapeHtml(lbl?.label?.caption || r.caption || 'Saved photo')}" onerror="this.classList.add('imgerr')" />${fin}${badge}${cap}`;
+    el.innerHTML = `<img loading="lazy" decoding="async" src="/api/thumbnail/${encodeURIComponent(r.id)}" alt="${escapeHtml(lbl?.label?.caption || r.caption || 'Saved photo')}" />${fin}${badge}${cap}`;
   } else if (r.kind === 'video') {
     // A real first frame as the still, made once by the engine; the clip
     // itself is only fetched when the pointer rests on it.
@@ -139,8 +277,27 @@ function tile(r) {
   if (window.Workspace) window.Workspace.decorateTile(el, r);
   if (window.ContentSearch) window.ContentSearch.decorate(el, r);
   if (r.kind === 'video') wireVideoPreview(el);
+  tileLabelSig.set(el, DashPure.labelSignature(lbl));
   return el;
 }
+
+// A picture that will not load, handled in one place so that no markup needs
+// an inline handler: data-full names the full file to try once, data-fallback
+// is a sign to show instead, and anything else is only marked.
+document.addEventListener('error', (event) => {
+  const img = event.target;
+  // A picture with a handler of its own is left to it.
+  if (!img || img.tagName !== 'IMG' || img.onerror) return;
+  if (img.dataset.full && img.dataset.fullTried !== '1') { img.dataset.fullTried = '1'; img.src = img.dataset.full; return; }
+  if (img.dataset.fallback) {
+    const box = document.createElement('div');
+    box.className = (img.className + ' file').trim();
+    box.textContent = img.dataset.fallback;
+    img.replaceWith(box);
+    return;
+  }
+  img.classList.add('imgerr');
+}, true);
 
 /* ---------- Hover previews -----------------------------------------------
    Point at a video and it plays silently in place, the way a feed does;
@@ -156,18 +313,7 @@ function loadTileVideo(v) {
   v.src = v.dataset.src;         // carries #t=, so a frame is painted, not a black box
 }
 
-// Metadata is fetched when a tile nears the viewport rather than for the whole
-// library at once: each one is a request to the cloud drive, and there can be
-// hundreds of them.
-const tileVideoIO = ('IntersectionObserver' in window)
-  ? new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        // Video bytes are fetched only after an intentional hover or open.
-        tileVideoIO.unobserve(e.target);
-      }
-    }, { rootMargin: '250px' })
-  : null;
+// Video bytes are fetched only after an intentional hover or open.
 
 // Someone who has asked the system for less motion should not get video
 // starting under the pointer; they still get the still frame and the click.
@@ -178,7 +324,7 @@ const wantsStill = (() => {
 function wireVideoPreview(el) {
   const v = el.querySelector('.tile-vid');
   if (!v) return;
-  if (wantsStill) { if (tileVideoIO) tileVideoIO.observe(el); return; }
+  if (wantsStill) return;
   let hold = null;
   el.addEventListener('mouseenter', () => {
     if (window.Workspace && !window.Workspace.videoPreview()) return;
@@ -197,7 +343,6 @@ function wireVideoPreview(el) {
     el.classList.remove('previewing');
     try { v.pause(); v.currentTime = PREVIEW_AT; } catch (_) {}   // back to the still
   });
-  if (tileVideoIO) tileVideoIO.observe(el);
 }
 
 /* ---------- Chunked rendering (only materialize what's needed) ---------- */
@@ -233,6 +378,8 @@ function fillViewport() {
 }
 function render(all) {
   if (all !== undefined) allItems = all;
+  // Every render rebuilds the gallery, so a place remembered in it no longer holds.
+  viewScroll.media = 0; mediaAnchor = null;
   const sortBox = fEl('f-sort');
   if (F.sort === 'match' && !F.q) F.sort = 'new';
   sortBox.value = F.sort;
@@ -240,7 +387,6 @@ function render(all) {
   filteredCache = allItems.filter(matchesFilter);
   if (typeof sortRecords === 'function') sortRecords(filteredCache);
   if (typeof updateFilterCount === 'function') updateFilterCount(filteredCache.length, allItems.length);
-  if (tileVideoIO) tileVideoIO.disconnect();
   FilePreviews.resetCards();
   els.gallery.querySelectorAll('video').forEach(video => { video.pause(); video.removeAttribute('src'); video.load(); });
   els.gallery.innerHTML = '';
@@ -253,7 +399,6 @@ function render(all) {
       : 'Your gallery is empty. <button class="btn small" data-source-action="connection">Connect a source</button> <button class="btn small" data-source-action="history">Import WhatsApp history</button>';
     const ec = document.getElementById('empty-clear'); if (ec) ec.addEventListener('click', clearAll);
   }
-  if (els.zip) els.zip.textContent = filtersActive() ? '⭳ Download all photos' : '⭳ Download all photos';
   if (io) io.disconnect();
   io = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting) && renderedCount < filteredCache.length) appendChunk();
@@ -262,15 +407,59 @@ function render(all) {
   if (window.Workspace) window.Workspace.onRender();
 }
 
-// Prepend genuinely new (newest) items without rebuilding the whole gallery.
-function prependNew(items) {
-  if (F.sort !== 'new') { render(allItems); return; }
-  const matching = sortRecords(items.filter(matchesFilter));
-  if (!matching.length) { updateFilterCount(); window.Workspace?.onRender(); return; }
-  if (!filteredCache.length || LibraryOrder.compare('new')(matching[matching.length - 1], filteredCache[0]) >= 0) {
-    render(allItems);
-    return;
+/* ---------- Keeping your place -------------------------------------------
+   New data is not a new question: when the library is redrawn because a file
+   arrived or a label changed, the tile you were looking at stays where it was. */
+// The first tile that is at least partly on screen, and where its top edge sits.
+function galleryAnchor() {
+  if (window.scrollY <= 0 || !els.gallery.getClientRects().length) return null;
+  for (const node of els.gallery.querySelectorAll('.tile')) {
+    const box = node.getBoundingClientRect();
+    if (box.bottom > 0) return { id: node.dataset.id, top: box.top, scrollY: window.scrollY };
   }
+  return { id: null, top: 0, scrollY: window.scrollY };
+}
+// Puts that tile back where it was, building as many tiles as it takes to reach it.
+function restoreGalleryAnchor(anchor) {
+  if (!anchor || !els.gallery.getClientRects().length) return;
+  const at = anchor.id === null ? -1 : filteredCache.findIndex((r) => r.id === anchor.id);
+  let guard = 0;
+  if (at >= 0) {
+    while (at >= renderedCount && renderedCount < filteredCache.length && guard++ < 1000) appendChunk();
+    const node = els.gallery.querySelector('.tile[data-id="' + CSS.escape(anchor.id) + '"]');
+    if (node) {
+      const top = window.scrollY + node.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(top - window.scrollY) >= 1) window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
+      return;
+    }
+  }
+  // That tile is no longer shown, so stay at the same depth instead.
+  while (renderedCount < filteredCache.length && guard++ < 1000
+    && document.documentElement.scrollHeight < anchor.scrollY + window.innerHeight) appendChunk();
+  window.scrollTo({ top: anchor.scrollY, behavior: 'instant' });
+}
+// Redraws the gallery for new data, not a new filter, without moving the page.
+function renderKeepingPlace(all) {
+  const anchor = galleryAnchor();
+  const awayScroll = viewScroll.media, awayAnchor = mediaAnchor;
+  render(all === undefined ? allItems : all);
+  if (anchor) restoreGalleryAnchor(anchor);
+  // Drawn while another view is open: the place to come back to still stands.
+  else if (!els.gallery.getClientRects().length) { viewScroll.media = awayScroll; mediaAnchor = awayAnchor; }
+}
+function refreshRender(all) { renderKeepingPlace(all); }
+
+// Prepend genuinely new (newest) items without rebuilding the whole gallery.
+// Answers true when the gallery had to be rebuilt after all.
+function prependNew(items) {
+  if (F.sort !== 'new') { renderKeepingPlace(allItems); return true; }
+  const matching = sortRecords(items.filter(matchesFilter));
+  if (!matching.length) { updateFilterCount(); window.Workspace?.onRender(); return false; }
+  if (!filteredCache.length || LibraryOrder.compare('new')(matching[matching.length - 1], filteredCache[0]) >= 0) {
+    renderKeepingPlace(allItems);
+    return true;
+  }
+  const anchor = galleryAnchor();
   filteredCache = matching.concat(filteredCache);
   const oldFirstLabel = els.gallery.querySelector('.day-label');
   const lastNewDay = dayKey(LibraryOrder.time(matching[matching.length - 1]));
@@ -283,10 +472,13 @@ function prependNew(items) {
   }
   els.gallery.insertBefore(frag, els.gallery.firstChild);
   if (oldFirstLabel && oldFirstLabel.dataset.day === lastNewDay) oldFirstLabel.remove();
+  if (!renderedCount) lastDayRendered = lastNewDay;
   renderedCount += matching.length;
   els.empty.classList.add('hidden');
   updateFilterCount();
   if (window.Workspace) window.Workspace.onRender();
+  if (anchor) restoreGalleryAnchor(anchor);
+  return false;
 }
 
 /* ---------- Lightbox (tracked by id so it survives live updates) ---------- */
@@ -376,10 +568,23 @@ function showCurrent(resumePage) {
   // The long parts — a transcript, a document's details — come for one item at a time.
   if (r.kind === 'document' || r.kind === 'voice' || r.kind === 'audio' || r.kind === 'video' || (l && l.kind)) fillLightboxExtra(r);
   const qs = document.getElementById('lb-queue-status');
+  // One click queues it once: a second click while it is being added, or
+  // after, would put the same picture out as a status twice.
+  let queueing = false;
   if (qs) qs.addEventListener('click', async (e) => {
     e.preventDefault();
-    const resp = await fetch('/api/status/queue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId: r.id }) }).then((x) => x.json());
-    qs.textContent = resp.ok ? '✓ In the status queue' : ('✗ ' + (resp.error || 'failed'));
+    if (queueing || !qs.isConnected || qs.tagName !== 'A') return;
+    queueing = true;
+    qs.textContent = 'Adding to the status queue…';
+    try {
+      await requestJson('/api/status/queue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recordId: r.id }) });
+      const done = document.createElement('span');
+      done.id = qs.id; done.textContent = '✓ In the status queue';
+      qs.replaceWith(done);
+    } catch (err) {
+      qs.textContent = '✗ Could not queue: ' + err.message;
+      queueing = false;
+    }
   });
   els.lbPrev.style.visibility = i > 0 ? 'visible' : 'hidden';
   els.lbNext.style.visibility = i >= 0 && i < filteredCache.length - 1 ? 'visible' : 'hidden';
@@ -460,16 +665,96 @@ els.search.addEventListener('input', () => {
   searchT = setTimeout(() => { F.q = els.search.value.trim().toLowerCase(); if (window.ContentSearch) window.ContentSearch.query(F.q); else render(allItems); }, 250);
 });
 
+/* ---------- Capture banner ------------------------------------------------
+   When new WhatsApp messages are not being saved (the link is gone, down for a
+   while, or the app is not answering), say so on every view, in words, with
+   the one button that helps. Built here so the page markup needs no change. */
+const CaptureBanner = (() => {
+  let box = null, textEl = null, button = null;
+  let downSince = 0, polls = 0, shown = null, dismissed = null, lastText = '';
+  function build() {
+    if (box) return box;
+    box = document.createElement('div');
+    box.id = 'capture-banner'; box.className = 'banner hidden'; box.setAttribute('role', 'alert');
+    textEl = document.createElement('span');
+    button = document.createElement('button'); button.type = 'button'; button.className = 'btn small';
+    const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.className = 'btn small ghost'; dismiss.textContent = 'Dismiss';
+    box.append(textEl, button, dismiss);
+    button.addEventListener('click', () => act(shown && shown.action));
+    dismiss.addEventListener('click', () => { dismissed = shown && shown.kind; box.classList.add('hidden'); });
+    const health = document.getElementById('health-banner');
+    if (health && health.parentNode) health.parentNode.insertBefore(box, health); else document.body.prepend(box);
+    return box;
+  }
+  function act(what) {
+    if (what === 'qr') {
+      setView('media');
+      els.link.classList.remove('hidden');
+      els.link.scrollIntoView({ block: 'center' });
+    } else openSettingsTab(what === 'app' ? 'app' : 'connection');
+  }
+  // Whether this archive was ever linked: a QR screen then means the link was lost.
+  function linkedBefore(s) {
+    try {
+      if (s && s.status === 'ready') localStorage.setItem('wb-linked-before', '1');
+      if (localStorage.getItem('wb-linked-before') === '1') return true;
+    } catch (_) {}
+    return !!(s && s.me) || allItems.some((r) => srcOf(r) === 'whatsapp' && !r.sample);
+  }
+  function note(s) {
+    const status = s ? ((s.link && s.link.status) || s.status) : null;
+    if (s && status === 'ready') { downSince = 0; polls = 0; }
+    else { if (!downSince) downSince = Date.now(); polls++; }
+    const problem = DashPure.captureProblem({
+      state: s, linkedBefore: s ? linkedBefore(s) : false,
+      downMs: downSince ? Date.now() - downSince : 0, polls, sticky: !!shown,
+    });
+    dismissed = DashPure.keepDismissed(dismissed, problem);
+    shown = problem;
+    build();
+    if (!problem || dismissed) { box.classList.add('hidden'); lastText = ''; return; }
+    // Written only when it changes, so a screen reader hears it once.
+    if (problem.text !== lastText) {
+      lastText = problem.text;
+      textEl.textContent = problem.text;
+      button.textContent = problem.button;
+      box.dataset.tone = problem.tone;
+    }
+    box.classList.remove('hidden');
+  }
+  return { note };
+})();
+
 /* ---------- Data + live updates ---------- */
 let stateReading = null;
+let stateFails = 0;        // checks in a row that the app did not answer
+let restartingUntil = 0;   // the page asked for a restart: silence is expected until then
 function loadState() {
   return stateReading ||= readState().finally(() => { stateReading = null; });
 }
 async function readState() {
+  let s;
+  try { s = await requestJson('/api/state'); }
+  catch (e) {
+    stateFails++;
+    const restarting = Date.now() < restartingUntil;
+    els.sub.innerHTML = restarting ? '<span class="dot warn"></span>Restarting - reconnecting…'
+      : stateFails <= 2 ? '<span class="dot warn"></span>Reconnecting…'
+      : '<span class="dot bad"></span>Cannot reach the archive. Try opening the app again.';
+    els.sub.title = '';
+    SourceOverview.noteState(null);
+    if (!restarting) CaptureBanner.note(null);
+    return null;
+  }
+  stateFails = 0;
+  // restartingUntil is not cleared here: the engine keeps answering while it
+  // shuts down, and the silence that follows is still the restart.
+  lastStateSeen = s;                      // the backup card reads the link from here
+  // Drawing is kept apart from the request: a slip in here is not a lost connection.
   try {
-    const s = await requestJson('/api/state');
-    lastStateSeen = s;                       // the backup card reads the link from here
     if (typeof updateConn === 'function') updateConn(s);
+    CaptureBanner.note(s);
+    if (typeof renderBackfill === 'function') renderBackfill(s.backfill);
     // Which version this is doesn't depend on whether WhatsApp is linked.
     if (typeof showVersion === 'function') showVersion(s.version);
     const status = s.status;
@@ -480,11 +765,15 @@ async function readState() {
     const haveNow = haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length;
     const wantNow = haveTotal ? s.counts.total : (s.counts?.images || 0) + (s.counts?.videos || 0);
     const changed = s.catalogRevision ? s.catalogRevision !== archiveRevision : s.counts && wantNow !== haveNow;
-    if (changed) {
+    // A refresh that had to fetch everything or rebuild the gallery is not
+    // repeated straight away: during an import the library changes every few
+    // seconds, and the next look picks up all of it in one go.
+    if (changed && Date.now() - lastHeavyRefresh >= HEAVY_REFRESH_MS) {
       loadItems(true).then(() => { renderSourceBar(); if (currentView === 'overview') Overview.render(); });
     }
     if (Number.isInteger(s.labelsRevision)) {
-      const revision = `${String(s.catalogRevision || '').split(':')[0]}:${s.labelsRevision}`;
+      // Album changes move no label, so they are counted separately by the engine.
+      const revision = `${String(s.catalogRevision || '').split(':')[0]}:${s.labelsRevision}:${s.groupsRevision ?? ''}`;
       if (labelsRevision === null) labelsRevision = revision;
       else if (labelsRevision !== revision && Date.now() - lastLabelRefresh >= 20000) refreshArchiveLabels(revision);
     }
@@ -502,17 +791,12 @@ async function readState() {
       els.sub.innerHTML = `<span class="dot warn"></span>${status === 'authenticated' ? 'WhatsApp signed in · waiting for sync' : 'Connecting to WhatsApp'} · saved files are available`;
       if (status === 'authenticated') els.link.classList.add('hidden');
     } else if (s.needsRelink) {
-      els.sub.innerHTML = '<span class="dot warn"></span>WhatsApp was unlinked. Open connection settings to link it again.';
+      els.sub.innerHTML = '<span class="dot bad"></span>WhatsApp is no longer linked - new messages are not being saved. A new QR code to scan appears on this screen.';
     } else {
-      const message = status === 'disconnected' ? 'WhatsApp is disconnected' : 'Check your WhatsApp connection';
-      els.sub.innerHTML = '<span class="dot warn"></span>' + message;
+      const message = status === 'disconnected' ? 'WhatsApp is disconnected - new messages are not being saved' : 'WhatsApp is not connected - new messages are not being saved';
+      els.sub.innerHTML = '<span class="dot bad"></span>' + message;
     }
-  } catch (e) {
-    els.sub.innerHTML = '<span class="dot bad"></span>Cannot reach the archive. Try opening the app again.';
-    els.sub.title = '';
-    SourceOverview.noteState(null);
-    return null;
-  }
+  } catch (e) { console.error('Could not draw the app state', e); }
   Backup.noteState(lastStateSeen);
   SourceOverview.noteState(lastStateSeen);
   return lastStateSeen;
@@ -524,32 +808,56 @@ function loadItems(initial) {
   const job = { initial };
   const previous = loadingItems;
   loadingItems = job;
-  return job.promise = Promise.resolve(previous?.promise).then(() => readItems(initial)).finally(() => {
+  return job.promise = Promise.resolve(previous?.promise).then(() => readItems()).finally(() => {
     if (loadingItems === job) loadingItems = null;
   });
 }
-async function readItems(initial) {
+async function readItems() {
   try {
-    const url = initial ? '/api/list' : '/api/list?since=' + newestTs;
+    const first = !listLoaded;
+    // After the first load, ask only for what was added since. The engine
+    // answers with just the additions when it can, and with the whole list
+    // when something was renamed, hidden or removed in between.
+    const url = !first && archiveRevision ? '/api/list?after=' + encodeURIComponent(archiveRevision) : '/api/list';
     let revision = null;
-    const rows = await requestJson(url, { readHeaders: headers => { revision = headers.get('X-Archive-Revision'); } });
-    if (initial) {
-      archiveRevision = revision;
-      allItems = rows;
-      newestTs = allItems.length ? allItems[0].ts : 0;
-      render(allItems);
+    const reply = await requestJson(url, { readHeaders: headers => { revision = headers.get('X-Archive-Revision'); } });
+    if (!Array.isArray(reply)) {
+      archiveRevision = (reply && reply.token) || revision || archiveRevision;
+      const known = new Set(allItems.map((r) => r.id));
+      const fresh = (reply && Array.isArray(reply.added) ? reply.added : []).filter((r) => !known.has(r.id));
+      if (!fresh.length) return;
+      allItems = fresh.concat(allItems);
+      if (prependNew(fresh)) lastHeavyRefresh = Date.now();
+      renderSourceBar();
+      if (currentView === 'overview') Overview.renderRecent?.();
       return;
     }
-    if (!rows.length) return;
-    const ids = new Set(allItems.map((r) => r.id));
-    const fresh = rows.filter((r) => !ids.has(r.id));
-    if (!fresh.length) return;
-    allItems = fresh.concat(allItems);
-    newestTs = allItems[0].ts;
-    renderSourceBar();
-    prependNew(fresh);
-    if (currentView === 'overview') Overview.renderRecent();
+    archiveRevision = revision;
+    if (first) { listLoaded = true; render(reply); return; }
+    lastHeavyRefresh = Date.now();
+    if (applyFullList(reply)) {
+      renderSourceBar();
+      if (currentView === 'overview') Overview.renderRecent?.();
+    }
   } catch (e) { /* transient */ }
+}
+// A whole new copy of the library has arrived. Tiles hold on to the record
+// they were drawn from, so records that are still there are updated in place,
+// and the gallery is rebuilt only when what it shows has really changed.
+// Answers whether anything changed.
+function applyFullList(rows) {
+  const diff = DashPure.diffCatalog(allItems, rows);
+  if (diff.same) return false;
+  const old = new Map(allItems.map((r) => [r.id, r]));
+  for (const row of diff.changed) {
+    const rec = old.get(row.id);
+    for (const k of Object.keys(rec)) if (!(k in row)) delete rec[k];
+    Object.assign(rec, row);
+  }
+  allItems = rows.map((row) => old.get(row.id) || row);
+  if (diff.added.length && !diff.changed.length && !diff.removed.length && !diff.reordered) prependNew(diff.added);
+  else renderKeepingPlace(allItems);
+  return true;
 }
 /* ---------- Desktop bridge (absent when opened in a plain browser) ---------- */
 const bridge = window.desktop && window.desktop.available ? window.desktop : null;
@@ -650,27 +958,27 @@ function makeSourceCard(prefix, api, label) {
     bScan.disabled = busy || !s.linked;
     bForget.disabled = busy || !(s.linked || (prefix==='gp'&&s.hasSavedSession));
     if (bStop) { bStop.classList.toggle('hidden', s.status !== 'scanning'); bStop.disabled = !!s.stopping; }
-    // Older photos may predate the incremental gallery cursor. Reload the
-    // archive when an import finishes so those pictures become visible too.
+    // The library itself notices new pictures within seconds (the state check
+    // compares revisions), so a finished import only refreshes the totals here.
     const importAt = s.lastRun && (s.lastRun.finishedAt || s.lastRun.at);
     if (!busy && importAt && importAt !== lastImport) {
-      if (prefix === 'gp' && s.lastRun.saved) { loadItems(true); fillSourceWhere(); }
+      if (prefix === 'gp' && s.lastRun.saved) fillSourceWhere();
       lastImport = importAt;
     }
     clearTimeout(timer); timer = null;
     if (busy && modalTimer) timer = setTimeout(refresh, 2500);
   }
 
-  const post = async (url) => {
+  const post = async (url, what = 'start') => {
     try { return await requestJson(url, { method: 'POST' }); }
-    catch (e) { alert('Could not start: ' + e.message); }
+    catch (e) { alert('Could not ' + what + ': ' + e.message); }
   };
   bConnect.addEventListener("click", async () => { bConnect.disabled = true; await post(api + "/connect"); refresh(); });
   bScan.addEventListener("click", async () => { bScan.disabled = true; await post(api + "/scan"); refresh(); });
-  if (bStop) bStop.addEventListener('click', async () => { bStop.disabled = true; await post(api + '/cancel'); refresh(); });
+  if (bStop) bStop.addEventListener('click', async () => { bStop.disabled = true; await post(api + '/cancel', 'stop the import'); refresh(); });
   bForget.addEventListener("click", async () => {
     if (!confirm("Forget the " + label + " account on this PC?" + String.fromCharCode(10, 10) + "The pictures already saved stay. To back up again you would sign in again.")) return;
-    await post(api + "/disconnect"); refresh();
+    await post(api + "/disconnect", 'forget the account'); refresh();
   });
 
   let modalTimer = null;
@@ -699,10 +1007,10 @@ const CloudCard = (function () {
     status.innerHTML = span(cls, "\u25cf " + (st.configured ? (st.available ? "Backing up to " + escapeHtml(st.root) : "Not reachable \u2014 " + escapeHtml(st.root)) : "No cloud folder set"));
     const sw = st.sweep || {};
     const bits = [];
-    if (st.configured) bits.push(st.onCloud + " backed up \u00b7 " + st.onlyHere + " on this PC only");
+    if (st.configured) bits.push(st.onCloud + " backed up \u00b7 " + st.onlyHere + " on this PC only" + (st.unknown > 0 ? " \u00b7 " + st.unknown + " not checked yet" : ""));
     if (sw.running) bits.push("copying\u2026 " + sw.copied + " so far");
-    else if (sw.lastSweepAt) bits.push("last sweep " + Math.max(1, Math.round((Date.now() - sw.lastSweepAt) / 60000)) + " min ago" + (sw.copied ? ", " + sw.copied + " copied" : ""));
-    if (sw.lastError) bits.push(escapeHtml(sw.lastError));
+    else if (sw.lastSweepAt) bits.push("last sweep " + ago(sw.lastSweepAt) + (sw.copied ? ", " + sw.copied + " copied" : ""));
+    if (sw.lastError) bits.push(sw.lastError);   // counts is filled as plain text
     counts.textContent = bits.join(" \u00b7 ");
     bSweep.disabled = !st.configured || !st.available || !!sw.running;
     bSweep.textContent = sw.running ? "Working\u2026" : "Back up now";
@@ -764,7 +1072,8 @@ const Cleanup = (function () {
     // the thumbnail cache, and asking for one drew a blank square in the very
     // list where "Delete forever" is chosen.
     : "<img class=" + q("cl-thumb") + " loading=" + q("lazy") + " decoding=" + q("async") + " src=" + q(it.id ? '/api/thumbnail/' + encodeURIComponent(it.id) : it.serve) + " alt=" + q("") + ">";
-  function q(s) { return String.fromCharCode(34) + s + String.fromCharCode(34); }
+  // A quoted, escaped attribute value: record ids are text from outside.
+  function q(s) { return String.fromCharCode(34) + escapeHtml(String(s ?? '')) + String.fromCharCode(34); }
 
   function renderGroups() {
     if (!data) return;
@@ -919,8 +1228,9 @@ const FIELDS = {
   autoImportHours: 'int',
   aiEnabled: 'bool', aiConsent: 'bool', aiAnalyseImages: 'bool', aiAnalyseChats: 'bool',
   aiAnalyseVideos: 'bool', aiAnalyseDocuments: 'bool', aiVideoFrames: 'int', aiDocumentPages: 'int', aiOcrPages: 'int', aiResumeOnLaunch: 'bool', performanceMode: 'enum',
-  aiTranscribeAudio: 'bool', aiTopics: 'bool', aiEmbeddings: 'bool', aiFinals: 'bool',
-  aiProvider: 'text', aiModel: 'text', aiBaseUrl: 'text', aiMode: 'text', aiMonthlyBudget: 'int',
+  aiTranscribeAudio: 'bool', aiTopics: 'bool', aiEmbeddings: 'bool', aiFinals: 'bool', aiSendDocumentText: 'bool',
+  // aiMode is a menu and saves when it is changed, like every other menu here.
+  aiProvider: 'text', aiModel: 'text', aiBaseUrl: 'text', aiMode: 'enum', aiMonthlyBudget: 'money',
   aiOpenaiApiMode: 'text', aiOpenaiReasoningEffort: 'text', aiOpenaiModelMode: 'text', aiOpenaiStrength: 'text',
   chatgptEnabled: 'bool', chatgptScanHours: 'int', chatgptUploads: 'bool', chatgptGenerated: 'bool', chatgptSearchChats: 'bool',
   geminiEnabled: 'bool', geminiScanHours: 'int',
@@ -939,8 +1249,11 @@ const S = {
   save: $('settings-save'), saveStatus: $('save-status'),
 };
 
+// The control for a setting: set-<key>, or the few that carry an id of their own.
+const FIELD_IDS = { aiSendDocumentText: 'ai-send-document-text' };
+function fieldEl(key) { return $('set-' + key) || (FIELD_IDS[key] ? $(FIELD_IDS[key]) : null); }
 function readField(key, type) {
-  const el = $('set-' + key);
+  const el = fieldEl(key);
   if (!el) return undefined;
   // A <select> filled from the network is empty until that answer arrives.
   // Saving in the meantime read '' off it and stored that — and an empty
@@ -951,11 +1264,13 @@ function readField(key, type) {
   if (el.tagName === 'SELECT' && el.options.length === 0) return undefined;
   if (type === 'bool') return el.checked;
   if (type === 'int') { const n = parseInt(el.value, 10); return Number.isFinite(n) ? n : undefined; }
+  // Money keeps its cents: 0.5 is fifty cents, not "no limit". Blank or junk says nothing.
+  if (type === 'money') { const n = Dash2Pure.parseMoney(el.value); return n === null || Number.isNaN(n) ? undefined : n; }
   if (type === 'lines') return el.value.split('\n').map((x) => x.trim()).filter(Boolean);
   return el.value.trim();
 }
 function writeField(key, type, value) {
-  const el = $('set-' + key);
+  const el = fieldEl(key);
   if (!el) return;
   if (type === 'bool') el.checked = !!value;
   else if (type === 'lines') el.value = (value || []).join('\n');
@@ -965,7 +1280,78 @@ function writeField(key, type, value) {
 let settingsOpener = null;
 function openSettings() { if (!S.modal.classList.contains('hidden')) return; settingsOpener = document.activeElement; S.modal.classList.remove('hidden'); S.close.focus(); loadSettings(); if (S.tabs.querySelector('[data-t="connection"].active')) startSourceCards(); }
 function startSourceCards() { SourceCards.forEach(c => c.start()); fillSourceWhere(); }
-function closeSettings() { S.modal.classList.add('hidden'); if (typeof SourceCards !== 'undefined') SourceCards.forEach((c) => c.stop()); const opener = settingsOpener; requestAnimationFrame(() => { if (opener?.isConnected && document.activeElement === document.body) opener.focus(); }); }
+// Typed boxes and picked folders wait for Save. This remembers which of them
+// hold something that has not been saved, so that closing the dialog (the X,
+// a click outside, Esc, Ctrl+K) cannot drop it without a word.
+const settingsDirty = new Set();
+let closePrompt = false;       // the footer is asking: save, or discard?
+let startupLoaded = null;      // 'Start with Windows' as the form was last filled
+let restartWanted = false;     // something saved is waiting for capture to restart
+const discardBtn = document.createElement('button');
+discardBtn.type = 'button'; discardBtn.id = 'settings-discard'; discardBtn.className = 'btn hidden'; discardBtn.textContent = 'Discard';
+S.save.parentNode.insertBefore(discardBtn, S.save);
+discardBtn.addEventListener('click', () => closeSettings(true));
+// Said beside the Save button on whichever tab is open, and kept there:
+// folders, the port and the timeouts are only read when capture starts.
+const restartPending = document.createElement('span');
+restartPending.id = 'restart-pending'; restartPending.className = 'warn-text small hidden';
+restartPending.append(document.createElement('span'), ' ');
+const restartNow = document.createElement('button');
+restartNow.type = 'button'; restartNow.className = 'btn small'; restartNow.textContent = 'Restart capture now';
+restartPending.append(restartNow);
+S.save.parentNode.insertBefore(restartPending, S.saveStatus && S.saveStatus.parentNode === S.save.parentNode ? S.saveStatus : S.save);
+restartNow.addEventListener('click', () => restartCapture());
+function showRestartPending(text) {
+  restartPending.firstChild.textContent = text || '';
+  restartPending.classList.toggle('hidden', !text);
+}
+// What the footer says when nothing else is being reported.
+function restStatus() {
+  if (!S.saveStatus) return;
+  if (!settingsDirty.size) { S.saveStatus.textContent = ''; return; }
+  S.saveStatus.innerHTML = '<span class="warn-text">' + (closePrompt ? 'You have unsaved changes. Save them, or discard them to close.' : 'Unsaved changes') + '</span>';
+}
+function showDirty() {
+  const dirty = settingsDirty.size > 0;
+  if (!dirty) closePrompt = false;
+  const onAppearance = !!S.tabs.querySelector('[data-t="appearance"].active');
+  S.save.classList.toggle('hidden', onAppearance && !dirty);
+  S.save.textContent = dirty ? 'Save changes' : 'Save settings';
+  const hint = document.getElementById('appearance-save-hint');
+  if (hint) hint.classList.toggle('hidden', !onAppearance || dirty);
+  discardBtn.classList.toggle('hidden', !(dirty && closePrompt));
+  clearTimeout(savedFlash);
+  restStatus();
+}
+function clearDirty(keys) {
+  if (!settingsDirty.size) return;
+  if (keys) keys.forEach((k) => settingsDirty.delete(k)); else settingsDirty.clear();
+  showDirty();
+}
+// Answers false when the dialog stayed open to ask about unsaved changes.
+function closeSettings(force) {
+  if (S.modal.classList.contains('hidden')) return true;
+  if (force !== true && settingsDirty.size) {
+    closePrompt = true;
+    showDirty();
+    S.save.focus();
+    return false;
+  }
+  settingsDirty.clear();
+  showDirty();
+  S.modal.classList.add('hidden'); if (typeof SourceCards !== 'undefined') SourceCards.forEach((c) => c.stop()); const opener = settingsOpener; requestAnimationFrame(() => { if (opener?.isConnected && document.activeElement === document.body) opener.focus(); });
+  return true;
+}
+// Ctrl+K closes Settings on its way to the search box (workspace.js). With
+// unsaved changes the dialog stays open, so the shortcut has to stop here
+// instead of moving the caret into a box behind it.
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || String(e.key).toLowerCase() !== 'k') return;
+  if (S.modal.classList.contains('hidden') || !settingsDirty.size) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeSettings();
+}, true);
 function openSettingsTab(name) {
   openSettings();
   const button = document.querySelector('#settabs [data-t="' + name + '"]');
@@ -981,31 +1367,48 @@ S.modal.addEventListener('keydown', (e) => {
 S.open.addEventListener('click', openSettings);
 S.close.addEventListener('click', closeSettings);
 
-// A switch or a menu applies the moment it is set, and says so; the footer
-// Save is for the things you type. Anything that is not a set-* field, or is
-// typed, is left to Save — including a number typed into a box.
+// A switch, a menu or a number applies the moment it is set, and says so; the
+// footer Save is for the text you type and the folders you pick. Those are
+// marked as unsaved until Save has run.
 let savedFlash = null;
 function flashSaved(text, failed = false) {
   if (!S.saveStatus) return;
   S.saveStatus.innerHTML = '<span class="' + (failed ? 'bad-text' : 'ok-text') + '">' + escapeHtml(text || 'Saved ✓') + '</span>';
   clearTimeout(savedFlash);
-  if (!failed) savedFlash = setTimeout(() => { if (S.saveStatus) S.saveStatus.textContent = ''; }, 3500);
+  if (!failed) savedFlash = setTimeout(restStatus, 3500);
 }
+const RESTART_TEXT = 'Saved. This is used after capture restarts.';
+S.modal.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el || !el.id || !el.id.startsWith('set-') || el.tagName === 'SELECT') return;
+  const key = el.id.slice(4);
+  const type = FIELDS[key];
+  if ((type === 'text' || type === 'lines' || type === 'int' || type === 'money') && !settingsDirty.has(key)) { settingsDirty.add(key); showDirty(); }
+});
 S.modal.addEventListener('change', async (e) => {
   const el = e.target;
-  if (!el || !el.id || !el.id.startsWith('set-')) return;
-  const key = el.id.slice(4);
+  if (!el || !el.id) return;
+  // The document-text switch has its own id in the page; it saves like the
+  // switches beside it.
+  const key = Object.keys(FIELD_IDS).find((k) => FIELD_IDS[k] === el.id) || (el.id.startsWith('set-') ? el.id.slice(4) : '');
   const type = FIELDS[key];
   if (!type) return;
   if (type === 'text' || type === 'lines') return;
-  if (type === 'int' && el.tagName !== 'SELECT') return;
   const v = readField(key, type);
   if (v === undefined) return;
   try {
-    if (key === 'startWithWindows' && bridge) await bridge.setStartup(v);
+    if (key === 'startWithWindows' && bridge) {
+      // Windows has the last word: show what it answered, not what was asked.
+      const now = await bridge.setStartup(v);
+      if (appInfo) appInfo.startWithWindows = now;
+      startupLoaded = now;
+      if (now !== v) { el.checked = now; flashSaved('Windows did not accept that change. Starting with Windows is still ' + (now ? 'on' : 'off') + '.', true); return; }
+    }
     const r = await requestJson('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [key]: v }) });
     if (window.Workspace) window.Workspace.applyPreferences(r.settings);
-    flashSaved(r && r.restartRequired ? 'Saved ✓ — applies after a restart' : 'Saved ✓');
+    if (settingsDirty.delete(key)) showDirty();
+    if (r && r.restartRequired) { restartWanted = true; showRestartPending(RESTART_TEXT); }
+    flashSaved('Saved ✓');
   } catch (err) { if (key.startsWith('ui') && window.Workspace) window.Workspace.applyPreferences({}); flashSaved('Could not save: ' + err.message, true); }
 });
 S.modal.addEventListener('click', (e) => { if (e.target === S.modal) closeSettings(); });
@@ -1015,8 +1418,12 @@ S.tabs.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   [...S.tabs.children].forEach((c) => c.classList.toggle('active', c === b));
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.t));
-  S.save.classList.toggle('hidden', b.dataset.t === 'appearance');
-  document.getElementById('appearance-save-hint').classList.toggle('hidden', b.dataset.t !== 'appearance');
+  // Appearance saves by itself, so its Save button is hidden - unless a typed
+  // change from another tab is still waiting.
+  const onAppearance = b.dataset.t === 'appearance', dirty = settingsDirty.size > 0;
+  S.save.classList.toggle('hidden', onAppearance && !dirty);
+  const hint = document.getElementById('appearance-save-hint');
+  if (hint) hint.classList.toggle('hidden', !onAppearance || dirty);
   if (b.dataset.t === 'connection') startSourceCards();
   else SourceCards.forEach(c => c.stop());
   if (b.dataset.t === 'storage') loadStorage();
@@ -1043,7 +1450,15 @@ async function loadSettings() {
     if (window.Workspace) window.Workspace.applyPreferences(d.settings);
     S.limit.value = d.settings.backfillLimit;
 
-    S.pathStatus.innerHTML = !d.cloudConfigured
+    // A folder saved but not yet in use: capture reads folders when it starts.
+    const trimmed = (v) => String(v || '').trim();
+    const waiting = (d.effectiveCloudRoot !== undefined && trimmed(d.settings.cloudRoot) !== trimmed(d.effectiveCloudRoot))
+      || (d.effectiveMediaRoot !== undefined && !!trimmed(d.settings.mediaRoot) && trimmed(d.settings.mediaRoot) !== trimmed(d.effectiveMediaRoot));
+    if (waiting) { restartWanted = true; showRestartPending('Saved. The new folder is used after capture restarts.'); }
+    else if (!restartWanted) showRestartPending('');
+    S.pathStatus.innerHTML = waiting
+      ? '<span class="warn-text">Saved. The new folder starts being used after capture restarts.</span>'
+      : !d.cloudConfigured
       ? '<span class="muted">No cloud folder set — everything stays on this PC.</span>'
       : d.cloudAvailable
         ? `<span class="ok-text">● Connected — ${d.settings.cloudLayout==='source-date'?'cloud files are grouped by source, month and file type in '+escapeHtml(d.settings.cloudRoot):'videos save in '+escapeHtml(d.paths.videos)}</span>`
@@ -1059,13 +1474,23 @@ async function loadSettings() {
       ['Dashboard address', 'http://localhost:' + d.port],
     ].map(([k, v]) => `<tr><td class="k">${k}</td><td class="v">${escapeHtml(v)}</td></tr>`).join('');
 
+    // 'Start with Windows': Windows itself when the app can ask it, else the
+    // saved setting (kept in step by the app). The app details are read once.
+    let startup = !!d.settings.startWithWindows;
+    if (bridge && typeof bridge.getStartup === 'function') {
+      try { const r = await bridge.getStartup(); if (r && typeof r.enabled === 'boolean') startup = r.enabled; } catch (_) {}
+    }
+    writeField('startWithWindows', 'bool', startup);
+    startupLoaded = startup;
+    if (appInfo) appInfo.startWithWindows = startup;
     if (bridge && !appInfo) appInfo = await bridge.info();
     if (appInfo) {
       S.version.textContent = `Version ${appInfo.version}${appInfo.packaged ? '' : ' (running from source)'}`;
-      writeField('startWithWindows', 'bool', appInfo.startWithWindows);
     } else {
       S.version.textContent = 'Running in a browser — bridge features are in the app window.';
     }
+    settingsDirty.clear();
+    showDirty();
   } catch (e) { S.saveStatus.textContent = 'Could not load settings'; }
 }
 
@@ -1104,16 +1529,26 @@ S.save.addEventListener('click', async () => {
     const v = readField(key, type);
     if (v !== undefined) body[key] = v;
   }
+  const closing = closePrompt;
   try {
-    if (bridge) await bridge.setStartup(body.startWithWindows);
+    // Windows is told only about a real change: writing back the value the
+    // form was filled with could undo a change made elsewhere.
+    if (bridge && typeof body.startWithWindows === 'boolean' && body.startWithWindows !== startupLoaded) {
+      const now = await bridge.setStartup(body.startWithWindows);
+      if (typeof now === 'boolean') {
+        startupLoaded = now;
+        if (appInfo) appInfo.startWithWindows = now;
+        if (now !== body.startWithWindows) { writeField('startWithWindows', 'bool', now); body.startWithWindows = now; }
+      }
+    } else if (bridge) delete body.startWithWindows;
     const r = await requestJson('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     window.AiModels?.setSaved({ provider: r.settings.aiProvider, model: r.settings.aiModel, modelMode: r.settings.aiOpenaiModelMode || 'manual', baseUrl: r.settings.aiBaseUrl, apiMode: r.settings.aiOpenaiApiMode || 'auto', effort: r.settings.aiOpenaiReasoningEffort || 'auto' });
     if (r.settings.aiOpenaiModelMode === 'auto') window.AiModels?.refreshAutoSummary();
-    S.saveStatus.innerHTML = '<span class="ok-text">Saved ✓</span>';
-    S.restartNote.textContent = r.restartRequired
-      ? 'Some changes (folders, port, timeouts) apply after a restart — use “Restart capture” on the App tab.'
-      : '';
-    setTimeout(() => { S.saveStatus.textContent = ''; }, 2500);
+    clearDirty();
+    if (r.restartRequired) { restartWanted = true; showRestartPending(RESTART_TEXT); }
+    flashSaved('Saved ✓');
+    // Saved from the 'unsaved changes' question: now the dialog can close.
+    if (closing) closeSettings(true);
   } catch (e) { flashSaved('Could not save: ' + e.message, true); }
 });
 
@@ -1122,7 +1557,8 @@ async function pickInto(inputId, title) {
   const el = $(inputId);
   if (!bridge) { el.focus(); return; }
   const dir = await bridge.pickFolder({ title, defaultPath: el.value || undefined });
-  if (dir) el.value = dir;
+  // A picked folder waits for Save like a typed one, and is marked as unsaved.
+  if (dir && dir !== el.value) { el.value = dir; el.dispatchEvent(new Event('input', { bubbles: true })); }
 }
 $('btn-browse-media').addEventListener('click', () => pickInto('set-mediaRoot', 'Where should media be saved?'));
 $('btn-browse-cloud').addEventListener('click', () => pickInto('set-cloudRoot', 'Choose your cloud folder'));
@@ -1147,8 +1583,20 @@ $('btn-reconnect').addEventListener('click', async () => {
 });
 $('btn-unlink').addEventListener('click', async () => {
   if (!confirm('Unlink this PC from WhatsApp?\n\nYour saved photos, videos and messages stay exactly where they are. You will need to scan a QR code again to keep capturing.')) return;
+  const b = $('btn-unlink');
+  b.disabled = true;      // one unlink at a time: a second click started a second client
   S.conn.textContent = 'Unlinking…';
-  try { await fetch('/api/unlink', { method: 'POST' }); } catch (e) {}
+  try {
+    const r = await requestJson('/api/unlink', { method: 'POST', timeoutMs: 60000 });
+    // The phone was not told (WhatsApp was not reachable): the PC still shows there.
+    if (r && r.phoneTold === false) alert('Unlinked on this PC.\n\nWhatsApp could not be told, so the phone may still list this PC. Remove it there too: WhatsApp > Settings > Linked devices.');
+  } catch (e) {
+    S.conn.textContent = 'Could not unlink: ' + e.message;
+  } finally {
+    // Once a new QR code is up there is nothing left to unlink; until then the
+    // state poll redraws this line anyway.
+    setTimeout(() => { b.disabled = false; }, 5000);
+  }
 });
 
 /* ---------- App actions ---------- */
@@ -1160,12 +1608,17 @@ $('btn-open-logs').addEventListener('click', async () => {
 $('btn-copy-diag').addEventListener('click', async () => {
   if (bridge) { await bridge.copyDiagnostics(); S.restartNote.textContent = 'Diagnostic report copied to the clipboard — paste it into an email.'; }
 });
-$('btn-restart').addEventListener('click', async () => {
+// Also offered beside Save when a saved change only applies after a restart.
+async function restartCapture() {
   if (!confirm('Restart the capture engine? It reconnects using your saved link (no re-scan).')) return;
   S.restartNote.textContent = 'Restarting… the dashboard reconnects in a few seconds.';
+  showRestartPending('');
+  restartWanted = false;
+  restartingUntil = Date.now() + 30000;
   if (bridge) bridge.restart();
   else { try { await fetch('/api/restart', { method: 'POST' }); } catch (e) {} }
-});
+}
+$('btn-restart').addEventListener('click', restartCapture);
 $('btn-remove-samples').addEventListener('click', async () => {
   try {
     const r = await (await fetch('/api/reset', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all: false }) })).json();
@@ -1175,8 +1628,12 @@ $('btn-remove-samples').addEventListener('click', async () => {
   } catch (e) {}
 });
 
-/* ---------- History import ---------- */
-let backfillPoll = null;
+/* ---------- History import ----------
+   Drawn from the regular state check, so an import started from the tray, by
+   the schedule or from another window shows here too, and can be stopped. */
+let backfillWasRunning = null;   // the import state at the previous check
+let backfillStopping = false;
+const btnBackfillStop = $('btn-backfill-stop');
 S.btnBackfill.addEventListener('click', async () => {
   S.btnBackfill.disabled = true;
   S.backfillStatus.textContent = 'Starting…';
@@ -1184,31 +1641,60 @@ S.btnBackfill.addEventListener('click', async () => {
     const r = await (await fetch('/api/backfill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: parseInt(S.limit.value, 10) || undefined }) })).json();
     if (!r.ok) { S.backfillStatus.textContent = r.message || 'Could not start'; S.btnBackfill.disabled = false; return; }
     S.progress.classList.remove('hidden');
+    backfillWasRunning = true;
     watchBackfill();
   } catch (e) { S.backfillStatus.textContent = 'Failed to start'; S.btnBackfill.disabled = false; }
 });
+if (btnBackfillStop) btnBackfillStop.addEventListener('click', async () => {
+  btnBackfillStop.disabled = true;
+  backfillStopping = true;
+  S.backfillStatus.textContent = 'Stopping after the current chat…';
+  try {
+    const r = await requestJson('/api/backfill/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    if (r.message) S.backfillStatus.textContent = r.message;
+  } catch (e) {
+    backfillStopping = false;
+    btnBackfillStop.disabled = false;
+    S.backfillStatus.innerHTML = `<span class="bad-text">${escapeHtml('Could not stop the import: ' + e.message)}</span>`;
+  }
+  loadState();
+});
 
+function renderBackfill(bf) {
+  if (!bf) return;
+  if (bf.running) {
+    const pct = bf.totalChats ? Math.round((bf.doneChats / bf.totalChats) * 100) : 0;
+    S.progress.classList.remove('hidden');
+    S.bar.style.width = pct + '%';
+    S.btnBackfill.disabled = true;
+    if (btnBackfillStop) { btnBackfillStop.classList.remove('hidden'); btnBackfillStop.disabled = backfillStopping; }
+    S.backfillStatus.textContent = backfillStopping ? 'Stopping after the current chat…'
+      : `Scanning chats ${bf.doneChats || 0}/${bf.totalChats || 0} · ${bf.saved || 0} new items found`;
+  } else {
+    if (btnBackfillStop) btnBackfillStop.classList.add('hidden');
+    backfillStopping = false;
+    // Said once, when an import that was running here has just ended.
+    if (backfillWasRunning === true) {
+      S.bar.style.width = '100%';
+      if (bf.error) S.backfillStatus.innerHTML = `<span class="bad-text">${escapeHtml(bf.error)}</span>`;
+      else if (bf.cancelled) S.backfillStatus.textContent = `Stopped. ${bf.saved || 0} item(s) were imported from ${bf.doneChats || 0} of ${bf.totalChats || 0} chats, and are kept.`;
+      else if (!bf.finishedAt) S.backfillStatus.innerHTML = '<span class="bad-text">Import was interrupted. Click “Import history now” to continue.</span>';
+      else S.backfillStatus.innerHTML = `<span class="ok-text">Done — imported ${bf.saved} item(s) from ${bf.totalChats} chats${bf.skipped ? `, ${bf.skipped} skipped (mostly media WhatsApp no longer stores)` : ''}.</span>`;
+    }
+    if (backfillWasRunning !== null) S.btnBackfill.disabled = false;
+  }
+  backfillWasRunning = !!bf.running;
+}
+
+// While the import pane is open and an import runs, look a little more often
+// than the regular check so the bar moves smoothly.
+let backfillPoll = null;
 function watchBackfill() {
   if (backfillPoll) clearInterval(backfillPoll);
-  backfillPoll = setInterval(async () => {
+  backfillPoll = setInterval(() => {
+    if (backfillWasRunning === false) { clearInterval(backfillPoll); backfillPoll = null; return; }
     if (document.hidden || S.modal.classList.contains('hidden') || document.querySelector('[data-pane="history"]').classList.contains('hidden')) return;
-    try {
-      const s = await (await fetch('/api/state')).json();
-      const bf = s.backfill || {};
-      const pct = bf.totalChats ? Math.round((bf.doneChats / bf.totalChats) * 100) : 0;
-      S.bar.style.width = pct + '%';
-      if (bf.running) {
-        S.backfillStatus.textContent = `Scanning chats ${bf.doneChats}/${bf.totalChats} · ${bf.saved} new items found`;
-      } else {
-        clearInterval(backfillPoll); backfillPoll = null;
-        S.bar.style.width = '100%';
-        if (bf.error) S.backfillStatus.innerHTML = `<span class="bad-text">${escapeHtml(bf.error)}</span>`;
-        else if (!bf.finishedAt) S.backfillStatus.innerHTML = '<span class="bad-text">Import was interrupted. Click “Import history now” to continue.</span>';
-        else S.backfillStatus.innerHTML = `<span class="ok-text">Done — imported ${bf.saved} item(s) from ${bf.totalChats} chats${bf.skipped ? `, ${bf.skipped} skipped (mostly media WhatsApp no longer stores)` : ''}.</span>`;
-        S.btnBackfill.disabled = false;
-        loadState();
-      }
-    } catch (e) { /* keep polling */ }
+    loadState();
   }, 1500);
 }
 
@@ -1232,7 +1718,7 @@ function watchBackfill() {
   if (ab) {
     ab.addEventListener('click', async () => {
       ab.disabled = true; abOut.textContent = 'Copying conversations and the index…';
-      const send = (force) => requestJson('/api/archive-backup/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force }) });
+      const send = (force) => requestJson('/api/archive-backup/run', { timeoutMs: 30 * 60000, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force }) });
       try { await send(false); await showArchiveBackup(); }
       catch (e) {
         if (/much larger/.test(e.message) && confirm(e.message + String.fromCharCode(10, 10) + 'Replace the copy in the cloud folder with this PC\'s archive? The copy it replaces is kept as "previous".')) {
@@ -1247,7 +1733,7 @@ function watchBackfill() {
   cu.addEventListener('click', async () => {
     cu.disabled = true; out.textContent = 'Checking every chat that moved…';
     try {
-      const r = await requestJson('/api/chats/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const r = await requestJson('/api/chats/sync', { timeoutMs: 30 * 60000, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       out.textContent = r.ok ? `${r.chats} chats checked — ${r.newMessages || 0} messages and ${r.newMedia || 0} files were missing and are now saved.` : (r.error || 'Could not catch up');
       if (r.ok && (r.newMessages || r.newMedia)) loadItems(true);
     } catch (e) { out.textContent = e.message; }
@@ -1279,28 +1765,56 @@ S.btnExport.addEventListener('click', async () => {
 
 /* ---------- Connection + health summary ---------- */
 const healthBanner = $('health-banner');
-let healthDismissed = false;
-$('health-dismiss').addEventListener('click', () => { healthDismissed = true; healthBanner.classList.add('hidden'); });
+let healthDismissed = false;    // 'Capture may be broken', until downloads work again
+let storageDismissed = false;   // 'New files cannot be saved', until saving works again
+let healthShowing = '';         // which of the two the banner holds
+$('health-dismiss').addEventListener('click', () => {
+  if (healthShowing === 'storage') storageDismissed = true; else healthDismissed = true;
+  healthBanner.classList.add('hidden');
+});
 $('health-update').addEventListener('click', () => { if (bridge) bridge.checkUpdates(); });
 
+// The media folder is full, gone or refusing writes: new files are being lost.
+function storageLine(h) {
+  return 'New files cannot be saved: ' + (h.storageError || h.lastStorageError || 'the media folder could not be written to.').replace(/\.?$/, '.')
+    + ' Free up disk space or check the media folder in Settings.';
+}
 function updateConn(s) {
   if (S.conn) {
     if (s.status === 'ready') S.conn.innerHTML = `<span class="ok-text">● Linked${s.me ? ' as ' + escapeHtml(s.me) : ''}</span> · ${s.counts.images} images · ${s.counts.videos} videos saved`;
     else if (s.status === 'qr') S.conn.innerHTML = '<span class="bad-text">● Not linked</span> — scan the QR code on the main screen';
-    else if (s.needsRelink) S.conn.innerHTML = '<span class="bad-text">● Unlinked from your phone</span> — scan the QR code again';
-    else S.conn.textContent = s.status;
+    else if (s.needsRelink) S.conn.innerHTML = '<span class="bad-text">● Unlinked from your phone</span> — scan the new QR code on the main screen';
+    else S.conn.textContent = s.status === 'starting' ? 'Connecting to WhatsApp…'
+      : s.status === 'authenticated' ? 'Signed in, waiting for sync…'
+      : s.status === 'disconnected' ? 'Disconnected, reconnecting by itself'
+      : 'Could not connect' + (s.lastError ? ': ' + s.lastError : '');
   }
   const h = s.health;
+  const storageFailing = !!(h && h.storageOk === false);
   if (S.health && h) {
-    S.health.innerHTML = h.ok && s.status === 'ready'
+    S.health.innerHTML = storageFailing ? `<span class="bad-text">${escapeHtml(storageLine(h))}</span>`
+      : h.ok && s.status === 'ready'
       ? `Downloads working${h.lastCaptureAt ? ' · last saved ' + new Date(h.lastCaptureAt).toLocaleString() : ''}`
       : h.ok ? 'Capture is waiting for WhatsApp to connect. Saved files remain available.' : `<span class="bad-text">${h.consecutiveFailures} downloads failed in a row${h.lastError ? ' — ' + escapeHtml(h.lastError) : ''}</span>`;
   }
-  if (h && !h.ok && !healthDismissed) {
-    $('health-text').textContent = `Capture may be broken — ${h.consecutiveFailures} downloads failed in a row. WhatsApp may have changed something.`;
+  if (!h) return;
+  // Each problem re-arms its own Dismiss once it has gone away.
+  if (!storageFailing) storageDismissed = false;
+  if (h.ok) healthDismissed = false;
+  const update = $('health-update');
+  if (storageFailing && !storageDismissed) {
+    $('health-text').textContent = storageLine(h);
+    if (update) update.classList.add('hidden');      // an update does not free disk space
+    healthShowing = 'storage';
     healthBanner.classList.remove('hidden');
-  } else if (h && h.ok) {
+  } else if (!h.ok && !storageFailing && !healthDismissed) {
+    $('health-text').textContent = `Capture may be broken — ${h.consecutiveFailures} downloads failed in a row. WhatsApp may have changed something.`;
+    if (update) update.classList.remove('hidden');
+    healthShowing = 'downloads';
+    healthBanner.classList.remove('hidden');
+  } else {
     healthBanner.classList.add('hidden');
+    healthShowing = '';
   }
 }
 
@@ -1399,14 +1913,28 @@ async function maybeRunWizard() {
   });
   $('wz-import-skip').addEventListener('click', () => WZ.show('storage'));
   let archiveCopied = false;
+  let replaceConfirmed = false;   // the owner was shown both archives and chose to replace
   action('wz-import-go', async () => {
     const status = $('wz-import-status');
     if (!archiveCopied) {
       status.textContent = 'Copying your archive. Keep the app open.';
       const unsubscribe = bridge.onMigrateProgress?.(message => { status.textContent = `Copying ${message.step}…`; });
       try {
-        const result = await bridge.migrate(appInfo.oldInstall.path);
+        const result = await bridge.migrate(replaceConfirmed ? { force: true } : undefined);
         status.textContent = '';
+        if (result && result.needsConfirm) {
+          // This PC already holds an archive. Show both sizes and make replacing
+          // it a second, deliberate click; Skip is the safe way on.
+          const ex = result.existing || {}, inc = result.incoming || {};
+          const bigger = (ex.records || 0) >= (inc.records || 0) || (ex.messages || 0) >= (inc.messages || 0);
+          status.innerHTML = `<span class="warn-text">This PC already has an archive: ${Number(ex.records || 0).toLocaleString()} gallery entries and ${Number(ex.messages || 0).toLocaleString()} messages. `
+            + `The previous installation has ${Number(inc.records || 0).toLocaleString()} gallery entries and ${Number(inc.messages || 0).toLocaleString()} messages. `
+            + `Importing replaces the archive on this PC (a copy of it is kept first).${bigger ? ' The archive on this PC is the larger one - Skip keeps it.' : ''}</span>`;
+          replaceConfirmed = true;
+          $('wz-import-go').textContent = 'Replace it anyway';
+          setTimeout(() => $('wz-import-skip').focus(), 0);   // once the step's buttons are enabled again
+          return;
+        }
         if (!result.ok) throw new Error(result.message);
         archiveCopied = true;
         $('wz-import-skip').hidden = true;
@@ -1464,12 +1992,17 @@ async function maybeRunWizard() {
     WZ.show('startup');
   });
   action('wz-finish', async () => {
-    const startup = $('wz-startup').checked;
-    if (bridge) await bridge.setStartup(startup);
+    let startup = $('wz-startup').checked;
+    if (bridge) {
+      // Keep what Windows answered, so Settings shows the truth without a reload.
+      const now = await bridge.setStartup(startup);
+      if (typeof now === 'boolean') startup = now;
+      if (appInfo) appInfo.startWithWindows = startup;
+    }
     await post('/api/settings', {
       startWithWindows: startup, captureConversations: $('wz-convos').checked, setupComplete: true,
     });
-    if (bridge) await bridge.restart(); // The capture engine applies new folders on startup.
+    if (bridge) { restartingUntil = Date.now() + 30000; await bridge.restart(); } // The capture engine applies new folders on startup.
     WZ.done();
     if (lastStateSeen?.status !== 'ready') {
       setView('media');
@@ -1522,12 +2055,19 @@ let viewChanges = 0;
 V.toggle.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b?.dataset.v) { if (b.dataset.v === 'media' && (F.favorite||F.kind==='files')) { F.favorite = false; F.kind='';F.fileType='';syncKindUi();render(allItems); } setView(b.dataset.v); } });
 function setView(v) {
   if(v==='documents'){clearAll();F.kind='files';syncKindUi();render(allItems);v='media';}
+  // Remember how far down the view being left was, so coming back lands there.
+  const from = currentView;
+  if (from !== v) {
+    viewScroll[from] = window.scrollY;
+    if (from === 'media') mediaAnchor = galleryAnchor();
+  }
   currentView = v;
   viewChanges++;
   V.toggle.querySelectorAll('button[data-v]').forEach(button => {
     const active = button.dataset.v === v;
     button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
+    // A place to go, not a switch: the open view is the current page.
+    if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
     if (active && button.closest('details')) button.closest('details').open = true;
   });
   for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals']) {
@@ -1546,7 +2086,11 @@ function setView(v) {
   if (v === 'finals' && typeof Finals !== 'undefined') Finals.enter();
   if (v === 'search' && typeof Search !== 'undefined') Search.enter();
   if (window.Workspace) window.Workspace.onView(v);
-  try { document.getElementById('workspace-content').scrollTo({ top: 0 }); window.scrollTo({ top: 0 }); } catch (_) {}
+  // A different view opens where it was left; the same one again goes to the top.
+  try {
+    if (from !== v && v === 'media' && mediaAnchor) restoreGalleryAnchor(mediaAnchor);
+    else window.scrollTo({ top: from !== v ? (viewScroll[v] || 0) : 0, behavior: 'instant' });
+  } catch (_) {}
 }
 
 /* ---------- Conversations ---------- */
@@ -1562,6 +2106,19 @@ const Convo = (function () {
   let canLoadOlder = false;
   let loading = false;
   const seenIds = new Set();  // the live poll asks ts >= newest, so dedupe by id
+  // A thread is `ready` once a reply for the chat on screen has been drawn;
+  // until then the older-page loader and the live poll leave it alone, so a
+  // late answer for the chat before cannot land in this one.
+  let ready = false;
+  let polling = false, loadingNewer = false;
+  // Whether the view sits at the newest message. Pictures that finish loading
+  // above it push it down; while pinned, each one brings it back into view.
+  let pinned = true;
+  function resetThread() {
+    oldestTs = null; oldestId = null; newestTs = 0;
+    canLoadOlder = false; ready = false; pinned = true;
+    seenIds.clear();
+  }
   let entered = false;
   let searchMode = false;
 
@@ -1676,11 +2233,21 @@ const Convo = (function () {
     }
   }
 
+  // null when the app could not answer, so a failure is not shown as an empty chat.
   async function fetchThread(chatId, before, beforeId) {
     const url = '/api/thread?chat=' + encodeURIComponent(chatId)
       + (before ? '&before=' + before + '&beforeId=' + encodeURIComponent(beforeId || '') : '') + '&limit=200';
-    try { return await (await fetch(url)).json(); } catch (e) { return []; }
+    return fetchRows(url);
   }
+  async function fetchRows(url) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return null;
+      const rows = await r.json();
+      return Array.isArray(rows) ? rows : null;
+    } catch (e) { return null; }
+  }
+  const THREAD_FAILED = '<div class="convo-empty">Could not load this chat. Open it again in a moment.</div>';
 
   let chatRequest = 0;
   // The head of a thread: the name, a Sync button that pulls this chat's recent
@@ -1692,13 +2259,27 @@ const Convo = (function () {
     const b = document.getElementById('th-sync-btn');
     const out = document.getElementById('th-sync');
     if (b) b.addEventListener('click', async () => {
+      const chatId = c.chatId, chatName = activeChat.chatName;
       b.disabled = true; out.textContent = 'syncing…';
+      let text, found = false;
       try {
-        const r = await requestJson('/api/chats/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId: c.chatId, limit: 300 }) });
-        out.textContent = r.ok ? `${r.newMessages || 0} new messages, ${r.newMedia || 0} new files` : (r.error || 'could not sync');
-        if (r.ok && (r.newMessages || r.newMedia)) { openChat(c); loadChats(); if (typeof loadItems === 'function') loadItems(true); }
-      } catch (e) { out.textContent = e.message; }
-      b.disabled = false;
+        // A first sync of a chat full of media can take many minutes.
+        const r = await requestJson('/api/chats/sync', { timeoutMs: 15 * 60000, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, limit: 300 }) });
+        text = `${r.newMessages || 0} new messages, ${r.newMedia || 0} new files`;
+        found = !!(r.newMessages || r.newMedia);
+      } catch (e) { text = Dash2Pure.syncRefusal(e.message); }
+      const stillHere = !!activeChat && activeChat.chatId === chatId;
+      if (found) { loadChats(); if (typeof loadItems === 'function') loadItems(true); }
+      if (stillHere) {
+        // Reopen it to show what arrived, then say so in the new head.
+        if (found) await openChat(c);
+        const now = document.getElementById('th-sync');
+        if (now && activeChat && activeChat.chatId === chatId) now.textContent = text;
+        const btn = document.getElementById('th-sync-btn');
+        if (btn) btn.disabled = false;
+      } else if (window.Workspace && typeof window.Workspace.toast === 'function') {
+        window.Workspace.toast((chatName || 'Chat') + ': ' + text);
+      }
     });
     renderThreadTopics(c.chatId);
   }
@@ -1723,53 +2304,68 @@ const Convo = (function () {
     let latest = null;
     if (match) { latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat(c); }
     renderHead(c, latest);
+    resetThread();
     bodyEl.innerHTML = '<div class="convo-empty">Loading…</div>';
-    oldestTs = null; oldestId = null; newestTs = 0; seenIds.clear();
     const rows = await fetchThread(c.chatId, match?.ts || null, match?.id);
     if (ticket !== chatRequest) return;
+    if (!rows) { bodyEl.innerHTML = THREAD_FAILED; return; }
     if (match) rows.push(match);
+    if (!drawThread(rows)) return;
+    bodyEl.scrollTop = bodyEl.scrollHeight;
+    if (match) { pinned = false; const found = [...bodyEl.children].find(el => el.dataset.messageId === match.id); found?.classList.add('search-hit'); found?.scrollIntoView({ block: 'center' }); }
+  }
+
+  // Draws a freshly read page as the whole thread. False when it was empty.
+  function drawThread(rows) {
     bodyEl.innerHTML = '';
-    if (!rows.length) { bodyEl.innerHTML = '<div class="convo-empty">No messages stored for this chat yet. Press ↻ Sync to fetch what WhatsApp still has.</div>'; return; }
+    ready = true;
+    if (!rows.length) { bodyEl.innerHTML = '<div class="convo-empty">No messages stored for this chat yet. Press ↻ Sync to fetch what WhatsApp still has.</div>'; return false; }
     oldestTs = rows[0].ts; oldestId = rows[0].id; newestTs = rows[rows.length - 1].ts;
     for (const r of rows) seenIds.add(r.id);
     canLoadOlder = rows.length >= 200;
     bodyEl.appendChild(buildBubbles(rows));
-    bodyEl.scrollTop = bodyEl.scrollHeight;
-    if (match) { const found = [...bodyEl.children].find(el => el.dataset.messageId === match.id); found?.classList.add('search-hit'); found?.scrollIntoView({ block: 'center' }); }
+    return true;
   }
 
   // Open a chat at a moment in it — a topic's start, a search hit — with the
   // messages before and after, and the one at that moment marked.
-  async function openAt(chatId, ts, chatName) {
+  async function openAt(chatId, ts, chatName, hitId) {
     const ticket = ++chatRequest;
     const name = chatName || (lastChats.find((x) => x.chatId === chatId) || {}).chatName || chatId;
     activeChat = { chatId, chatName: name, focused: true };
     [...chatsEl.children].forEach((x) => x.classList.toggle('active', x.dataset.chat === chatId));
     const latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat({ chatId, chatName: name });
     renderHead({ chatId, chatName: name }, latest);
+    resetThread();
     bodyEl.innerHTML = '<div class="convo-empty">Loading…</div>';
-    oldestTs = null; oldestId = null; newestTs = 0; seenIds.clear();
-    const before = await fetchThread(chatId, ts + 1000, '￿');
-    let after = [];
-    try { after = await (await fetch('/api/thread?chat=' + encodeURIComponent(chatId) + '&after=' + ts + '&limit=120')).json(); } catch (_) {}
+    const AFTER = 120;
+    const [before, after] = await Promise.all([
+      fetchThread(chatId, ts + 1000, '￿'),
+      fetchRows('/api/thread?chat=' + encodeURIComponent(chatId) + '&after=' + ts + '&limit=' + AFTER),
+    ]);
     if (ticket !== chatRequest) return;
-    const ids = new Set(before.map((r) => r.id));
-    const rows = before.concat(after.filter((r) => !ids.has(r.id)));
-    bodyEl.innerHTML = '';
-    if (!rows.length) { bodyEl.innerHTML = '<div class="convo-empty">No messages stored for this chat.</div>'; return; }
-    oldestTs = rows[0].ts; oldestId = rows[0].id; newestTs = rows[rows.length - 1].ts;
-    for (const r of rows) seenIds.add(r.id);
-    canLoadOlder = before.length >= 200;
-    bodyEl.appendChild(buildBubbles(rows));
-    const target = [...bodyEl.querySelectorAll('.bubble')].find((b) => parseInt(b.dataset.ts, 10) >= ts) || bodyEl.querySelector('.bubble:last-child');
-    if (target) { target.classList.add('hl'); target.scrollIntoView({ block: 'center' }); setTimeout(() => target.classList.remove('hl'), 4000); }
+    if (!before && !after) { bodyEl.innerHTML = THREAD_FAILED; return; }
+    const ids = new Set((before || []).map((r) => r.id));
+    const rows = (before || []).concat((after || []).filter((r) => !ids.has(r.id)));
+    if (!drawThread(rows)) return;
+    canLoadOlder = !!before && before.length >= 200;
+    pinned = false;
+    // The thread reaches the newest message: let the live poll add new ones.
+    if (after && after.length < AFTER) activeChat.focused = false;
+    const bubbles = [...bodyEl.querySelectorAll('.bubble')];
+    const target = (hitId && bubbles.find((b) => b.dataset.messageId === hitId))
+      || bubbles.find((b) => parseInt(b.dataset.ts, 10) >= ts) || bodyEl.querySelector('.bubble:last-child');
+    if (target) { target.classList.add('hl'); if (hitId) target.classList.add('search-hit'); target.scrollIntoView({ block: 'center' }); setTimeout(() => target.classList.remove('hl'), 4000); }
   }
 
   async function loadOlder() {
-    if (loading || !activeChat || !canLoadOlder) return;
+    if (loading || !activeChat || !ready || !canLoadOlder || oldestTs == null) return;
     loading = true;
+    const ticket = chatRequest;
     const rows = await fetchThread(activeChat.chatId, oldestTs, oldestId);
     loading = false;
+    if (ticket !== chatRequest) return;
+    if (!rows) return;              // no answer: the next scroll to the top tries again
     if (!rows.length) { canLoadOlder = false; return; }
     canLoadOlder = rows.length >= 200;
     const prevH = bodyEl.scrollHeight, prevTop = bodyEl.scrollTop;
@@ -1791,7 +2387,7 @@ const Convo = (function () {
       b.dataset.ts = m.ts;
       let media = '';
       const mediaId = m.mediaId || m.id;
-      if (m.mediaServe && m.mediaKind === 'image') media = `<div class="b-media"><img loading="lazy" src="/api/thumbnail/${encodeURIComponent(mediaId)}" onerror="if(!this.dataset.full){this.dataset.full='1';this.src='${m.mediaServe}'}else{this.classList.add('imgerr')}"></div>`;
+      if (m.mediaServe && m.mediaKind === 'image') media = `<div class="b-media"><img loading="lazy" src="/api/thumbnail/${encodeURIComponent(mediaId)}" data-full="${escapeHtml(m.mediaServe)}"></div>`;
       else if (m.mediaServe && m.mediaKind === 'video') media = `<div class="b-mediatag">▶ video</div>`;
       else if (m.mediaServe && (m.mediaKind === 'voice' || m.mediaKind === 'audio')) media = `<div class="b-mediatag">${m.mediaKind === 'voice' ? '🎤 voice note' : '🎵 audio'}</div>`;
       else if (m.mediaServe && m.mediaKind === 'document') media = `<div class="b-mediatag">📄 document</div>`;
@@ -1817,21 +2413,51 @@ const Convo = (function () {
     return frag;
   }
 
+  // Appends rows newer than the last one shown; true when any were new.
+  function appendNewer(rows) {
+    const fresh = rows.filter((r) => !seenIds.has(r.id));
+    if (!fresh.length) return false;
+    for (const r of fresh) seenIds.add(r.id);
+    const nearBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
+    bodyEl.appendChild(buildBubbles(fresh));
+    newestTs = fresh[fresh.length - 1].ts;
+    if (nearBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
+    return true;
+  }
+
   async function pollActive() {
-    if (currentView !== 'convo' || !activeChat || activeChat.focused || searchMode) return;
+    if (currentView !== 'convo' || !activeChat || !ready || activeChat.focused || searchMode || polling) return;
+    polling = true;
+    const ticket = chatRequest, chatId = activeChat.chatId;
     try {
-      const got = await (await fetch('/api/thread?chat=' + encodeURIComponent(activeChat.chatId) + '&after=' + newestTs + '&limit=200')).json();
+      if (!newestTs) {
+        // Nothing was stored when the chat opened: read its newest page the way
+        // opening does, rather than asking for everything after the year 1970.
+        const rows = await fetchThread(chatId);
+        if (ticket !== chatRequest || !rows || !rows.length) return;
+        drawThread(rows);
+        bodyEl.scrollTop = bodyEl.scrollHeight;
+        return;
+      }
       // The server returns ts >= newest so same-second arrivals aren't lost;
       // rows already rendered come back too and are dropped here by id.
-      const rows = got.filter((r) => !seenIds.has(r.id));
-      if (rows.length) {
-        for (const r of rows) seenIds.add(r.id);
-        const nearBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
-        bodyEl.appendChild(buildBubbles(rows));
-        newestTs = rows[rows.length - 1].ts;
-        if (nearBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
-      }
-    } catch (e) {}
+      const got = await fetchRows('/api/thread?chat=' + encodeURIComponent(chatId) + '&after=' + newestTs + '&limit=200');
+      if (ticket !== chatRequest || !got) return;
+      appendNewer(got);
+    } finally { polling = false; }
+  }
+
+  // Reading down from a search hit or a topic: the next page, until the
+  // newest message is reached and the live poll takes over.
+  async function loadNewer() {
+    if (loadingNewer || !activeChat || !ready || !activeChat.focused || !newestTs) return;
+    loadingNewer = true;
+    const ticket = chatRequest;
+    const got = await fetchRows('/api/thread?chat=' + encodeURIComponent(activeChat.chatId) + '&after=' + newestTs + '&limit=200');
+    loadingNewer = false;
+    if (ticket !== chatRequest || !got) return;
+    appendNewer(got);
+    if (got.length < 200) activeChat.focused = false;
   }
 
   let searchT2;
@@ -1889,15 +2515,16 @@ const Convo = (function () {
     if (res.length) {
       const head = document.createElement('div');
       head.className = 'projecthead';
-      head.textContent = 'Messages with these words (' + res.length + ')';
+      head.textContent = res.length >= 200 ? 'Messages with these words (first 200)' : 'Messages with these words (' + res.length + ')';
       chatsEl.appendChild(head);
       for (const m of res) {
         const el = document.createElement('div');
         el.className = 'chatitem';
         el.innerHTML = '<div class="ci-top"><span class="ci-name">' + escapeHtml(m.chatName || m.chatId) + '</span>'
           + '<span class="ci-time">' + shortDay(m.ts) + '</span></div>'
-          + '<div class="ci-last">' + escapeHtml((m.body || '').slice(0, 100)) + '</div>';
-        el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openChat({ chatId: m.chatId, chatName: m.chatName }, m); });
+          + '<div class="ci-last">' + (m.snippet ? Dash2Pure.snippetToHtml(m.snippet) : escapeHtml((m.body || '').slice(0, 100))) + '</div>';
+        // The hit opens with what was said before and after it.
+        el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openAt(m.chatId, m.ts, m.chatName, m.id); });
         el.tabIndex = 0; el.setAttribute('role', 'button');
         el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); el.click(); } });
         chatsEl.appendChild(el);
@@ -1905,7 +2532,16 @@ const Convo = (function () {
     }
   }
 
-  bodyEl.addEventListener('scroll', () => { if (bodyEl.scrollTop < 60) loadOlder(); });
+  bodyEl.addEventListener('scroll', () => {
+    const gap = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight;
+    pinned = gap < 100;
+    if (bodyEl.scrollTop < 60) loadOlder();
+    if (gap < 60 && activeChat && activeChat.focused) loadNewer();
+  });
+  // A picture that finishes loading grows the thread; keep the newest message in view.
+  bodyEl.addEventListener('load', (e) => {
+    if (pinned && e.target && e.target.tagName === 'IMG') bodyEl.scrollTop = bodyEl.scrollHeight;
+  }, true);
 
   function snapshot() {
     if (!activeChat) return null;
@@ -1935,6 +2571,7 @@ const AI = (function () {
   // fetched and parsed the same list four times over.
   let labelsReading = null;
   let labelsReadAt = 0;
+  let labelsDrawn = false;     // the gallery has been drawn with labels at least once
   const LABELS_SHARED_MS = 3000;
   function loadLabels({ shared = false } = {}) {
     if (shared && labelsReading) return labelsReading;
@@ -1962,9 +2599,24 @@ const AI = (function () {
     // away, without waiting for the panel to be opened again.
     if (typeof refreshFilterOptions === 'function') refreshFilterOptions();
     renderTagBar();
-    // Tiles are built before labels arrive on first load, so redraw once the
-    // album each photo belongs to is actually known.
-    if (state.labels.size) render(allItems);
+    if (!state.labels.size && !labelsDrawn) return;
+    // Tiles are built before labels arrive on first load, so the gallery is
+    // drawn again once the album each photo belongs to is actually known. The
+    // same goes for a view that is chosen or ordered by what the labels say.
+    // Otherwise only the tiles whose label really changed are replaced, where
+    // they stand: emptying the gallery every time the AI finished a few more
+    // items threw anyone who had scrolled down back to the top.
+    const first = !labelsDrawn;
+    labelsDrawn = true;
+    if (first || F.album || F.tag || F.project || F.q || F.sort === 'match') { renderKeepingPlace(allItems); return; }
+    let records = null, replaced = 0;
+    for (const node of els.gallery.querySelectorAll('.tile[data-id]')) {
+      if ((tileLabelSig.get(node) || '') === DashPure.labelSignature(state.labels.get(node.dataset.id))) continue;
+      if (!records) records = new Map(filteredCache.slice(0, renderedCount).map((r) => [r.id, r]));
+      const rec = records.get(node.dataset.id);
+      if (rec) { node.replaceWith(tile(rec)); replaced++; }
+    }
+    if (replaced && window.Workspace) window.Workspace.onRender();
   }
 
   async function loadChatGroups() {
@@ -2149,15 +2801,45 @@ const AI = (function () {
       for (const k of ['aiTopics', 'aiEmbeddings', 'aiFinals']) { const el = $$('set-' + k); if (el) el.checked = s[k] !== false; }
       const ta = $$('set-aiTranscribeAudio'); if (ta) ta.checked = !!s.aiTranscribeAudio;
       $$('set-aiMonthlyBudget').value = s.aiMonthlyBudget != null ? s.aiMonthlyBudget : 5;
+      aiTabLoaded = !!sel && !!sel.value;
     } catch (e) {}
     onProviderChange();
     showSpend(st);
     showCapabilities(st);
     refreshEstimate();
-    if (bridge) {
+    showRunState(st);
+    if (st && st.running) { $$('ai-progress').classList.remove('hidden'); watch(); }
+    else if (st && st.paused) $$('ai-run-status').innerHTML = '<span class="warn-text">Paused. Queued work is kept - press Analyse and sort to resume.</span>';
+    await refreshKeys();
+  }
+
+  // The settings on screen are only safe to save once they have been filled in
+  // from the app: before that the provider list is empty and the boxes hold
+  // defaults, and saving them would overwrite the real choices.
+  let aiTabLoaded = false;
+  let keyProviders = null;      // providers with a key saved on this PC, when the desktop app says
+  async function refreshKeys() {
+    if (!bridge) return;
+    try {
       const k = await bridge.hasAiKey();
-      $$('ai-key').placeholder = k.stored ? '•••••••• (saved on this PC)' : 'Paste your key';
-    }
+      keyProviders = Array.isArray(k && k.providers) ? k.providers : null;
+      showKeyHint(k && k.stored);
+    } catch (_) {}
+  }
+  function showKeyHint(anyStored) {
+    const who = $$('set-aiProvider') && $$('set-aiProvider').value;
+    const has = keyProviders ? keyProviders.includes(who) : !!anyStored;
+    $$('ai-key').placeholder = has ? '•••••••• (saved on this PC)' : 'Paste your key';
+  }
+  // Start buttons are off until the tab is filled in and while a run goes on;
+  // Pause only does something while there is work running or waiting.
+  let testing = false;
+  function showRunState(st) {
+    const running = !!(st && st.running);
+    const queued = !!(st && st.jobs && st.jobs.queued);
+    for (const id of ['btn-ai-run', 'btn-ai-arrange']) { const b = $$(id); if (b) b.disabled = !aiTabLoaded || running; }
+    const t = $$('btn-ai-test'); if (t && !testing) t.disabled = !aiTabLoaded;
+    const c = $$('btn-ai-cancel'); if (c) c.disabled = !running && !queued;
   }
 
   // Setting a cap is no use without being able to see what has gone against it.
@@ -2214,6 +2896,7 @@ const AI = (function () {
     // saying otherwise would be the wrong kind of scary.
     const note = $$('ai-local-note');
     if (note) note.classList.toggle('hidden', !p.local);
+    if (keyProviders) showKeyHint(false);
   }
 
   async function refreshEstimate() {
@@ -2246,7 +2929,7 @@ const AI = (function () {
     const btn = $$('btn-ai-test');
     const candidate = { provider: $$('set-aiProvider').value, model: $$('set-aiModel').value.trim(), modelMode: $$('set-aiOpenaiModelMode').value, baseUrl: $$('set-aiBaseUrl').value.trim(), apiMode: $$('set-aiOpenaiApiMode').value, effort: $$('set-aiOpenaiReasoningEffort').value };
     if (!candidate.model || /^sk-/i.test(candidate.model)) { $$('ai-test-status').textContent = 'Enter a model name in Model. API keys belong in the separate API key field.'; return; }
-    btn.disabled = true;
+    btn.disabled = true; testing = true;
     window.AiModels?.testStarted(candidate);
     $$('ai-test-status').textContent = 'Asking the service three questions…';
     $$('ai-probe').classList.add('hidden');
@@ -2268,11 +2951,15 @@ const AI = (function () {
         flashSaved('Model selected ✓');
       }
     } catch (e) { window.AiModels?.testFinished({ ...candidate, ok: false, message: 'Test failed. Your saved model was kept.' }); $$('ai-test-status').textContent = 'Test failed: ' + e.message; }
-    btn.disabled = false;
+    testing = false;
+    btn.disabled = !aiTabLoaded;
   }
 
   async function saveAiSettings() {
+    if (!settingsLoaded || !aiTabLoaded || !$$('set-aiProvider').value) throw new Error('Settings are still loading - try again in a moment.');
     if (window.AiModels && !window.AiModels.canSave()) throw new Error('Test the selected model first, or keep the current model.');
+    const budget = Dash2Pure.parseMoney($$('set-aiMonthlyBudget').value);
+    if (Number.isNaN(budget)) throw new Error('Type the monthly limit as an amount, for example 5 or 2.50.');
     const body = {
       aiEnabled: $$('set-aiEnabled').checked,
       aiConsent: $$('set-aiConsent').checked,
@@ -2293,10 +2980,13 @@ const AI = (function () {
       aiOcrPages: Number($$('set-aiOcrPages').value),
       aiResumeOnLaunch: $$('set-aiResumeOnLaunch').checked,
       performanceMode: $$('set-performanceMode').value,
-      aiMonthlyBudget: parseInt($$('set-aiMonthlyBudget').value, 10) || 0,
     };
+    // A blank box leaves the saved limit as it is rather than switching it off.
+    if (budget !== null) body.aiMonthlyBudget = budget;
     for (const k of ['aiTranscribeAudio', 'aiTopics', 'aiEmbeddings', 'aiFinals']) { const el = $$('set-' + k); if (el) body[k] = el.checked; }
     const saved = await requestJson('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // What was just saved here is no longer an unsaved change in the dialog.
+    if (typeof clearDirty === 'function') clearDirty(Object.keys(body));
     window.AiModels?.setSaved({ provider: saved.settings.aiProvider, model: saved.settings.aiModel, modelMode: saved.settings.aiOpenaiModelMode || 'manual', baseUrl: saved.settings.aiBaseUrl, apiMode: saved.settings.aiOpenaiApiMode || 'auto', effort: saved.settings.aiOpenaiReasoningEffort || 'auto' });
     if (saved.settings.aiOpenaiModelMode === 'auto') window.AiModels?.refreshAutoSummary();
   }
@@ -2315,13 +3005,21 @@ const AI = (function () {
     watch();
   }
 
+  // One status call at a time: the next is asked for only after the last
+  // answer. `watching` is the current loop; starting a new one ends the old.
+  let watching = 0;
   function watch() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(async () => {
-      if (document.hidden) return;
+    if (pollTimer) clearTimeout(pollTimer);
+    const loop = ++watching;
+    const again = () => { if (loop === watching) pollTimer = setTimeout(tick, 1200); };
+    const tick = async () => {
+      if (loop !== watching) return;
+      if (document.hidden) { again(); return; }
       let s;
-      try { s = await (await fetch('/api/ai/status')).json(); } catch (e) { return; }
+      try { s = await (await fetch('/api/ai/status')).json(); } catch (e) { again(); return; }
+      if (loop !== watching) return;
       state.status = s;
+      showRunState(s);
       const total = Math.max(1, s.done + s.failed + s.skipped + s.jobs.queued);
       $$('ai-bar').style.width = Math.round(((s.done + s.failed + s.skipped) / total) * 100) + '%';
       const spend = s.cost ? ` · $${s.cost.toFixed(3)} so far` : '';
@@ -2332,11 +3030,16 @@ const AI = (function () {
           ? `Working out the ${s.current || 'groups'}…`
           : s.phase === 'finals' ? 'Looking for versions of the same thing…'
           : `Looked at ${s.done} of ${total}${s.skipped ? `, skipped ${s.skipped}` : ''}${s.failed ? `, ${s.failed} failed` : ''}${spend}${s.current ? ' · ' + s.current : ''}`;
+        again();
       } else {
-        clearInterval(pollTimer); pollTimer = null;
+        pollTimer = null;
         $$('ai-bar').style.width = '100%';
+        // A stop for the budget or a pause is not "Done".
+        const stopped = /^(stopped|paused)/i.test(String(s.message || '')) || !!s.paused;
         $$('ai-run-status').innerHTML = s.error
           ? `<span class="bad-text">${escapeHtml(s.error)}</span>`
+          : stopped
+          ? `<span class="warn-text">${escapeHtml(s.message || 'Paused. Queued work is kept - press Analyse and sort to resume.')}${spend}</span>`
           : `<span class="ok-text">Done — ${escapeHtml(s.message || 'sorted')}${spend}</span>`;
         refreshEstimate();
         showSpend(s);
@@ -2344,24 +3047,53 @@ const AI = (function () {
         if (typeof Finals !== 'undefined') Finals.refreshMarks();
         if (currentView === 'convo') Convo.refreshChats();
       }
-    }, 1200);
+    };
+    pollTimer = setTimeout(tick, 0);
   }
 
   /* --- wiring --- */
+  showRunState(null);
   $$('btn-ai-test').addEventListener('click', test);
   $$('btn-ai-run').addEventListener('click', () => run(false));
   $$('btn-ai-arrange').addEventListener('click', () => run(true));
-  $$('btn-ai-cancel').addEventListener('click', () => fetch('/api/ai/cancel', { method: 'POST' }));
+  $$('btn-ai-cancel').addEventListener('click', async () => {
+    const b = $$('btn-ai-cancel');
+    b.disabled = true;
+    try {
+      await requestJson('/api/ai/cancel', { method: 'POST' });
+      $$('ai-run-status').innerHTML = '<span class="warn-text">Pausing after the current item…</span>';
+      watch();
+    } catch (e) {
+      b.disabled = false;
+      $$('ai-run-status').innerHTML = `<span class="bad-text">Could not pause: ${escapeHtml(e.message)}</span>`;
+    }
+  });
   $$('btn-ai-savekey').addEventListener('click', async () => {
     if (!bridge) return;
     const v = $$('ai-key').value.trim();
     if (!v) return;
     // Save it against the provider on screen, so a chain can hold one key each.
     const who = ($$('set-aiProvider') && $$('set-aiProvider').value) || '';
+    // A key for a self-chosen service belongs to its address. Saving a new
+    // address later drops the key (so a changed address never receives it),
+    // so store the address on screen first and the key after it.
+    if (who === 'custom') {
+      const url = ($$('set-aiBaseUrl')?.value || '').trim();
+      try {
+        const cur = await requestJson('/api/settings', { timeoutMs: 15000 });
+        if (url && url !== ((cur.settings || {}).aiBaseUrl || '')) {
+          await requestJson('/api/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ aiProvider: 'custom', aiBaseUrl: url }), timeoutMs: 15000 });
+        }
+      } catch (e) {
+        $$('ai-test-status').innerHTML = `<span class="bad-text">The address could not be saved, so the key was not saved either: ${escapeHtml(e.message)}</span>`;
+        return;
+      }
+    }
     const r = await bridge.setAiKey(v, who);
     if (r.ok) window.AiModels?.invalidateTests?.();
     $$('ai-key').value = '';
     $$('ai-key').placeholder = r.ok ? '•••••••• (saved on this PC)' : 'Paste your key';
+    if (r.ok) refreshKeys();
     $$('ai-test-status').innerHTML = r.ok
       ? `<span class="ok-text">Key saved for ${escapeHtml(who || 'this provider')}, encrypted with your Windows account.</span>`
       : `<span class="bad-text">${escapeHtml(r.message || 'Could not save the key')}</span>`;
@@ -2369,10 +3101,19 @@ const AI = (function () {
   });
   $$('btn-ai-clearkey').addEventListener('click', async () => {
     if (!bridge) return;
-    await bridge.setAiKey('');
-    window.AiModels?.invalidateTests?.();
-    $$('ai-key').placeholder = 'Paste your key';
-    $$('ai-test-status').textContent = 'Key removed from this PC.';
+    const who = ($$('set-aiProvider') && $$('set-aiProvider').value) || '';
+    if (!who) { $$('ai-test-status').textContent = 'Choose a provider first.'; return; }
+    let r;
+    try { r = await bridge.setAiKey('', who); } catch (e) { r = { ok: false, message: e.message }; }
+    if (r && r.ok) {
+      window.AiModels?.invalidateTests?.();
+      $$('ai-test-status').textContent = 'Key for ' + who + ' removed from this PC.';
+    } else {
+      $$('ai-test-status').innerHTML = `<span class="bad-text">${escapeHtml((r && r.message) || 'Could not remove the key.')}</span>`;
+    }
+    await refreshKeys();
+    if (!keyProviders && r && r.ok) $$('ai-key').placeholder = 'Paste your key';
+    if (typeof Chain !== 'undefined') Chain.refresh();
   });
   $$('btn-ai-preview').addEventListener('click', async () => {
     const el = $$('ai-preview');
@@ -2383,15 +3124,29 @@ const AI = (function () {
       el.textContent = [
         p.image ? `— for one photo —\nthe image file ${p.image.file} (${Math.round(p.image.sentBytes / 1024)} KB)\n${p.image.text}` : '',
         p.chat ? `\n\n— for one conversation (“${p.chat.name}”) —\n${p.chat.text}` : '',
-        '\n\nFor video indexing: sampled frames and their timestamps. For scanned documents: selected page images. For AI search: your query and matching saved descriptions. Text from ordinary documents stays local. Content itself can contain personal information.',
+        p.document ? `\n\n— for one document (“${p.document.name || p.document.file || ''}”) —\n${p.document.text || ''}` : '',
+        '\n\nFor video indexing: sampled frames and their timestamps. For scanned documents: selected page images. For AI search: your query and matching saved descriptions. '
+          + (fieldEl('aiSendDocumentText')?.checked
+            ? 'Document text: up to 9,000 characters of each document go to the AI service, because "Also send the text of documents" is on. '
+            : 'Text from ordinary documents stays on this PC, because "Also send the text of documents" is off. ')
+          + 'Content itself can contain personal information.',
       ].join('');
     } catch (e) { el.textContent = 'Could not build the preview.'; }
   });
   $$('btn-ai-wipe').addEventListener('click', async () => {
-    if (!confirm('Delete every AI label and album?\n\nYour photos, videos and messages are not touched. You can run the sorting again afterwards.')) return;
-    await fetch('/api/ai/wipe', { method: 'POST' });
+    if (!confirm('Delete every AI label and album?\n\n'
+      + 'Your photos, videos and messages are not touched. Albums you corrected by hand and the versions you chose as final are forgotten too; files already kept in the Finals folder stay there.\n\n'
+      + 'Running the sorting again reads everything again and is charged again. What was spent this month still counts towards your monthly limit.')) return;
+    try { await requestJson('/api/ai/wipe', { method: 'POST' }); }
+    catch (e) { alert('Could not delete the AI labels: ' + e.message); return; }
     state.labels = new Map(); state.groups = []; state.chatGroups = new Map();
-    F.album = ''; renderAlbumBar(); render(allItems); refreshEstimate();
+    F.album = ''; F.tag = ''; F.project = '';
+    for (const id of ['f-album', 'f-tag', 'f-project']) { const el = document.getElementById(id); if (el) el.value = ''; }
+    renderAlbumBar(); renderTagBar();
+    if (typeof refreshFilterOptions === 'function') refreshFilterOptions();
+    render(allItems); refreshEstimate();
+    try { const st = await requestJson('/api/ai/status'); state.status = st; showSpend(st); } catch (_) {}
+    Convo.refreshChats();
   });
 
   /* --- correcting the AI, from the lightbox --- */
@@ -2408,14 +3163,25 @@ const AI = (function () {
   function bindAlbumPicker(r) {
     const sel = document.getElementById('lb-album');
     if (!sel) return;
+    let before = sel.value;
     sel.addEventListener('change', async () => {
-      const kind = r.kind === 'document' ? 'document' : r.kind === 'video' ? 'video' : 'image';
-      await fetch('/api/ai/group/assign', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, refId: r.id, groupId: sel.value || null }),
-      });
-      await loadLabels();
-      render(allItems);
+      // Voice notes and audio are labelled as 'audio'; filed as 'image' the move was lost.
+      const kind = r.kind === 'document' ? 'document' : r.kind === 'video' ? 'video'
+        : (r.kind === 'voice' || r.kind === 'audio') ? 'audio' : 'image';
+      const choice = sel.value;
+      try {
+        await requestJson('/api/ai/group/assign', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, refId: r.id, groupId: choice || null }),
+        });
+      } catch (e) {
+        sel.value = before;
+        const msg = 'Could not move it to that album: ' + e.message;
+        if (window.Workspace && typeof window.Workspace.toast === 'function') window.Workspace.toast(msg); else alert(msg);
+        return;
+      }
+      before = choice;
+      await loadLabels();     // redraws what the new album changes, and nothing else
     });
   }
 
@@ -2431,10 +3197,15 @@ const AI = (function () {
 maybeRunWizard();
 if (typeof bindFilters === 'function') bindFilters();
 pollWhenVisible(loadState, 5000);
-pollWhenVisible(() => { if (!archiveRevision && lastStateSeen && currentView === 'media') loadItems(false); }, 60000);
 pollWhenVisible(() => { if (currentView === 'convo') Convo.pollActive(); }, 6000);
 pollWhenVisible(() => { if (currentView === 'convo') Convo.refreshChats(); }, 12000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) document.querySelectorAll('#gallery .tile-vid').forEach(media => media.pause()); });
+// A file dragged from Explorer and dropped on the window used to replace the
+// dashboard with that file, with no way back. Nothing here takes dropped files.
+document.addEventListener('dragover', (e) => {
+  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }
+});
+document.addEventListener('drop', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
 
 // Keep the dashboard dormant when minimized and refresh immediately on return.
 // Capture and scheduled jobs live in the engine and continue independently.
@@ -2458,7 +3229,7 @@ function pollWhenVisible(task, interval) {
    once would spin the disk for minutes and hold the memory for as long. */
 const Reels = (() => {
   const root = document.getElementById('reels');
-  if (!root) return { open() {}, close() {}, isOpen: () => false };
+  if (!root) return { open() {}, close() {}, isOpen: () => false, currentId: () => null };
   const track = document.getElementById('reels-track');
   const countEl = document.getElementById('reels-count');
   const hintEl = document.getElementById('reels-hint');
@@ -2467,6 +3238,17 @@ const Reels = (() => {
   let items = [];
   let current = -1;
   let muted = true;          // browsers refuse an unmuted autoplay; the button opts back in
+  // The slide a deliberate step is gliding to. The track scrolls smoothly, and
+  // the positions it passes on the way used to switch back to the video being
+  // left half way through every step.
+  let pending = null, pendingTimer = null;
+  function aimAt(i) {
+    pending = i;
+    clearTimeout(pendingTimer);
+    // Scroll events can be skipped while the page is not drawing; never wait forever.
+    pendingTimer = setTimeout(() => { pending = null; }, 700);
+  }
+  function landed() { pending = null; clearTimeout(pendingTimer); pendingTimer = null; }
 
   const slideAt = (i) => track.children[i];
   const videoAt = (i) => { const s = slideAt(i); return s ? s.querySelector('video') : null; };
@@ -2523,8 +3305,14 @@ const Reels = (() => {
       if (k === i) {
         v.muted = muted;
         try { v.currentTime = 0; } catch (_) {}
-        // An unmuted autoplay can still be refused; fall back rather than sit silent.
-        v.play().catch(() => { v.muted = true; muted = true; syncMute(); v.play().catch(() => {}); });
+        // An unmuted autoplay can still be refused; fall back rather than sit
+        // silent. Any other failure - a play() cut short because the video was
+        // paused or moved past - says nothing about sound and is ignored.
+        v.play().catch((err) => {
+          if (err && err.name === 'NotAllowedError' && videoAt(current) === v) {
+            muted = true; v.muted = true; syncMute(); v.play().catch(() => {});
+          }
+        });
       } else {
         v.pause();
       }
@@ -2555,6 +3343,7 @@ const Reels = (() => {
   function go(delta) {
     const next = current + delta;
     if (next < 0 || next >= items.length) return;
+    aimAt(next);
     track.scrollTop = next * track.clientHeight;
     // Don't wait for the scroll event to report where we landed: scroll events
     // are dispatched with the rendering steps, which a page that isn't drawing
@@ -2590,6 +3379,7 @@ const Reels = (() => {
     root.classList.remove('hidden');
 
     const start = Math.max(0, Math.min(startIndex || 0, items.length - 1));
+    aimAt(start);
     track.scrollTop = start * track.clientHeight;
     activate(start);
   }
@@ -2600,6 +3390,8 @@ const Reels = (() => {
     track.innerHTML = '';
     items = [];
     current = -1;
+    landed();
+    resumeOnShow = false;
   }
 
   // Whatever moved the scroll - wheel, touch, keyboard, snap settling - the
@@ -2610,7 +3402,30 @@ const Reels = (() => {
   // a comparison; activate() returns immediately unless the slide changed.
   track.addEventListener('scroll', () => {
     if (!items.length) return;
+    const i = Dash2Pure.indexForScroll(track.scrollTop, track.clientHeight, pending);
+    if (i === null) return;        // still gliding towards the slide a step chose
+    if (pending !== null) landed();
+    activate(i);
+  });
+  track.addEventListener('scrollend', () => {
+    if (!items.length) return;
+    landed();
     activate(Math.round(track.scrollTop / (track.clientHeight || 1)));
+  });
+
+  // Closing the window to the tray only hides it: stop the video (and its
+  // sound) then, and carry on where it was when the window comes back.
+  let resumeOnShow = false;
+  document.addEventListener('visibilitychange', () => {
+    if (root.classList.contains('hidden')) return;
+    const v = videoAt(current);
+    if (document.hidden) {
+      resumeOnShow = !!(v && !v.paused);
+      for (let k = 0; k < items.length; k++) { const x = videoAt(k); if (x) x.pause(); }
+    } else if (resumeOnShow) {
+      resumeOnShow = false;
+      if (v) v.play().catch(() => {});
+    }
   });
 
   // One wheel gesture, one video. Left to CSS alone, a normal notch or two of
@@ -2636,13 +3451,17 @@ const Reels = (() => {
   document.addEventListener('keydown', (e) => {
     if (root.classList.contains('hidden')) return;
     if (e.key === 'Escape') { close(); return; }
-    if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'j') { e.preventDefault(); go(1); }
-    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'k') { e.preventDefault(); go(-1); }
+    // A held key repeats: one step per press, the same as one wheel gesture.
+    if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'j') { e.preventDefault(); if (!e.repeat) go(1); }
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'k') { e.preventDefault(); if (!e.repeat) go(-1); }
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     if (e.key === 'm' || e.key === 'M') toggleMute();
   });
 
-  return { open: open, close: close, isOpen: () => !root.classList.contains('hidden') };
+  return {
+    open: open, close: close, isOpen: () => !root.classList.contains('hidden'),
+    currentId: () => (!root.classList.contains('hidden') && items[current] ? items[current].id : null),
+  };
 })();
 
 // Plays whatever the current filter is showing, so a search for one chat and
@@ -2896,9 +3715,11 @@ function syncLine(s) {
   const imported = s.backfill && s.backfill.lastImportAt ? ago(s.backfill.lastImportAt) : null;
   const el = document.getElementById('last-sync-line');
   if (el) {
+    const gaps = s.sync && s.sync.gaps > 0 ? s.sync.gaps : 0;
     el.textContent = 'Last import: ' + (imported
       ? imported + ' (' + new Date(s.backfill.lastImportAt).toLocaleString() + ')'
-      : 'never');
+      : 'never')
+      + (gaps ? ' · ' + gaps + (gaps === 1 ? ' chat has' : ' chats have') + ' older gaps - run Import history' : '');
   }
   // Live capture is the one people mean by "is it working right now".
   return saved ? ' · saved ' + saved : '';
@@ -3095,8 +3916,23 @@ const StatusView = (function () {
     try { s = (await (await fetch("/api/settings")).json()).settings; } catch (e) { return; }
     for (const k of LIMITS) {
       const el = document.getElementById("set-" + k);
-      if (el && s[k] !== undefined && s[k] !== null) el.value = s[k];
+      // The 30-second refresh used to put the saved text back while it was being typed.
+      if (el && document.activeElement !== el && el.getAttribute('aria-invalid') !== 'true' && s[k] !== undefined && s[k] !== null) el.value = s[k];
     }
+  }
+  // One line under the limits that says why a value was not kept.
+  function limitsNote(text) {
+    let n = document.getElementById('st-limits-note');
+    if (!n && text) {
+      const card = document.getElementById('st-limits-card');
+      if (!card) return;
+      n = document.createElement('p');
+      n.id = 'st-limits-note';
+      n.className = 'small warn-text';
+      n.setAttribute('role', 'status');
+      card.appendChild(n);
+    }
+    if (n) n.textContent = text || '';
   }
 
   for (const k of LIMITS) {
@@ -3110,9 +3946,18 @@ const StatusView = (function () {
       const val = el.type === "number" ? parseInt(raw, 10) : raw;
       if (el.type === "number" && !Number.isFinite(val)) { loadLimits(); return; }
       const patch = {}; patch[k] = val;
-      await saveSetting(patch);
-      // Read back what was stored: the server clamps to its own range, and a
-      // value silently corrected is worth seeing.
+      let r;
+      try { r = await saveSetting(patch); }
+      catch (e) { el.setAttribute('aria-invalid', 'true'); limitsNote('Could not save this - the app did not answer. Try again in a moment.'); return; }
+      if (!r || r.ok === false || (Array.isArray(r.rejected) && r.rejected.includes(k))) {
+        // Keep what was typed so it can be corrected, and say what is allowed.
+        el.setAttribute('aria-invalid', 'true');
+        const range = el.min !== '' && el.max !== '' ? 'Choose ' + el.min + ' to ' + el.max + '.' : 'This value was not accepted.';
+        limitsNote(range + ' The saved value is still in use.');
+        return;
+      }
+      el.removeAttribute('aria-invalid');
+      limitsNote('');
       loadLimits();
       refresh();
     });
@@ -3148,8 +3993,8 @@ const StatusView = (function () {
       row.className = 'st-slot';
       const albumNote = s.source === 'album' && s.config && s.config.albumName ? ` · ${escapeHtml(s.config.albumName)}` : '';
       row.innerHTML = `<label class="row toggle" style="margin:0"><input type="checkbox" aria-label="Enable ${escapeHtml(slotWhen(s))} schedule" ${s.enabled ? 'checked' : ''}><span class="switch"></span></label>
-        <span class="when">${slotWhen(s)}</span>
-        <span class="src">${SRC[s.source] || s.source}${albumNote}</span>
+        <span class="when">${escapeHtml(slotWhen(s))}</span>
+        <span class="src">${escapeHtml(SRC[s.source] || String(s.source || ''))}${albumNote}</span>
         <span class="next">${s.enabled && s.next_run_at ? new Date(s.next_run_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</span>
         <button title="Remove" aria-label="Remove ${escapeHtml(slotWhen(s))} schedule">✕</button>`;
       row.querySelector('input').addEventListener('change', async (e) => {
@@ -3183,7 +4028,12 @@ const StatusView = (function () {
     const kind = els2.nsKind.value;
     const source = els2.nsSource.value;
     const config = {};
-    if (source === 'ai') { config.prompt = ''; config.template = template === 'native' ? 'gradient' : template; }
+    if (source === 'ai') {
+      // A scheduled AI post writes from the saved instructions: save what is typed first.
+      if (!els2.aiPrompt.value.trim() && !savedPrompt) { els2.aiNote.textContent = 'Write the instructions first.'; els2.aiPrompt.focus(); return; }
+      if (els2.aiPrompt.value.trim() && !(await savePrompt())) return;
+      config.prompt = ''; config.template = template === 'native' ? 'gradient' : template;
+    }
     if (source === 'album') {
       config.albumId = els2.nsAlbum.value;
       const opt = els2.nsAlbum.selectedOptions[0];
@@ -3202,7 +4052,8 @@ const StatusView = (function () {
   /* ---- queue ---- */
   async function renderQueue() {
     const q = await (await fetch('/api/status/queue')).json();
-    els2.queueCount.textContent = q.length ? `· ${q.length} waiting` : '';
+    const setAside = q.filter((i) => i.failed_at).length, waiting = q.length - setAside;
+    els2.queueCount.textContent = q.length ? `· ${waiting} waiting${setAside ? `, ${setAside} set aside` : ''}` : '';
     els2.queue.innerHTML = q.length ? '' : '<p class="muted small">Empty. “Add to queue” above, or queue any photo from its lightbox.</p>';
     for (const item of q) {
       const row = document.createElement('div');
@@ -3212,8 +4063,8 @@ const StatusView = (function () {
         // A queued file is a plain path, not a URL: a name with a bare "%" in
         // it made the decode throw, and this row and every one after it were
         // never drawn (and could not be removed).
-        : `${item.type}: ${escapeHtml(String(item.body).split(/[\\/]/).pop())}`;
-      row.innerHTML = `<span class="what">${what}</span><button title="Remove">✕</button>`;
+        : `${escapeHtml(String(item.type))}: ${escapeHtml(String(item.body).split(/[\\/]/).pop())}`;
+      row.innerHTML = `<span class="what">${what}${item.failed_at ? ` <span class="bad-text small">- set aside: ${escapeHtml(item.fail_reason || 'it could not be posted')}. Queue it again to retry.</span>` : ''}</span><button title="Remove" aria-label="Remove from queue">✕</button>`;
       row.querySelector('button').addEventListener('click', async () => {
         await jpost('/api/status/queue/delete', { id: item.id });
         renderQueue();
@@ -3241,22 +4092,68 @@ const StatusView = (function () {
   }
 
   /* ---- compose actions ---- */
-  els2.postNow.addEventListener('click', async () => {
+  // One send at a time. Rendering and sending a status takes seconds, and a
+  // second click in that time used to publish the same text twice.
+  let composing = false;
+  async function compose(note, work) {
+    if (composing || els2.postNow.disabled) return;
     const text = els2.text.value.trim();
     if (!text) { els2.composeNote.textContent = 'Write something first.'; return; }
-    els2.composeNote.textContent = sum && sum.dryRun ? 'Dry run…' : 'Posting…';
-    const r = await jpost('/api/status/test', { direct: { type: 'text', text, template } });
-    els2.composeNote.textContent = r.ok ? (r.dry ? 'Dry run recorded — see history.' : 'Posted ✓') : ('Failed: ' + (r.error || ''));
-    if (r.ok) els2.text.value = '';
+    composing = true;
+    els2.postNow.disabled = true; els2.queueAdd.disabled = true;
+    els2.composeNote.textContent = note;
+    try {
+      const r = await work(text);
+      els2.composeNote.textContent = r.ok ? r.done : ('Failed: ' + (r.error || r.message || 'the app refused it'));
+      if (r.ok) els2.text.value = '';
+    } catch (e) {
+      // No answer is not a "no": the status may have gone out all the same.
+      els2.composeNote.textContent = 'Could not reach the app. Check History before trying again.';
+    } finally {
+      composing = false;
+      els2.postNow.disabled = false; els2.queueAdd.disabled = false;
+    }
+  }
+  els2.postNow.addEventListener('click', async () => {
+    await compose(sum && sum.dryRun ? 'Dry run…' : 'Posting…', async (text) => {
+      const r = await jpost('/api/status/test', { direct: { type: 'text', text, template } });
+      return { ...r, done: r.dry ? 'Dry run recorded — see history.' : 'Posted ✓' };
+    });
     refresh();
   });
   els2.queueAdd.addEventListener('click', async () => {
-    const text = els2.text.value.trim();
-    if (!text) { els2.composeNote.textContent = 'Write something first.'; return; }
-    const r = await jpost('/api/status/queue', { text, template });
-    els2.composeNote.textContent = r.ok ? 'Queued.' : ('Failed: ' + (r.error || ''));
-    if (r.ok) els2.text.value = '';
+    await compose('Adding to the queue…', async (text) => {
+      const r = await jpost('/api/status/queue', { text, template });
+      return { ...r, done: 'Queued.' };
+    });
     renderQueue();
+  });
+  // The writer's instructions and the chat-aware switch are used by scheduled
+  // posts too, so they are saved as they change, not only by 'Write one'.
+  let promptTimer = null;
+  async function savePrompt() {
+    clearTimeout(promptTimer); promptTimer = null;
+    const prompt = els2.aiPrompt.value.trim();
+    try {
+      const r = await saveSetting({ statusAiPrompt: prompt });
+      if (r && r.ok === false) throw new Error(r.error || 'refused');
+      savedPrompt = prompt;
+      els2.aiNote.textContent = 'Saved.';
+      return true;
+    } catch (e) { els2.aiNote.textContent = 'Could not save the instructions. Try again in a moment.'; return false; }
+  }
+  els2.aiPrompt.addEventListener('input', () => { clearTimeout(promptTimer); promptTimer = setTimeout(savePrompt, 800); });
+  els2.aiPrompt.addEventListener('change', savePrompt);
+  els2.chatAware.addEventListener('change', async () => {
+    const want = els2.chatAware.checked;
+    try {
+      const r = await saveSetting({ statusAiChatAware: want });
+      if (r && r.ok === false) throw new Error(r.error || 'refused');
+      els2.aiNote.textContent = want ? 'Chat-aware is on.' : 'Chat-aware is off - recent messages are not sent.';
+    } catch (e) {
+      els2.chatAware.checked = !want;
+      els2.aiNote.textContent = 'Could not save that switch. Try again in a moment.';
+    }
   });
   els2.aiWrite.addEventListener('click', async () => {
     const prompt = els2.aiPrompt.value.trim();
@@ -3291,6 +4188,7 @@ const StatusView = (function () {
   });
 
   /* ---- entry ---- */
+  let savedPrompt = '';
   async function refresh() {
     try { sum = await (await fetch('/api/status/summary')).json(); } catch (e) { return; }
     renderSummary(); renderSlots(); renderQueue(); renderHistory();
@@ -3302,7 +4200,8 @@ const StatusView = (function () {
     els2.main.classList.toggle('hidden', !consent);
     if (consent) {
       const s2 = await (await fetch('/api/settings')).json();
-      els2.aiPrompt.value = s2.settings.statusAiPrompt || '';
+      savedPrompt = s2.settings.statusAiPrompt || '';
+      if (document.activeElement !== els2.aiPrompt && !promptTimer) els2.aiPrompt.value = savedPrompt;
       els2.chatAware.checked = !!s2.settings.statusAiChatAware;
       renderTemplates();
       refresh();
@@ -3531,7 +4430,7 @@ const Backup = (function () {
     renderPill(); renderBanner();
     if (typeof Overview !== 'undefined') Overview.renderBackup();
     if (currentView === 'media' && changed) {
-      if (F.backup) render(allItems);
+      if (F.backup) renderKeepingPlace(allItems);
       else {
         // One map for all the tiles: a search through the whole library per
         // tile took close to two seconds on a large one.
@@ -3547,7 +4446,11 @@ const Backup = (function () {
     if (!st.configured) return { state: 'none', short: '☁ Local archive', text: 'Saved on this PC. Choose a cloud folder if you want a second copy of your media.' };
     if (!st.available) return { state: 'warn', short: '☁ Cloud folder offline', text: 'The cloud folder is unavailable. Copy counts are last known; reconnect the drive and check again.' };
     if (!st.total) return { state: 'none', short: '☁ Ready for media', text: 'Your cloud folder is ready. Import or capture some media to begin.' };
-    if (st.onlyHere > 0) return { state: 'warn', short: '☁ ' + st.onlyHere + ' not backed up', text: st.onlyHere + ' item' + (st.onlyHere === 1 ? ' is' : 's are') + ' on this PC only.' };
+    // Files not looked at since the app started (the drive was away) are not
+    // counted as unprotected: that would be a guess, not a finding.
+    const unchecked = st.unknown > 0 ? ' ' + st.unknown + ' not checked yet.' : '';
+    if (st.onlyHere > 0) return { state: 'warn', short: '☁ ' + st.onlyHere + ' not backed up', text: st.onlyHere + ' item' + (st.onlyHere === 1 ? ' is' : 's are') + ' on this PC only.' + unchecked };
+    if (st.unknown > 0) return { state: 'warn', short: '☁ ' + st.unknown + ' not checked yet', text: st.unknown + ' item' + (st.unknown === 1 ? ' has' : 's have') + ' not been checked against the cloud folder yet.' };
     return { state: 'ok', short: '☁ Media copied', text: 'All media copies have matching file sizes. Open your cloud app to check upload progress.' };
   }
   function renderPill() {
@@ -3567,31 +4470,66 @@ const Backup = (function () {
     b.classList.toggle('hidden', !down || dismissed);
     if (down) fEl('cloud-text').textContent = 'Your cloud folder ' + (st.root || '') + ' is not reachable. New photos and videos are being kept on this PC only.';
   }
-  async function sweep() {
+  // The copy runs in the app on its own: this starts it, then looks at how far
+  // it is every few seconds, and says how it went once it has finished.
+  let sweeping = null;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  function sweepNote(text) {
+    for (const id of ['ov-sweep', 'cloud-sweep']) {
+      const b = document.getElementById(id);
+      if (b) { b.disabled = !!text; if (text) b.textContent = text; }
+    }
+  }
+  function sweep() { return sweeping ||= runSweep().finally(() => { sweeping = null; }); }
+  async function runSweep() {
+    let result;
     try {
-      const result = await requestJson('/api/backup/sweep', { method: 'POST' });
-      if (result.failed) alert(result.failed + ' files could not be copied. Check the source and cloud folders, then try again.');
-    } catch (e) { alert('Could not complete backup: ' + e.message); }
+      result = await requestJson('/api/backup/sweep', { method: 'POST' });
+    } catch (e) { alert('Could not start the backup: ' + e.message); await refresh(); return; }
+    // An older app answers only when the copy is done, with the counts in hand.
+    let last = result && result.running ? null : result;
+    if (result && result.running) {
+      let misses = 0;
+      while (true) {
+        await pause(3000);
+        let p;
+        try { p = await requestJson('/api/backup/progress'); misses = 0; }
+        catch (_) { if (++misses >= 5) { alert('Lost touch with the app while backing up. The copy may still be running.'); break; } continue; }
+        if (!p.running) { last = p; break; }
+        sweepNote('Copying… ' + (p.copied || 0) + ' so far');
+      }
+    }
+    sweepNote('');
     await refresh();
+    if (!last) return;
+    const copied = last.copied || 0, failed = last.failed || 0;
+    const tell = window.Workspace && typeof window.Workspace.toast === 'function' ? (m) => window.Workspace.toast(m) : null;
+    if (failed) alert(failed + ' file(s) could not be copied' + (last.lastError ? ': ' + last.lastError : '.') + ' Check the media and cloud folders, then try again.');
+    else if (tell) tell(copied ? 'Backup finished - ' + copied + ' file(s) copied to the cloud folder.' : 'Backup finished - everything was already in the cloud folder.');
   }
   // The pill goes to the items themselves when some are only here; to the
   // overview otherwise, where the whole picture is.
+  // The Library with only the files that have no cloud copy yet. Here,
+  // `render` is the gallery's; inside Overview it is Overview's own.
+  function showOnlyHere() {
+    clearAll(); F.backup = 'local'; const s = fEl('f-backup'); if (s) s.value = 'local';
+    setView('media'); render(allItems);
+  }
   const pill = fEl('cloud-pill'); if (pill) pill.addEventListener('click', () => {
-    if (st && st.configured && st.onlyHere > 0) {
-      clearAll(); F.backup = 'local'; const s = fEl('f-backup'); if (s) s.value = 'local';
-      setView('media'); render(allItems);
-    } else {
+    if (st && st.configured && st.onlyHere > 0) showOnlyHere();
+    else {
       setView('overview');
-      const group = $('home-connections');
-      group.open = true;
-      group.querySelector('summary').focus();
+      const card = $('ov-backup'), group = $('home-connections');
+      if (card && group && group.contains(card)) group.open = true;
+      if (card) { card.tabIndex = -1; card.scrollIntoView({ block: 'center' }); card.focus({ preventScroll: true }); }
+      else if (group) { group.open = true; group.querySelector('summary').focus(); }
     }
   });
   const chk = fEl('cloud-check'); if (chk) chk.addEventListener('click', sweep);
   const dis = fEl('cloud-dismiss'); if (dis) dis.addEventListener('click', () => { dismissed = true; renderBanner(); });
   const cs = fEl('cloud-settings'); if (cs) cs.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
   pollWhenVisible(refresh, 60000);
-  return { refresh, sweep, configured, onlyHere, describe, status: () => st, noteState };
+  return { refresh, sweep, configured, onlyHere, describe, showOnlyHere, status: () => st, noteState };
 })();
 
 /* ---------- Overview -------------------------------------------------------
@@ -3675,7 +4613,7 @@ const Overview = (function () {
     if (st.configured) side += '<button class="btn small" id="ov-sweep">' + (st.available ? 'Back up now' : 'Check now') + '</button>';
     else side += '<button class="btn small" id="ov-cloud-set">Choose a cloud folder</button>';
     el.innerHTML = '<div>' + left + '</div><div class="side">' + side + '</div>';
-    const l = $('ov-local'); if (l) l.addEventListener('click', () => { clearAll(); F.backup = 'local'; const s = fEl('f-backup'); if (s) s.value = 'local'; setView('media'); render(allItems); });
+    const l = $('ov-local'); if (l) l.addEventListener('click', () => Backup.showOnlyHere());
     const sw = $('ov-sweep'); if (sw) sw.addEventListener('click', async () => { sw.disabled = true; sw.textContent = 'Working…'; await Backup.sweep(); });
     const cset = $('ov-cloud-set'); if (cset) cset.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
   }
@@ -3880,7 +4818,7 @@ const Finals = (function () {
   }
 
   const thumb = (m) => m.kind === 'image' || m.kind === 'sticker'
-    ? `<img class="th" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">`
+    ? `<img class="th" loading="lazy" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">`
     : `<div class="th file" data-open="${escapeHtml(m.id)}">${m.kind === 'video' ? '▶' : KIND_ICON[m.kind] || '📄'}</div>`;
 
   function setCard(s) {
@@ -3888,6 +4826,8 @@ const Finals = (function () {
     el.className = 'fn-set';
     el.dataset.set = s.id;
     const conf = s.confidence ? `<span class="conf">${Math.round(s.confidence * 100)}% sure</span>` : '';
+    // Keeping another member does not un-keep the first: say so on the button.
+    const anyKept = s.members.some((m) => marks.has(m.id));
     el.innerHTML = `<div class="fn-set-head"><b>${escapeHtml(s.chat || 'Versions')}</b><span class="muted small">${s.members.length} versions · ${new Date(s.members[0].ts).toLocaleDateString()}</span>${conf}<span class="reason">${escapeHtml(s.reason || (s.status === 'pending' ? 'Being judged…' : ''))}</span></div>
       <div class="fn-members">${s.members.map((m) => {
         const kept = marks.has(m.id);
@@ -3895,7 +4835,7 @@ const Finals = (function () {
         return `<div class="fn-member${sug ? ' suggested' : ''}${kept ? ' kept' : ''}">${thumb(m)}
           ${kept ? '<span class="star">★ Kept</span>' : sug ? '<span class="star">✦ AI pick</span>' : ''}
           <div class="meta" title="${escapeHtml(m.docName || m.caption || '')}">${escapeHtml(new Date(m.ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))}${m.docName ? ' · ' + escapeHtml(m.docName) : m.caption ? ' · ' + escapeHtml(m.caption) : ''}</div>
-          <div class="act"><button class="btn small${sug && !kept ? ' primary' : ''}" data-keep="${escapeHtml(m.id)}">${kept ? 'Un-keep' : 'Keep this one'}</button></div></div>`;
+          <div class="act"><button class="btn small${sug && !kept ? ' primary' : ''}" data-keep="${escapeHtml(m.id)}">${kept ? 'Un-keep' : anyKept ? 'Keep this one too' : 'Keep this one'}</button></div></div>`;
       }).join('')}</div>
       <div class="fn-set-foot"><span class="muted small">${s.status === 'kept' ? 'Decided.' : s.status === 'dismissed' ? 'Dismissed — these stay as they are.' : 'Keeping one copies it into your Finals folder. The others are not touched.'}</span>
         ${s.status === 'suggested' || s.status === 'pending' ? `<button class="btn small ghost" data-dismiss="${escapeHtml(s.id)}">Not versions / leave it</button>` : `<button class="btn small ghost" data-reopen="${escapeHtml(s.id)}">Reopen</button>`}</div>`;
@@ -3914,7 +4854,7 @@ const Finals = (function () {
         const r = allItems.find((x) => x.id === m.id);
         const el = document.createElement('div');
         el.className = 'fn-mark';
-        el.innerHTML = `${r && (r.kind === 'image' || r.kind === 'sticker') ? `<img src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">` : `<div class="th file" data-open="${escapeHtml(m.id)}">${r ? (r.kind === 'video' ? '▶' : KIND_ICON[r.kind] || '📄') : '📄'}</div>`}
+        el.innerHTML = `${r && (r.kind === 'image' || r.kind === 'sticker') ? `<img loading="lazy" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">` : `<div class="th file" data-open="${escapeHtml(m.id)}">${r ? (r.kind === 'video' ? '▶' : KIND_ICON[r.kind] || '📄') : '📄'}</div>`}
           <div class="body"><div>${r ? escapeHtml(r.chat) + ' · ' + new Date(r.ts).toLocaleDateString() + (r.docName ? ' · ' + escapeHtml(r.docName) : '') : escapeHtml(m.id)}</div><div class="p">${escapeHtml(m.localPath || '')}${m.cloudPath ? '<br>' + escapeHtml(m.cloudPath) : ''}</div></div>
           <button class="btn small" data-show="${escapeHtml(m.localPath || '')}">📁 Show</button>
           <button class="btn small ghost" data-keep="${escapeHtml(m.id)}">Un-keep</button>`;
@@ -3952,23 +4892,29 @@ const Finals = (function () {
       const set = e.target.closest('.fn-set');
       const id = keep.dataset.keep;
       keep.disabled = true;
+      let kept = false;
       try {
         if (marks.has(id)) await requestJson('/api/finals/unkeep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refId: id }) });
         else {
           await requestJson('/api/finals/keep', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refId: id, setId: set ? set.dataset.set : null }) });
-          // The set is decided now: follow it to the Kept tab rather than
-          // leaving an empty "nothing waiting" screen behind.
-          if (set && tab === 'suggested') { tab = 'kept'; pendingShow = set.dataset.set; }
+          kept = true;
         }
       } catch (err) { alert('Could not do that: ' + err.message); }
-      await refreshMarks(); render();
+      await refreshMarks();
+      if (kept) {
+        finalsToast('Kept - copied to your Finals folder.');
+        // Stay on the sets still waiting; only when none is left, follow this
+        // one to Decided rather than leave an empty screen behind.
+        if (set && tab === 'suggested' && !sets.some((x) => x.status === 'suggested' || x.status === 'pending')) { tab = 'kept'; pendingShow = set.dataset.set; }
+      }
+      render();
       if (currentView === 'media') window.render(allItems);
       return;
     }
     const dis = e.target.closest('button[data-dismiss]');
-    if (dis) { try { await requestJson('/api/finals/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setId: dis.dataset.dismiss }) }); } catch (_) {} await refreshMarks(); render(); return; }
+    if (dis) { try { await requestJson('/api/finals/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setId: dis.dataset.dismiss }) }); } catch (err) { finalsToast('Could not set it aside: ' + err.message, true); } await refreshMarks(); render(); return; }
     const re = e.target.closest('button[data-reopen]');
-    if (re) { try { await requestJson('/api/finals/reopen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setId: re.dataset.reopen }) }); } catch (_) {} await refreshMarks(); render(); return; }
+    if (re) { try { await requestJson('/api/finals/reopen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setId: re.dataset.reopen }) }); } catch (err) { finalsToast('Could not reopen it: ' + err.message, true); } await refreshMarks(); render(); return; }
     const show = e.target.closest('button[data-show]');
     if (show && show.dataset.show) {
       if (bridge && bridge.showInFolder) { const ok = await bridge.showInFolder(show.dataset.show); if (ok) return; }
@@ -3979,11 +4925,27 @@ const Finals = (function () {
     detect.disabled = true; detect.textContent = 'Looking…';
     try {
       const r = await requestJson('/api/finals/detect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      detect.textContent = r.queued ? `${r.queued} to judge — refreshing…` : 'Nothing new';
+      const found = typeof r.sets === 'number' ? r.sets : r.queued;
+      detect.textContent = found ? `${found} to judge — refreshing…` : 'Nothing new';
+      // Judging happens in the AI sorting run; when that is not running, the
+      // sets wait for it, and the owner should know why nothing moves.
+      if (found && r.running === false) finalsToast(`Found ${found} set${found === 1 ? '' : 's'}. They are judged when AI sorting runs.`);
       // The judging runs in the background; look again in a moment.
       setTimeout(async () => { await refreshMarks(); render(); detect.textContent = 'Look for new sets'; detect.disabled = false; }, r.queued ? 6000 : 1500);
     } catch (e) { detect.textContent = 'Look for new sets'; detect.disabled = false; alert(e.message); }
   });
+
+  function finalsToast(msg, failed) {
+    if (window.Workspace && typeof window.Workspace.toast === 'function') window.Workspace.toast(msg);
+    else if (failed) alert(msg);
+  }
+  // Sets waiting for the AI are read again while Finals is on screen, so they
+  // turn into suggestions without leaving and coming back.
+  pollWhenVisible(async () => {
+    if (currentView !== 'finals' || !sets.some((x) => x.status === 'pending')) return;
+    await refreshMarks();
+    if (currentView === 'finals') render();
+  }, 5000);
 
   return { enter, refreshMarks, isKept, isSuggested, keptCount, toggleKeep, showSet };
 })();
@@ -3994,6 +4956,9 @@ const Topics = (function () {
   const list = $('tp-list'), themes = $('tp-themes'), search = $('tp-search'), chatSel = $('tp-chat');
   let data = { topics: [], themes: [] };
   let theme = '', q = '', chat = '';
+  const PAGE = 300;
+  let shown = PAGE;                 // how many topics are drawn; more on request
+  let chatKey = '';
 
   function render() {
     if (!list) return;
@@ -4005,27 +4970,42 @@ const Topics = (function () {
     if (themes) themes.innerHTML = data.themes.length
       ? `<button class="chip${!theme ? ' active' : ''}" data-theme="">All</button>` + data.themes.map((g) => `<button class="chip${theme === g.id ? ' active' : ''}" data-theme="${escapeHtml(g.id)}" title="${escapeHtml(g.description || '')}">${escapeHtml((g.emoji ? g.emoji + ' ' : '') + g.name)}<span class="n">${g.members}</span></button>`).join('')
       : '';
-    if (chatSel && chatSel.options.length <= 1) {
+    if (chatSel) {
+      // Rebuilt whenever the chats with topics change, so a chat that got its
+      // first topics during this session can be picked too.
       const names = new Map(); for (const t of data.topics) names.set(t.chatId, t.chatName);
-      chatSel.innerHTML = '<option value="">Every chat</option>' + [...names.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]))).map(([id, n]) => `<option value="${escapeHtml(id)}">${escapeHtml(n)}</option>`).join('');
+      const entries = [...names.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+      const key = entries.map(([id, n]) => id + '\u0001' + n).join('\u0002');
+      if (key !== chatKey || chatSel.options.length <= 1) {
+        chatKey = key;
+        chatSel.innerHTML = '<option value="">Every chat</option>' + entries.map(([id, n]) => `<option value="${escapeHtml(id)}">${escapeHtml(n)}</option>`).join('');
+        chatSel.value = names.has(chat) ? chat : '';
+      }
     }
     if (!rows.length) { list.innerHTML = `<p class="sv-empty">${data.topics.length ? 'No topics match.' : 'No topics yet. Topics are read from your conversations by the AI sorting — run it in Settings → AI & search.'}</p>`; return; }
-    list.innerHTML = rows.slice(0, 300).map((t) => `<button class="tp-card" data-id="${escapeHtml(t.id)}">
+    list.innerHTML = rows.slice(0, shown).map((t) => `<button class="tp-card" data-id="${escapeHtml(t.id)}">
       <div class="t">${escapeHtml(t.title)}${t.theme ? `<span class="theme">${escapeHtml((t.theme.emoji ? t.theme.emoji + ' ' : '') + t.theme.name)}</span>` : ''}</div>
       <div class="m">${escapeHtml(t.chatName)} · ${new Date(t.fromTs).toLocaleDateString()}${t.toTs - t.fromTs > 86400000 ? ' – ' + new Date(t.toTs).toLocaleDateString() : ''} · ${t.msgCount} messages${t.people && t.people.length ? ' · ' + escapeHtml(t.people.slice(0, 3).join(', ')) : ''}</div>
       <div class="s">${escapeHtml(t.summary || '')}</div>
       ${(t.decisions || []).slice(0, 2).map((d) => `<div class="d">✓ ${escapeHtml(d)}</div>`).join('')}
       ${t.keywords && t.keywords.length ? `<div class="k">${t.keywords.slice(0, 6).map((k) => `<i>${escapeHtml(k)}</i>`).join('')}</div>` : ''}
     </button>`).join('');
+    if (rows.length > shown) {
+      const more = document.createElement('div');
+      more.className = 'row tp-more';
+      more.innerHTML = `<span class="muted small">Showing ${shown.toLocaleString()} of ${rows.length.toLocaleString()} topics, newest first.</span> <button class="btn small" type="button">Show ${Math.min(PAGE, rows.length - shown).toLocaleString()} more</button>`;
+      more.querySelector('button').addEventListener('click', () => { shown += PAGE; render(); });
+      list.appendChild(more);
+    }
   }
 
   async function enter() {
     try { data = await requestJson('/api/topics'); } catch (_) { data = { topics: [], themes: [] }; }
     render();
   }
-  if (themes) themes.addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (!b) return; theme = b.dataset.theme; render(); });
-  if (search) search.addEventListener('input', () => { q = search.value.trim(); render(); });
-  if (chatSel) chatSel.addEventListener('change', () => { chat = chatSel.value; render(); });
+  if (themes) themes.addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (!b) return; theme = b.dataset.theme; shown = PAGE; render(); });
+  if (search) search.addEventListener('input', () => { q = search.value.trim(); shown = PAGE; render(); });
+  if (chatSel) chatSel.addEventListener('change', () => { chat = chatSel.value; shown = PAGE; render(); });
   if (list) list.addEventListener('click', (e) => {
     const b = e.target.closest('.tp-card'); if (!b) return;
     const t = data.topics.find((x) => x.id === b.dataset.id);
@@ -4060,7 +5040,7 @@ const Search = (function () {
 
   function mediaCard(m) {
     const th = m.kind === 'image' || m.kind === 'sticker' || m.kind === 'video'
-      ? `<img class="th" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" onerror="this.outerHTML='<div class=&quot;th file&quot;>${m.kind === 'video' ? '▶' : '🖼'}</div>'">`
+      ? `<img class="th" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-fallback="${m.kind === 'video' ? '▶' : '🖼'}">`
       : `<div class="th file">${KIND_ICON[m.kind] || '📄'}</div>`;
     return `<button class="sv-item" data-open="${escapeHtml(m.id)}">${th}<div class="body"><div class="t1">${escapeHtml(m.docName || m.title || m.caption || m.chat)}</div><div class="t2">${escapeHtml(m.chat)} · ${when(m.ts)}${m.snippet ? ' · ' : ''}${hi(m.snippet)}</div><div class="why">${escapeHtml((m.why || []).join(', '))}</div></div></button>`;
   }
@@ -4073,20 +5053,26 @@ const Search = (function () {
     const groups = [];
     if (r.topics && r.topics.length) groups.push(`<section class="sv-group"><h3>Topics<span class="n">${r.topics.length}</span></h3><div class="sv-rows">${r.topics.map((t) => `<button class="sv-row" data-topic="${escapeHtml(t.chatId)}" data-ts="${t.fromTs}" data-name="${escapeHtml(t.chatName || '')}"><span class="who">${escapeHtml(t.chatName || '')}</span><span class="what"><b>${escapeHtml(t.title)}</b> — ${hi(t.snippet || t.summary)}</span><span class="when">${when(t.toTs)}</span></button>`).join('')}</div></section>`);
     if (r.media && r.media.length) groups.push(`<section class="sv-group"><h3>Photos, videos, documents, voice notes<span class="n">${r.media.length}</span></h3><div class="sv-media">${r.media.map(mediaCard).join('')}</div></section>`);
-    if (r.messages && r.messages.length) groups.push(`<section class="sv-group"><h3>Messages<span class="n">${r.messages.length}</span></h3><div class="sv-rows">${r.messages.map((m) => `<button class="sv-row" data-msg="${escapeHtml(m.chatId)}" data-ts="${m.ts}" data-name="${escapeHtml(m.chatName || '')}"><span class="who">${escapeHtml(m.chatName)}${m.author && m.author !== m.chatName ? ' · ' + escapeHtml(m.author) : m.fromMe ? ' · you' : ''}</span><span class="what">${hi(m.snippet)}</span><span class="when">${when(m.ts)}</span></button>`).join('')}</div></section>`);
+    if (r.messages && r.messages.length) groups.push(`<section class="sv-group"><h3>Messages<span class="n">${r.messages.length}</span></h3><div class="sv-rows">${r.messages.map((m) => `<button class="sv-row" data-msg="${escapeHtml(m.chatId)}" data-id="${escapeHtml(m.id || '')}" data-ts="${m.ts}" data-name="${escapeHtml(m.chatName || '')}"><span class="who">${escapeHtml(m.chatName)}${m.author && m.author !== m.chatName ? ' · ' + escapeHtml(m.author) : m.fromMe ? ' · you' : ''}</span><span class="what">${hi(m.snippet)}</span><span class="when">${when(m.ts)}</span></button>`).join('')}</div></section>`);
     if (r.chats && r.chats.length) groups.push(`<section class="sv-group"><h3>Conversations<span class="n">${r.chats.length}</span></h3><div class="sv-rows">${r.chats.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.chatId)}" data-name="${escapeHtml(c.chatName || '')}"><span class="who">${escapeHtml(c.chatName)}</span><span class="what">${escapeHtml(c.summary || '')}${c.project ? ' · ' + escapeHtml(c.project) : ''}</span><span class="when">${escapeHtml(c.why || '')}</span></button>`).join('')}</div></section>`);
     if (r.contacts && r.contacts.length) groups.push(`<section class="sv-group"><h3>People<span class="n">${r.contacts.length}</span></h3><div class="sv-rows">${r.contacts.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || c.pushname || c.number)}"><span class="who">${escapeHtml(c.name || c.pushname || '')}</span><span class="what">${escapeHtml(c.number ? '+' + c.number : '')}${c.isGroup ? ' · group' : ''}</span><span class="when">open chat</span></button>`).join('')}</div></section>`);
     results.innerHTML = groups.join('');
   }
 
-  async function run(q) {
+  // navigate:false searches without switching to the Search view, for an
+  // answer that lands after the owner has moved on.
+  async function run(q, { navigate = true } = {}) {
     clearTimeout(pendingSearch);
     q = String(q || '').trim();
     if (!q) return;
     last = q;
-    if (input && input.value !== q) input.value = q;
+    // Only when the box holds different words (an example, a question from
+    // Home). While someone is typing, the trimmed text is the same and the box
+    // is left alone: writing it back ate the space before the next word.
+    if (input && input.value.trim() !== q) input.value = q;
     examples.hidden = true;
-    setView('search');
+    // Already on Search (typing, say): switching to it again scrolled to the top.
+    if (navigate && currentView !== 'search') setView('search');
     const my = ++seq;
     if (sub) sub.textContent = 'Searching…';
     let r;
@@ -4102,21 +5088,30 @@ const Search = (function () {
     render(r);
   }
 
+  // One question at a time: every answer is a paid request, and pressing
+  // Enter again while it was being read used to ask (and pay) again.
+  let asking = false;
   async function ask(q) {
     q = String(q || '').trim();
-    if (!q) return;
-    setView('search');
+    if (!q || asking) return;
+    asking = true;
+    if (currentView !== 'search') setView('search');
     $('sv-ask').open = true;
-    if (askQ) askQ.value = q;
+    if (askQ) { askQ.value = q; askQ.readOnly = true; }
     if (askOut) { askOut.classList.remove('hidden'); askOut.innerHTML = '<div class="muted">Reading your archive…</div>'; }
     if (askGo) askGo.disabled = true;
     try {
       const r = await requestJson('/api/ai/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) });
       askOut.innerHTML = `<div class="ask-answer">${escapeHtml(r.answer || '')}</div>` + (r.sources && r.sources.length ? `<div class="ask-sources">${r.sources.map((s) => `<button class="ask-src" data-src='${escapeHtml(JSON.stringify(s.ref || {}))}' data-kind="${escapeHtml(s.kind)}" data-ts="${s.ts || 0}" data-name="${escapeHtml(s.chat || '')}">${s.serve && (s.kind === 'image') ? `<img src="/api/thumbnail/${encodeURIComponent(s.ref.id)}" alt="">` : ''}<span class="n">${s.n}</span><span class="t"><b>${escapeHtml(s.kind)}${s.chat ? ' · ' + escapeHtml(s.chat) : ''}${s.ts ? ' · ' + when(s.ts) : ''}</b><br>${escapeHtml(s.text)}</span></button>`).join('')}</div>` : '');
     } catch (e) { askOut.innerHTML = `<div class="bad-text">${escapeHtml(e.message)}</div>`; }
-    if (askGo) askGo.disabled = false;
-    // The plain search for the same words, underneath the answer.
-    if (last !== q) run(q);
+    finally {
+      asking = false;
+      if (askGo) askGo.disabled = false;
+      if (askQ) askQ.readOnly = false;
+    }
+    // The plain search for the same words, underneath the answer - but only
+    // while Search is still on screen; never pull the owner back to it.
+    if (last !== q && currentView === 'search') run(q, { navigate: false });
   }
 
   function enter() { if (input) { if (input.value.trim() && input.value.trim() !== last) run(input.value); else if (!last) setTimeout(() => input.focus(), 50); } }
@@ -4128,9 +5123,13 @@ const Search = (function () {
     seq++;
     last = '';
     const value = input.value.trim();
-    results.replaceChildren();
-    filters.replaceChildren();
-    sub.textContent = '';
+    // The last results stay up until the new ones arrive; they are cleared
+    // only when there is too little left in the box to search for.
+    if (value.length < 2) {
+      results.replaceChildren();
+      filters.replaceChildren();
+      sub.textContent = '';
+    } else if (sub) sub.textContent = 'Searching…';
     examples.hidden = Boolean(value);
     if (value.length >= 2) pendingSearch = setTimeout(() => { if (currentView === 'search') run(value); }, 350);
   });
@@ -4145,7 +5144,7 @@ const Search = (function () {
     if (open) { const r = allItems.find((x) => x.id === open.dataset.open); if (r) openLightbox(r); return; }
     const row = e.target.closest('.sv-row');
     if (!row) return;
-    if (row.dataset.msg || row.dataset.topic) { setView('convo'); Convo.openAt(row.dataset.msg || row.dataset.topic, parseInt(row.dataset.ts, 10), row.dataset.name); return; }
+    if (row.dataset.msg || row.dataset.topic) { setView('convo'); Convo.openAt(row.dataset.msg || row.dataset.topic, parseInt(row.dataset.ts, 10), row.dataset.name, row.dataset.id || undefined); return; }
     if (row.dataset.chat) { setView('convo'); Convo.openChat({ chatId: row.dataset.chat, chatName: row.dataset.name }); }
   });
   if (askOut) askOut.addEventListener('click', (e) => {
@@ -4161,8 +5160,8 @@ const Search = (function () {
 })();
 
 
-async function requestJson(url, { readHeaders, ...options } = {}) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(120000), ...options });
+async function requestJson(url, { readHeaders, timeoutMs = 120000, ...options } = {}) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), ...options });
   let data;
   try { data = await response.json(); } catch (_) { throw new Error('The app returned an unreadable response. Try again.'); }
   if (!response.ok || data.ok === false) throw new Error(data.error || data.message || 'Request failed (' + response.status + ')');
@@ -4247,7 +5246,9 @@ const dashboardLoaded = loadItems(true).then(async () => {
   await AI.loadLabels({ shared: true });
   await AI.loadChatGroups();
   renderSourceBar();
-  await Backup.refresh();
+  // Not waited for: on a large archive the cloud check takes a while, and the
+  // backup line and tile marks fill themselves in when it answers.
+  Backup.refresh().catch(() => {});
   // The overview counts photos and videos out of the loaded library, so it is
   // drawn once that exists rather than showing zeroes for a moment.
   if (currentView === 'overview') Overview.render();
@@ -4279,12 +5280,15 @@ window.DashboardResume = (() => {
   const views = new Set(['overview', 'media', 'convo', 'status', 'cleanup', 'topics', 'finals', 'search']);
   const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
   function snapshot() {
-    if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox), #reels:not(.hidden), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
-    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'ask-q', 'gsearch'].some(id => $(id)?.value)) return { stayOpen: true };
+    if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox):not(#reels), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
+    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'ask-q', 'gsearch', 'tp-search'].some(id => $(id)?.value)) return { stayOpen: true };
     const scrollTop = window.scrollY;
     const state = { view: currentView, scrollTop };
     if (currentView === 'overview') state.connectionsOpen = $('home-connections').open;
     if (currentView === 'convo') state.conversation = Convo.snapshot();
+    // Quick play does not keep the window alive: it is opened again at the same video.
+    const playing = typeof Reels !== 'undefined' && Reels.currentId ? Reels.currentId() : null;
+    if (playing) state.quickPlay = playing;
     if (!els.lightbox.classList.contains('hidden')) {
       // Media with playback controls keeps its position. Document reader pages
       // can be rebuilt cheaply when the window is next shown.
@@ -4296,10 +5300,8 @@ window.DashboardResume = (() => {
     if (currentView === 'media') {
       state.filters = { ...F };
       state.search = els.search.value;
-      if (scrollTop > 0) {
-        const tile = [...els.gallery.querySelectorAll('.tile')].find(node => node.getBoundingClientRect().bottom > 0);
-        if (tile) state.anchor = { id: tile.dataset.id, top: tile.getBoundingClientRect().top };
-      }
+      const anchor = galleryAnchor();
+      if (anchor && anchor.id !== null) state.anchor = { id: anchor.id, top: anchor.top };
     }
     return state;
   }
@@ -4339,6 +5341,7 @@ window.DashboardResume = (() => {
       }
       const preview = state.preview && allItems.find(item => item.id === state.preview.id);
       if (preview) openLightbox(preview, state.preview.page);
+      if (state.quickPlay && filteredCache.some(item => item.id === state.quickPlay)) openQuickPlay(state.quickPlay);
     } finally { restoring = false; }
   }
   return { snapshot, restore, restoring: () => restoring };

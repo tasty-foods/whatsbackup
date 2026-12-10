@@ -185,3 +185,107 @@ test('Gmail connector requires secure desktop storage and exposes explicit OAuth
   assert.equal((await f.api.beginConnect()).ok, false);
   assert.equal(f.api.stop().ok, true); await f.api.shutdown();
 });
+
+test('a part sent as a picture but named like a web page is stored under a picture name, never as .html or .svg', async t => {
+  assert.equal(mediaKind('image/png', 'x.html'), 'document');
+  assert.equal(safeName('offer.html', 'image/png'), 'offer.html.png');
+  assert.equal(safeName('clip.xhtml', 'video/mp4'), 'clip.xhtml.mp4');
+  assert.equal(safeName('holiday.jfif', 'image/jpeg'), 'holiday.jfif.jpg');
+  assert.equal(safeName('photo', 'image/png'), 'photo.png');
+  assert.equal(safeName('IMG_1.JPG', 'image/jpeg'), 'IMG_1.JPG');
+  assert.equal(safeName('diagram.svg', 'image/svg+xml'), 'diagram.svg');
+  assert.equal(safeName('report.pdf', 'constructor'), 'report.pdf');
+  // A name cut in the middle of an emoji could not be turned into a web address.
+  assert.doesNotThrow(() => encodeURIComponent(safeName('a'.repeat(89) + '😀😀.pdf', 'application/pdf')));
+  const script = '<script>fetch("/api/chats")</script>';
+  const f = fixture(t, { messages: { m1: message('m1', [part('x', 'invoice.html', script, 'image/png'), part('y', 'logo.svg', '<svg onload="1"/>', 'image/svg+xml'), part('z', 'page.htm', script + '<p>two</p>', 'video/mp4')]) } });
+  const run = await f.api.sync(); assert.equal(run.saved, 3); assert.equal(run.failed, 0);
+  for (const record of f.records.filter(record => record.kind !== 'document')) assert.doesNotMatch(record.filename, /\.(html?|xhtml|svg)$/i, record.filename);
+  const byPart = Object.fromEntries(f.records.map(record => [record.gmailPartId, record]));
+  assert.equal(byPart.x.kind, 'image'); assert.match(byPart.x.filename, /invoice\.html\.png$/); assert.match(byPart.x.serve, /^\/media\/images\//);
+  assert.equal(byPart.z.kind, 'video'); assert.match(byPart.z.filename, /page\.htm\.mp4$/);
+  assert.equal(byPart.y.kind, 'document'); assert.match(byPart.y.serve, /^\/media\/files\//);
+  // Nothing with a web-page extension may sit in the folders that are shown as media.
+  for (const directory of [f.cfg.IMAGES_DIR, f.cfg.LOCAL_VIDEO_DIR]) for (const name of fs.readdirSync(directory)) assert.doesNotMatch(name, /\.(html?|xhtml|svg)$/i);
+  assert.equal(byPart.x.docName, 'invoice.html');
+});
+
+test('an email that fails on three runs is set aside so the rest of the mailbox is read, and can be retried', async t => {
+  const f = fixture(t, {
+    messages: { m1: message('m1', [{ partId: 'bad', filename: 'bad.pdf', mimeType: 'application/pdf', body: { size: 3, data: '%%%%' } }], 'Broken one'), m2: message('m2', [part('b', 'b.pdf', 'b')]), m3: message('m3', [part('c', 'c.pdf', 'c')]) },
+    pages: { first: { messages: [{ id: 'm1' }, { id: 'm2' }], nextPageToken: 'page-two' }, 'page-two': { messages: [{ id: 'm3' }] } },
+  });
+  const skippedFile = path.join(f.data, 'gmail-skipped.json');
+  let run = await f.api.sync(); assert.equal(run.failed, 1); assert.equal(run.saved, 1); assert.equal(run.complete, false); assert.ok(!fs.existsSync(skippedFile));
+  run = await f.api.sync(); assert.equal(run.failed, 1); assert.equal(run.messages, 1); assert.equal(run.complete, false);
+  run = await f.api.sync();
+  assert.equal(run.complete, true); assert.equal(run.failed, 0); assert.equal(run.skippedEmails, 1); assert.equal(run.ok, true);
+  assert.ok(f.records.some(record => record.gmailMessageId === 'm3'), 'the page behind the bad email was reached');
+  const rows = JSON.parse(fs.readFileSync(skippedFile, 'utf8'));
+  assert.equal(rows.length, 1); assert.equal(rows[0].id, 'm1'); assert.equal(rows[0].account, 'owner@example.test'); assert.equal(rows[0].subject, 'Broken one'); assert.match(rows[0].error, /base64/);
+  assert.equal(f.api.status().skippedEmails, 1); assert.equal(f.api.status().lastError, null);
+  // A later pass leaves the skipped email alone instead of getting stuck on it again.
+  const before = f.requests.filter(request => request.url.pathname.endsWith('/messages/m1')).length;
+  run = await f.api.sync(); assert.equal(run.complete, true); assert.equal(run.failed, 0);
+  assert.equal(f.requests.filter(request => request.url.pathname.endsWith('/messages/m1')).length, before);
+  // Once the cause is gone, "Retry skipped emails" brings it in.
+  f.messages.m1.payload.parts = [part('fixed', 'fixed.pdf', 'fixed')];
+  const retried = await f.api.retrySkipped(); assert.equal(retried.ok, true); assert.equal(retried.count, 1);
+  while (f.api.status().busy) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(f.records.some(record => record.gmailMessageId === 'm1')); assert.equal(f.api.status().skippedEmails, 0); assert.ok(!fs.existsSync(skippedFile));
+  assert.equal((await f.api.retrySkipped()).ok, false);
+});
+
+test('a dead line stops the Gmail run after three emails in a row and costs none of them a try', async t => {
+  let down = true;
+  const ids = ['m1', 'm2', 'm3', 'm4', 'm5'];
+  const f = fixture(t, { messages: Object.fromEntries(ids.map(id => [id, message(id, [part(id, id + '.pdf', id)])])), intercept: url => { if (down && /\/messages\/m\d$/.test(url.pathname)) throw new TypeError('fetch failed'); } });
+  const run = await f.api.sync();
+  assert.equal(run.messages, 3); assert.equal(run.failed, 3); assert.equal(run.complete, false);
+  assert.match(f.api.status().lastError, /kept failing/); assert.doesNotMatch(f.api.status().lastError, /fetch failed/);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(f.data, 'gmail-checkpoint.json'), 'utf8'));
+  assert.deepEqual(checkpoint.attempts, {}); assert.equal(checkpoint.pending.length, 5);
+  assert.ok(!fs.existsSync(path.join(f.data, 'gmail-skipped.json')));
+  down = false;
+  const again = await f.api.sync(); assert.equal(again.saved, 5); assert.equal(again.complete, true);
+});
+
+test('a saved place in the list that Gmail refuses restarts the list from the top instead of failing for good', async t => {
+  const f = fixture(t, { settings: { gmailMaxMessagesPerSync: 1 }, messages: { m1: message('m1', [part('a', 'a.pdf', 'a')]), m2: message('m2', [part('b', 'b.pdf', 'b')]) },
+    pages: { first: { messages: [{ id: 'm1' }], nextPageToken: 'page-two' }, 'fresh-two': { messages: [{ id: 'm2' }] } },
+    intercept: url => url.pathname.endsWith('/messages') && url.searchParams.get('pageToken') === 'page-two' ? json({ error: { code: 400 } }, 400) : null });
+  let run = await f.api.sync(); assert.equal(run.saved, 1); assert.equal(run.complete, false);
+  // Gmail hands out a new token on a fresh listing; the stored one stays refused.
+  f.pages.first.nextPageToken = 'fresh-two'; f.setPrefs({ gmailMaxMessagesPerSync: 500 });
+  run = await f.api.sync(); assert.equal(run.complete, true); assert.equal(run.saved, 1); assert.equal(run.failed, 0); assert.equal(f.records.length, 2);
+  // A refused search on the first page is still reported, not retried in a loop.
+  const bad = fixture(t, { intercept: url => url.pathname.endsWith('/messages') ? json({ error: { code: 400 } }, 400) : null });
+  const failed = await bad.api.sync(); assert.equal(failed.ok, false); assert.match(failed.error, /could not continue this search/);
+});
+
+test('an empty Gmail attachment is skipped, not failed', async t => {
+  const f = fixture(t, { messages: { m1: message('m1', [{ partId: 'empty', filename: 'empty.txt', mimeType: 'text/plain', body: { attachmentId: 'att-empty', size: 0 } }, part('ok', 'ok.pdf', 'ok')]) }, bodies: { 'att-empty': { size: 0, data: '' } } });
+  const run = await f.api.sync(); assert.equal(run.failed, 0); assert.equal(run.saved, 1); assert.equal(run.skipped, 1); assert.equal(run.complete, true);
+});
+
+test('the Gmail deadline counts silence, so a slow answer finishes and a stalled one is given up', async t => {
+  const keepAlive = setTimeout(() => {}, 10000); t.after(() => clearTimeout(keepAlive));
+  const body = (pieces, gapMs, stallAfter) => (_url, init) => new Response(new ReadableStream({
+    start(controller) {
+      init.signal.addEventListener('abort', () => { try { controller.error(init.signal.reason); } catch (_) {} });
+      let sent = 0;
+      const next = () => {
+        if (init.signal.aborted) return;
+        if (sent === pieces.length) return controller.close();
+        if (sent === stallAfter) return;
+        controller.enqueue(new TextEncoder().encode(pieces[sent++])); setTimeout(next, gapMs);
+      };
+      next();
+    },
+  }));
+  const pieces = ['{"emailAddress":', '"owner', '@example', '.test"', ',"n":', '1', '}'];
+  const slow = createApi({ getAccessToken: async () => 'fixture', refreshToken: async () => 'fixture', idleMs: 80, fetchImpl: body(pieces, 30) });
+  assert.equal((await slow.profile()).emailAddress, 'owner@example.test');
+  const stalled = createApi({ getAccessToken: async () => 'fixture', refreshToken: async () => 'fixture', idleMs: 80, fetchImpl: body(pieces, 5, 3) });
+  await assert.rejects(stalled.profile(), error => error.name === 'TimeoutError' && /No data arrived/.test(error.message));
+});

@@ -39,12 +39,12 @@ test('rejects a partial cloud copy and repairs it on demand', async t => {
   assert.equal(fs.existsSync(f.cloud(rec) + '.whatsbackup-part'), false);
 });
 
-test('positive checks expire and a manual sweep rechecks immediately', async t => {
+test('positive checks expire after the next full sweep is due and a manual sweep rechecks immediately', async t => {
   const f = fixture(t), rec = f.add('one');
   await f.api.sweep();
   fs.unlinkSync(f.cloud(rec));
   assert.equal(await f.api.onCloud(rec), true);
-  f.advance(121000);
+  f.advance(36 * 60 * 1000);                          // a "yes" is trusted until the next full sweep
   assert.equal(await f.api.onCloud(rec), false);
   await f.api.sweep();
   fs.unlinkSync(f.cloud(rec));

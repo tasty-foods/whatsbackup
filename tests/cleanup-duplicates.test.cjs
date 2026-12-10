@@ -11,14 +11,14 @@ function fixture(t) {
   const cfg = { DATA_DIR: path.join(root, 'data'), CLOUD_ROOT: path.join(root, 'cloud'), IMAGES_DIR: path.join(root, 'media/images'), LOCAL_VIDEO_DIR: path.join(root, 'media/videos'), FILES_DIR: path.join(root, 'media/files') };
   cfg.VIDEO_DIR = path.join(cfg.CLOUD_ROOT, 'Videos');
   for (const directory of Object.values(cfg)) fs.mkdirSync(directory, { recursive: true });
-  const records = [], hidden = new Set();
-  const store = { listRecords: () => records.filter(rec => !hidden.has(rec.id)), get: id => records.find(rec => rec.id === id), hiddenIds: () => new Set(hidden), hide: ids => ids.forEach(id => hidden.add(id)), unhide: ids => ids.forEach(id => hidden.delete(id)) };
+  const records = [], hidden = new Set(), purged = [], forgotten = [], purgeCalls = [];
+  const store = { listRecords: () => records.filter(rec => !hidden.has(rec.id)), get: id => records.find(rec => rec.id === id), hiddenIds: () => new Set(hidden), hide: ids => ids.forEach(id => hidden.add(id)), unhide: ids => ids.forEach(id => hidden.delete(id)), markPurged: ids => { purgeCalls.push([...ids]); purged.push(...ids); } };
   const local = rec => path.join(rec.kind === 'video' ? cfg.LOCAL_VIDEO_DIR : ['image', 'sticker'].includes(rec.kind) ? cfg.IMAGES_DIR : cfg.FILES_DIR, rec.filename);
   const cloud = rec => path.join(cfg.CLOUD_ROOT, rec.kind === 'video' ? 'Videos' : ['image', 'sticker'].includes(rec.kind) ? 'Images' : 'Files', rec.filename);
   function load() {
     const filename = path.resolve(__dirname, '../src/cleanup/index.js');
     const sandbox = { module: { exports: {} }, __filename: filename, __dirname: path.dirname(filename), process, console, Buffer, AbortController, setTimeout, clearTimeout, setImmediate,
-      require: name => name === '../config' ? cfg : name === '../paths' ? { APP_HOME: root, DATA_DIR: cfg.DATA_DIR } : name === '../store' ? store : name === '../ai/store' ? { getLabel: () => null } : name === '../backup' ? { pathsFor: rec => [local(rec), cloud(rec)] } : require(name) };
+      require: name => name === '../config' ? cfg : name === '../paths' ? { APP_HOME: root, DATA_DIR: cfg.DATA_DIR } : name === '../store' ? store : name === '../ai/store' ? { getLabel: () => null, forget: (kind, id) => forgotten.push(kind + ':' + id) } : name === '../backup' ? { pathsFor: rec => [local(rec), cloud(rec)], cloudPathsFor: rec => [cloud(rec)] } : require(name) };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox);
     return sandbox.module.exports;
   }
@@ -30,7 +30,7 @@ function fixture(t) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   function add(id, kind = 'image', data = Buffer.alloc(20000, 1), filename = id + '.bin') {
-    const rec = { id, kind, filename, size: data.length, ts: records.length + 1, serve: '/media/' + filename, chat: id }; records.push(rec);
+    const rec = { id, kind, filename, size: data.length, ts: records.length + 1, serve: '/media/' + filename, chat: 'Family' }; records.push(rec);
     if (!fs.existsSync(local(rec))) fs.writeFileSync(local(rec), data);
     return rec;
   }
@@ -41,7 +41,7 @@ function fixture(t) {
     while (api.exactStatus().running && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 5));
     const result = api.exactStatus(); assert.equal(result.running, false); assert.equal(result.phase, 'complete'); return result;
   }
-  return { root, cfg, records, hidden, local, cloud, add, mirror, scan, get api() { return api; }, reload: () => { api = load(); return api; } };
+  return { root, cfg, records, hidden, purged, purgeCalls, forgotten, local, cloud, add, mirror, scan, get api() { return api; }, reload: () => { api = load(); return api; } };
 }
 
 test('full-file hashes distinguish matching headers and find exact copies across photos, videos and documents', async t => {
@@ -126,4 +126,56 @@ test('files changed since scanning or while set aside are not deleted as exact d
   fs.writeFileSync(payload, Buffer.alloc(20000, 3));
   const purge = await f.api.purge([copy.id]); assert.equal(purge.removed, 0); assert.match(purge.failed[0].error, /changed/);
   assert.equal(fs.existsSync(payload), true); assert.equal(fs.existsSync(f.local(keeper)), true);
+});
+
+test('the same file in another chat is offered apart, and setting aside the plain duplicates leaves it alone', async t => {
+  const f = fixture(t), bytes = Buffer.alloc(20000, 5);
+  f.add('a1', 'image', bytes); const a2 = f.add('a2', 'image', bytes); const b = f.add('b', 'image', bytes); b.chat = 'Work';
+  const result = await f.scan();
+  assert.equal(result.groups.length, 1);
+  assert.deepEqual(Array.from(result.groups[0].items, rec => [rec.id, !!rec.elsewhere]), [['a2', false], ['b', true]]);
+  const suggested = await f.api.suggest();
+  const plain = suggested.groups.find(group => group.reason === 'duplicate'), elsewhere = suggested.groups.find(group => group.reason === 'duplicate-elsewhere');
+  assert.deepEqual(Array.from(plain.items, rec => rec.id), ['a2']);
+  assert.deepEqual(Array.from(elsewhere.items, rec => rec.id), ['b']);
+  assert.equal(elsewhere.sure, 'optional');
+  assert.equal((await f.api.quarantine(Array.from(plain.items, rec => rec.id), 'duplicate')).moved, 1);
+  assert.equal(fs.existsSync(f.local(a2)), false);
+  assert.equal(fs.existsSync(f.local(b)), true);
+});
+
+test('with the cloud folder offline nothing is set aside, and a cloud copy left behind stops Delete forever', async t => {
+  const f = fixture(t), rec = f.add('photo'); f.mirror(rec);
+  const parked = f.cfg.CLOUD_ROOT + '-away';
+  fs.renameSync(f.cfg.CLOUD_ROOT, parked);
+  const offline = await f.api.quarantine([rec.id], 'tiny');
+  assert.equal(offline.moved, 0); assert.match(offline.failed[0].error, /cloud folder is offline/);
+  assert.equal(fs.existsSync(f.local(rec)), true); assert.equal(f.hidden.size, 0);
+  fs.renameSync(parked, f.cfg.CLOUD_ROOT);
+  // Set aside by an older version while the drive was away: only the local file went.
+  const other = f.add('older');
+  assert.equal((await f.api.quarantine([other.id], 'tiny')).moved, 1);
+  f.mirror(other, Buffer.alloc(20000, 1));
+  const denied = await f.api.purge([other.id]);
+  assert.equal(denied.removed, 0); assert.match(denied.failed[0].error, /cloud copy still exists/);
+  assert.equal(fs.existsSync(f.cloud(other)), true); assert.equal(f.api.list().count, 1);
+});
+
+test('Delete forever also removes the preview, the AI text and the record from every list', async t => {
+  const f = fixture(t), rec = f.add('private', 'video');
+  assert.equal((await f.api.quarantine([rec.id], 'tiny')).moved, 1);
+  const crypto = require('node:crypto');
+  const thumb = path.join(f.cfg.DATA_DIR, 'thumbnails', crypto.createHash('sha256').update(`${rec.id}:${rec.size}:${rec.filename}`).digest('hex') + '.jpg');
+  fs.mkdirSync(path.dirname(thumb), { recursive: true }); fs.writeFileSync(thumb, 'jpeg');
+  assert.equal((await f.api.purge([rec.id])).removed, 1);
+  assert.deepEqual(f.purged, ['private']);
+  assert.deepEqual(f.forgotten, ['video:private']);
+  assert.equal(fs.existsSync(thumb), false);
+});
+
+test('Delete forever on several items rewrites the index once for the whole batch', async t => {
+  const f = fixture(t), one = f.add('one', 'image', Buffer.alloc(20000, 7)), two = f.add('two', 'image', Buffer.alloc(20000, 8));
+  assert.equal((await f.api.quarantine([one.id, two.id], 'tiny')).moved, 2);
+  assert.equal((await f.api.purge([one.id, two.id])).removed, 2);
+  assert.deepEqual(f.purgeCalls, [['one', 'two']]);
 });

@@ -17,12 +17,16 @@ contextBridge.exposeInMainWorld('desktop', {
   copyFileLinks: (targets) => ipcRenderer.invoke('wb:copyFileLinks', targets),
   copyFiles: (targets) => ipcRenderer.invoke('wb:copyFiles', targets),
   setStartup: (enabled) => ipcRenderer.invoke('wb:setStartup', !!enabled),
+  getStartup: () => ipcRenderer.invoke('wb:getStartup'),
   restart: () => ipcRenderer.invoke('wb:restart'),
   checkUpdates: (quiet) => ipcRenderer.invoke('wb:checkUpdates', !!quiet),
   updateStatus: () => ipcRenderer.invoke('wb:updateStatus'),
   installUpdate: () => ipcRenderer.invoke('wb:installUpdate'),
   quit: () => ipcRenderer.invoke('wb:quit'),
-  migrate: (from) => ipcRenderer.invoke('wb:migrate', from),
+  // The shell imports only the copy it found itself; pass { force: true } to
+  // replace an archive that already has something in it.
+  migrate: (options) => ipcRenderer.invoke('wb:migrate', options && typeof options === 'object' ? { force: options.force === true } : undefined),
+  findOldInstall: () => ipcRenderer.invoke('wb:findOldInstall'),
   setAiKey: (key, provider) => ipcRenderer.invoke('wb:setAiKey', key, provider),
   hasAiKey: () => ipcRenderer.invoke('wb:hasAiKey'),
   copyDiagnostics: () => ipcRenderer.invoke('wb:copyDiagnostics'),

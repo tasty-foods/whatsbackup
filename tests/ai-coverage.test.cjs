@@ -29,7 +29,7 @@ function freshArchive() {
     rec('img1', 'image', 5 * KB, { caption: 'Delivered this morning' }), rec('img2', 'image', 5 * KB), rec('img3', 'image', 5 * KB), rec('img4', 'image', 500),
     rec('st1', 'sticker', 5 * KB),
     rec('vid1', 'video', 900 * KB), rec('vid2', 'video', 900 * KB),
-    rec('doc1', 'document', 40 * KB, { docName: 'Invoice 4021.pdf' }), rec('doc2', 'document', 40 * KB),
+    rec('doc1', 'document', 40 * KB, { docName: 'Invoice 4021.pdf' }), rec('doc2', 'document', 40 * KB, { mimetype: 'application/pdf' }),
     rec('aud1', 'voice', 30 * KB), rec('aud2', 'audio', 26 * KB * KB),
     rec('demo', 'image', 5 * KB, { sample: true }),
     rec('gone', 'image', 5 * KB),

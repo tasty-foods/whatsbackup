@@ -12,17 +12,42 @@ const cfg = require('./config');
 // Some WhatsApp image messages carry thumbnail bytes in the body; those are
 // never text and never go to search, transcripts or the AI.
 const readableBody = require('./content/message-text');
-const readableRows = (rows) => rows.map((row) => ({ ...row, body: readableBody(row.body) }));
+const readableRows = (rows) => rows.map((row) => (row.originalBody == null
+  ? { ...row, body: readableBody(row.body) }
+  : { ...row, body: readableBody(row.body), originalBody: readableBody(row.originalBody) }));
 
 let db = null;
 let ftsOk = false;
 
+// The last time the database refused a write, for the health line. A later
+// write that works clears `ok` back to true; the sentence stays as history.
+let lastError = '', lastErrorAt = 0, lastOkAt = 0;
+function noteFailure(e) { lastError = String((e && e.message) || e); lastErrorAt = Date.now(); }
+const health = () => ({ ok: lastErrorAt <= lastOkAt, lastError, lastErrorAt });
+
 function init() {
   if (db) return db;
-  fs.mkdirSync(cfg.DATA_DIR, { recursive: true });
-  db = new DatabaseSync(path.join(cfg.DATA_DIR, 'messages.db'));
+  // Built on a handle of its own and only kept once every step worked. A
+  // failure half way used to leave a half-set-up database behind that every
+  // later call was handed as if it were ready.
+  let opening = null;
+  try {
+    fs.mkdirSync(cfg.DATA_DIR, { recursive: true });
+    opening = new DatabaseSync(path.join(cfg.DATA_DIR, 'messages.db'));
+    setUp(opening);
+  } catch (e) {
+    try { if (opening) opening.close(); } catch (_) {}
+    ftsOk = false;
+    noteFailure(e);
+    throw e;
+  }
+  db = opening;
+  return db;
+}
+
+function setUp(db) {
+  db.exec('PRAGMA busy_timeout = 4000;');      // first, so the steps below wait for a lock instead of failing
   db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA busy_timeout = 4000;');
   db.exec(`CREATE TABLE IF NOT EXISTS messages(
     id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,
@@ -44,6 +69,9 @@ function init() {
   if (!cols.includes('edited')) db.exec('ALTER TABLE messages ADD COLUMN edited INTEGER DEFAULT 0');
   if (!cols.includes('revoked')) db.exec('ALTER TABLE messages ADD COLUMN revoked INTEGER DEFAULT 0');
   if (!cols.includes('media_id')) db.exec('ALTER TABLE messages ADD COLUMN media_id TEXT');
+  // What a message said before it was edited, and when the edit was seen.
+  if (!cols.includes('original_body')) db.exec('ALTER TABLE messages ADD COLUMN original_body TEXT');
+  if (!cols.includes('edited_at')) db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
 
   // Two indexes for the name healing that runs on every connect and every
   // chat-list sync. Without them each pass read every message: finding chats
@@ -102,16 +130,15 @@ function init() {
     db.exec(`CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF body ON messages BEGIN
       INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', old.rowid, old.body);
       INSERT INTO messages_fts(rowid, body) VALUES (new.rowid, new.body); END;`);
-    if (getMeta('fts_built') !== '1') {
+    if (readMeta(db, 'fts_built') !== '1') {
       db.exec(`INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');`);
-      setMeta('fts_built', '1');
+      writeMeta(db, 'fts_built', '1');
     }
     ftsOk = true;
   } catch (e) {
     ftsOk = false;
     console.warn('[messages] full-text index unavailable, falling back to plain search:', e.message);
   }
-  return db;
 }
 
 // For tests and tools that open a database of their own and want it released.
@@ -121,13 +148,15 @@ function close() {
   db = null; ftsOk = false; chatsCache = null; countsCache = null;
 }
 
-function getMeta(key) {
-  const r = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+function readMeta(handle, key) {
+  const r = handle.prepare('SELECT value FROM meta WHERE key = ?').get(key);
   return r ? r.value : null;
 }
-function setMeta(key, value) {
-  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
+function writeMeta(handle, key, value) {
+  handle.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(value));
 }
+const getMeta = (key) => readMeta(init(), key);
+const setMeta = (key, value) => writeMeta(init(), key, value);
 
 /* ---------------- chat list cache ----------------
    The dashboard asks for the chat list and the message counts every few
@@ -150,23 +179,47 @@ function addMessage(m) {
       m.author || null, m.authorName || null, m.type || 'chat', readableBody(m.body), m.mediaKind || null, m.mediaServe || null, m.mediaId || null
     );
     dirty();
+    lastOkAt = Date.now();
     return true;
-  } catch (e) { console.error('[messages] a message was not saved:', e.message); return false; }
+  } catch (e) { noteFailure(e); console.error('[messages] a message was not saved:', e.message); return false; }
 }
 
-// Batch insert inside one transaction (fast for history import).
-function addMany(list) {
-  init();
-  let n = 0;
+// A refusal that is about one row (a value of the wrong shape, a missing
+// field) and not about the database. Anything else SQLite reports - disk
+// full, I/O, a damaged or locked file - concerns every row.
+function aboutOneRow(e) {
+  if (!e || e.code !== 'ERR_SQLITE_ERROR') return true;                   // refused before it reached SQLite
+  const primary = Number(e.errcode) & 0xff;
+  if (primary) return [18, 19, 20, 25].includes(primary);                 // too big, constraint, mismatch, range
+  return /constraint|mismatch|too big|out of range/i.test(String(e.message || e.errstr || ''));
+}
+
+// Batch insert inside one transaction (fast for history import), told apart:
+// { saved, failed, fatal, error }. One row that cannot be stored no longer
+// costs the rest of the batch - it is skipped and counted. `fatal` means the
+// database itself refused (or nothing at all could be stored), so the caller
+// must not treat the batch as dealt with.
+function addManyDetailed(list) {
+  const rows = list || [];
+  const out = { saved: 0, failed: 0, fatal: false, error: '' };
+  try { init(); } catch (e) { return { saved: 0, failed: rows.length, fatal: true, error: String((e && e.message) || e) }; }
   const stmt = db.prepare(`INSERT OR IGNORE INTO messages
     (id, chat_id, chat_name, ts, from_me, author, author_name, type, body, media_kind, media_serve, media_id)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  db.exec('BEGIN');
   try {
-    for (const m of list) {
-      const r = stmt.run(m.id, m.chatId, m.chatName || null, m.ts, m.fromMe ? 1 : 0,
-        m.author || null, m.authorName || null, m.type || 'chat', readableBody(m.body), m.mediaKind || null, m.mediaServe || null, m.mediaId || null);
-      if (r.changes) n++;
+    db.exec('BEGIN');
+    for (const m of rows) {
+      try {
+        // An id that is not text would be read by SQLite as a set of named
+        // values and fail (or worse, bind the row's fields in the wrong places).
+        if (!m || typeof m.id !== 'string' || !m.id || typeof m.chatId !== 'string' || !m.chatId) throw new TypeError('a message without a usable id or chat');
+        const r = stmt.run(m.id, m.chatId, m.chatName || null, m.ts, m.fromMe ? 1 : 0,
+          m.author || null, m.authorName || null, m.type || 'chat', readableBody(m.body), m.mediaKind || null, m.mediaServe || null, m.mediaId || null);
+        if (r.changes) out.saved++;
+      } catch (e) {
+        if (!aboutOneRow(e)) throw e;
+        out.failed++; out.error = String((e && e.message) || e);
+      }
     }
     db.exec('COMMIT');
   } catch (e) {
@@ -174,17 +227,34 @@ function addMany(list) {
     // is counted. (The count from before the failure used to be returned and
     // added to "messages saved" although every row had just been undone.)
     try { db.exec('ROLLBACK'); } catch (_) {}
-    console.error(`[messages] a batch of ${list.length} messages was not saved:`, e.message);
-    n = 0;
+    out.saved = 0; out.failed = rows.length; out.fatal = true; out.error = String((e && e.message) || e);
   }
-  if (n) dirty();
-  return n;
+  if (rows.length && out.failed === rows.length) out.fatal = true;
+  if (out.failed) {
+    noteFailure(out.error);
+    console.error(out.fatal
+      ? `[messages] a batch of ${rows.length} messages was not saved:`
+      : `[messages] ${out.failed} of ${rows.length} messages in a batch could not be saved:`, out.error);
+  } else if (rows.length) lastOkAt = Date.now();
+  if (out.saved) dirty();
+  return out;
+}
+// How many of the batch were newly saved. Opening the database is still
+// allowed to throw here, as it always did.
+function addMany(list) {
+  init();
+  return addManyDetailed(list).saved;
 }
 
-// An edit replaces the words; the index follows through the trigger.
-function updateBody(id, body) {
+// An edit replaces the words; the index follows through the trigger. What the
+// message said first is kept beside it (only the first time: a second edit
+// must not overwrite the original with the first correction), and an "edit"
+// that changes nothing is ignored.
+function updateBody(id, body, at = Date.now()) {
   init();
-  const r = db.prepare('UPDATE messages SET body = ?, edited = 1 WHERE id = ?').run(readableBody(body), id);
+  const text = readableBody(body);
+  const r = db.prepare(`UPDATE messages SET original_body = COALESCE(original_body, body), body = ?, edited = 1, edited_at = ?
+    WHERE id = ? AND body IS NOT ?`).run(text, at || Date.now(), id, text);
   if (r.changes) dirty();
   return r.changes;
 }
@@ -203,6 +273,26 @@ function markRevoked(id) {
 function linkMedia(id, mediaKind, mediaServe, mediaId) {
   init();
   return db.prepare('UPDATE messages SET media_kind = ?, media_serve = ?, media_id = ? WHERE id = ?').run(mediaKind, mediaServe, mediaId || null, id).changes;
+}
+
+// The same for many at once: every transcript row that still has no file,
+// while the gallery holds one saved under the same message id, is given it.
+// One transaction; rows that already carry a file are left alone, so a second
+// run changes nothing.
+function relinkMedia(records) {
+  init();
+  const stmt = db.prepare('UPDATE messages SET media_kind = ?, media_serve = ?, media_id = ? WHERE id = ? AND media_serve IS NULL');
+  let n = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of records || []) {
+      if (!r || !r.id || !r.serve || (r.source && r.source !== 'whatsapp')) continue;
+      n += stmt.run(r.kind || null, r.serve, r.id, r.id).changes;
+    }
+    db.exec('COMMIT');
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} noteFailure(e); throw e; }
+  if (n) dirty();
+  return n;
 }
 
 // Each chat's newest message and how many it has. The count and the newest
@@ -227,7 +317,7 @@ function listChats() {
 
 const ROW_COLS = `id, chat_id AS chatId, chat_name AS chatName, ts, from_me AS fromMe,
            author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe,
-           media_id AS mediaId, edited, revoked`;
+           media_id AS mediaId, edited, revoked, original_body AS originalBody, edited_at AS editedAt`;
 
 // Most recent `limit` messages in a chat older than the cursor, returned
 // oldest-first. WhatsApp timestamps are whole seconds, so a burst of messages
@@ -238,7 +328,7 @@ function getThread(chatId, before, limit, beforeId) {
   const b = before || Number.MAX_SAFE_INTEGER;
   const rows = db.prepare(`
     SELECT ${ROW_COLS}
-    FROM messages WHERE chat_id = ? AND (ts < ? OR (ts = ? AND id < ?))
+    FROM messages WHERE chat_id = ? AND ts <= ? AND (ts < ? OR id < ?)
     ORDER BY ts DESC, id DESC LIMIT ?`).all(chatId, b, b, beforeId || '', limit || 200);
   rows.reverse();
   return readableRows(rows);
@@ -306,29 +396,43 @@ function ftsQuery(q, { mode = 'all' } = {}) {
   return words.map((w) => '"' + stem(w.replace(/"/g, '')) + '"*').join(mode === 'any' ? ' OR ' : ' AND ');
 }
 
-function search(q, limit, { chatId, mode = 'all' } = {}) {
+// `from`/`to` (ms, to exclusive) and `chatLike` (part of a chat's name) narrow
+// the search inside the query. Applied afterwards, they filtered only the
+// best-ranked rows of all time, and a match inside the range could be cut off
+// by the limit before it was ever looked at.
+function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
   init();
   const lim = limit || 200;
+  const narrow = (col) => {
+    const sql = [], args = [];
+    if (chatId) { sql.push(`AND ${col}chat_id = ?`); args.push(chatId); }
+    if (Number(from) > 0) { sql.push(`AND ${col}ts >= ?`); args.push(Number(from)); }
+    if (Number(to) > 0) { sql.push(`AND ${col}ts < ?`); args.push(Number(to)); }
+    if (chatLike) { sql.push(`AND ${col}chat_name LIKE ? ESCAPE '\\'`); args.push('%' + String(chatLike).replace(/[\\%_]/g, '\\$&') + '%'); }
+    return { sql: sql.join(' '), args };
+  };
   if (ftsOk) {
     const expr = ftsQuery(q, { mode });
     if (!expr) return [];
     try {
+      const f = narrow('m.');
       return readableRows(db.prepare(`
         SELECT m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
                m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe,
                snippet(messages_fts, 0, '[[', ']]', '…', 14) AS snippet, bm25(messages_fts) AS rank
         FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
-        WHERE messages_fts MATCH ? ${chatId ? 'AND m.chat_id = ?' : ''}
-        ORDER BY rank LIMIT ?`).all(...[expr, ...(chatId ? [chatId] : []), lim])).filter((row) => row.body);
+        WHERE messages_fts MATCH ? ${f.sql}
+        ORDER BY rank LIMIT ?`).all(expr, ...f.args, lim)).filter((row) => row.body);
     } catch (e) {
       // A query the tokenizer cannot parse falls through to the plain search.
     }
   }
+  const f = narrow('');
   return readableRows(db.prepare(`
     SELECT id, chat_id AS chatId, chat_name AS chatName, ts, from_me AS fromMe,
            author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe
-    FROM messages WHERE body LIKE ? AND body != '' ${chatId ? 'AND chat_id = ?' : ''}
-    ORDER BY ts DESC LIMIT ?`).all(...['%' + q + '%', ...(chatId ? [chatId] : []), lim])).filter((row) => row.body);
+    FROM messages WHERE body LIKE ? AND body != '' ${f.sql}
+    ORDER BY ts DESC LIMIT ?`).all('%' + q + '%', ...f.args, lim)).filter((row) => row.body);
 }
 
 // Asked for with every state poll, so it shares the chat list's cache rules.
@@ -462,6 +566,26 @@ function renameChat(chatId, name) {
   if (n) dirty();
   return n;
 }
+// Many chats at once, one statement prepared and one transaction for the lot:
+// [{ chatId, name }], [[chatId, name]], a Map or a plain object. Every row of
+// each chat ends up under its name; returns how many chats had rows changed.
+function retitleChats(pairs) {
+  const list = [];
+  const put = (id, name) => { if (id && name) list.push([String(id), String(name)]); };
+  if (Array.isArray(pairs)) { for (const p of pairs) { if (Array.isArray(p)) put(p[0], p[1]); else if (p) put(p.chatId || p.id, p.name); } }
+  else if (pairs && typeof pairs.forEach === 'function' && typeof pairs.get === 'function') pairs.forEach((name, id) => put(id, name));
+  else if (pairs && typeof pairs === 'object') for (const id of Object.keys(pairs)) put(id, pairs[id]);
+  if (!list.length) return 0;
+  const h = init(), stmt = h.prepare('UPDATE messages SET chat_name = ? WHERE chat_id = ? AND (chat_name IS NULL OR chat_name <> ?)');
+  let chats = 0;
+  h.exec('BEGIN');
+  try {
+    for (const [id, name] of list) if (stmt.run(name, id, name).changes) chats++;
+    h.exec('COMMIT');
+  } catch (e) { try { h.exec('ROLLBACK'); } catch (_) {} throw e; }
+  if (chats) dirty();
+  return chats;
+}
 
 // A chat's rows can disagree with each other: the name was found for some
 // messages and not for others, and the list shows whichever is newest. The
@@ -514,6 +638,30 @@ function upsertContacts(list) {
     }
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} }
+  return n;
+}
+// A lid id matched to its phone number. Only the number, the name and the lid
+// are written: going through upsertContacts reset the contact's four flags
+// (group, me, business, saved contact) to zero every time a mapping came in.
+function upsertLidMappings(rows) {
+  init();
+  const stmt = db.prepare(`INSERT INTO contacts (id, number, name, lid, updated_at) VALUES (?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET
+      number = COALESCE(NULLIF(excluded.number,''), contacts.number),
+      name = COALESCE(NULLIF(excluded.name,''), contacts.name),
+      lid = COALESCE(NULLIF(excluded.lid,''), contacts.lid),
+      updated_at = excluded.updated_at`);
+  const now = Date.now();
+  let n = 0;
+  db.exec('BEGIN');
+  try {
+    for (const c of rows || []) {
+      if (!c || !c.id) continue;
+      stmt.run(c.id, c.number || '', c.name || '', c.lid || '', now);
+      n++;
+    }
+    db.exec('COMMIT');
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} n = 0; }
   return n;
 }
 const allContacts = () => init().prepare('SELECT * FROM contacts').all();
@@ -579,16 +727,21 @@ function noteSynced(chatId, newestTs) {
 }
 
 // Which chats changed on WhatsApp's side since we last caught up with them.
+// Chats archived in WhatsApp are included: "archived" there only tidies the
+// chat list, messages and photos keep arriving, and leaving those chats out
+// meant whatever came in while the PC was off was never fetched. Open chats
+// still go first.
 function chatsNeedingSync(limit = 60) {
   init();
-  return db.prepare(`SELECT * FROM chats WHERE last_ts > synced_ts AND archived = 0 ORDER BY last_ts DESC LIMIT ?`).all(limit);
+  return db.prepare(`SELECT * FROM chats WHERE last_ts > synced_ts ORDER BY archived ASC, last_ts DESC LIMIT ?`).all(limit);
 }
 
-module.exports = { unknownChatIds, renameChat, retitleChat, refileSentMessages, bestNameFor, selfHealNames,
-  init, close, addMessage, addMany, updateBody, markRevoked, linkMedia, listChats, getThread, getNewer, around, windowFrom, getById,
+module.exports = { unknownChatIds, renameChat, retitleChat, retitleChats, renameChats: retitleChats, refileSentMessages, bestNameFor, selfHealNames,
+  init, close, health, addMessage, addMany, addManyDetailed, updateBody, markRevoked, linkMedia, relinkMedia,
+  listChats, getThread, getNewer, around, windowFrom, getById,
   search, ftsQuery, counts, allForExport,
   handle, digest, recentDigest, chatFingerprint, chatsWithText,
-  upsertContacts, allContacts, getContact, contactCount, searchContacts, fillAuthorNames,
+  upsertContacts, upsertLidMappings, allContacts, getContact, contactCount, searchContacts, fillAuthorNames,
   upsertChats, getChat, allChats, noteSynced, chatsNeedingSync,
   getMeta, setMeta, hasFts: () => ftsOk,
 };

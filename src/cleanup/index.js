@@ -124,7 +124,10 @@ function publicGroups(groups) {
     if (units.length < 2) return null;
     const keeper = units.find(unit => unit.records.length > 1) || units[0];
     const keep = keeper.records.find(rec => active.has(rec.id));
-    const removable = units.filter(unit => unit !== keeper && unit.records.length === 1).map(unit => item(unit.records[0], keep, { bytes: unit.size, duplicateHash: group.hash, exact: true }));
+    // The same file in another chat or from another source belongs to that
+    // conversation too: it is offered apart, never as a plain duplicate.
+    const home = rec => (rec.source || 'whatsapp') + '\0' + (rec.chat || '');
+    const removable = units.filter(unit => unit !== keeper && unit.records.length === 1).map(unit => item(unit.records[0], keep, { bytes: unit.size, duplicateHash: group.hash, exact: true, ...(home(unit.records[0]) !== home(keep) ? { elsewhere: true } : {}) }));
     return removable.length ? { hash: group.hash, keeper: item(keep), items: removable, copies: units.length, count: removable.length, bytes: removable.reduce((sum, rec) => sum + rec.bytes, 0) } : null;
   }).filter(Boolean);
 }
@@ -175,6 +178,7 @@ function stopExact() { scanController?.abort(); return { ok: true }; }
 
 const REASONS = {
   duplicate: { label: 'Exact duplicates', detail: 'The entire files matched in the last SHA-256 scan. Copies are rechecked before removal, and one independent copy is kept. Shared archive entries are protected.', sure: 'exact' },
+  'duplicate-elsewhere': { label: 'Same file in another chat or source', detail: 'The same file is also kept in another chat or source. Setting one aside removes it from this conversation - the other copy stays.', sure: 'optional' },
   tiny: { label: 'Small images', detail: 'Under 8 KB. These may be thumbnails or small originals; review before setting aside.', sure: 'optional' },
   iterations: { label: 'Earlier tries', detail: 'Pictures ChatGPT made for the same request, before the one it ended on. The last is kept.', sure: 'likely' },
   burst: { label: 'Near-identical shots', detail: 'Described the same way by the sorting, from the same chat, minutes apart. One is kept.', sure: 'likely' },
@@ -184,7 +188,7 @@ async function suggest() {
   const all = visible(), claimed = new Set(), groups = {};
   const put = (reason, rec, keep, extra) => { if (!claimed.has(rec.id)) { claimed.add(rec.id); (groups[reason] ||= []).push(item(rec, keep, extra)); } };
   for (const group of publicGroups(scannedGroups)) for (const rec of group.items) {
-    const original = store.get(rec.id); if (original) put('duplicate', original, store.get(group.keeper.id), { bytes: rec.bytes, duplicateHash: group.hash, exact: true });
+    const original = store.get(rec.id); if (original) put(rec.elsewhere ? 'duplicate-elsewhere' : 'duplicate', original, store.get(group.keeper.id), { bytes: rec.bytes, duplicateHash: group.hash, exact: true, ...(rec.elsewhere ? { elsewhere: true } : {}) });
   }
   for (const rec of all) if (['image', 'sticker'].includes(rec.kind) && rec.size > 0 && rec.size < TINY_BYTES) put('tiny', rec);
   const prompts = new Map();
@@ -203,6 +207,47 @@ async function suggest() {
     const items = groups[reason].sort((a, b) => b.ts - a.ts); return { reason, ...REASONS[reason], items, count: items.length, bytes: items.reduce((sum, rec) => sum + rec.bytes, 0) };
   });
   return { groups: out, totalBytes: out.reduce((sum, group) => sum + group.bytes, 0), totalCount: out.reduce((sum, group) => sum + group.count, 0), library: all.length, exactScan: exactStatus() };
+}
+
+const CLOUD_OFFLINE = 'The cloud folder is offline. Reconnect it so the cloud copy can be set aside too.';
+async function cloudReachable() { try { return (await fsp.stat(cfg.CLOUD_ROOT)).isDirectory(); } catch (_) { return false; } }
+// A cloud copy that was not set aside with the rest (set aside while the drive
+// was away, by an older version).
+async function leftInCloud(rec) {
+  if (!rec || !cfg.CLOUD_ROOT) return false;
+  let candidates = [];
+  try { const backup = require('../backup'); if (typeof backup.cloudPathsFor === 'function') candidates = backup.cloudPathsFor(rec) || []; } catch (_) {}
+  if (!candidates.length || !await cloudReachable()) return false;
+  for (const file of candidates) { try { if ((await fsp.stat(file)).isFile()) return true; } catch (_) {} }
+  return false;
+}
+// Deleted for good means nothing of it is left on this PC either: the record
+// loses its caption and is left out of every list, both thumbnail caches are
+// cleared and what the AI wrote about it is removed.
+const THUMB_SUFFIXES = ['', ':pdf', ':image', ':video', ':document'].flatMap(s => s ? [s, s + ':large'] : [s]);
+// The index is rewritten once for the whole batch (markPurgedAll), not once per item.
+function markPurgedAll(ids) {
+  if (!ids.length) return;
+  try { if (typeof store.markPurged === 'function') store.markPurged(ids); } catch (error) { console.warn('[cleanup] the deleted items are still listed in the index:', error.message); }
+}
+function forgetEverywhere(rec, id) {
+  if (!rec) return;
+  try {
+    const files = require('../content/files');
+    if (typeof files.dropThumbnails === 'function') files.dropThumbnails(rec);
+    else throw new Error('older content module');
+  } catch (_) {
+    // The same names content/files.js gives its thumbnails.
+    for (const suffix of THUMB_SUFFIXES) {
+      const name = crypto.createHash('sha256').update(`${rec.id}:${rec.size}:${rec.filename}${suffix}`).digest('hex') + '.jpg';
+      try { fs.rmSync(path.join(cfg.DATA_DIR || paths.DATA_DIR, 'thumbnails', name), { force: true }); } catch (_) {}
+    }
+  }
+  try { require('../imaging').dropThumbnail(id); } catch (_) {}
+  try {
+    const kind = rec.kind === 'video' ? 'video' : rec.kind === 'document' ? 'document' : (rec.kind === 'voice' || rec.kind === 'audio') ? 'audio' : 'image';
+    if (typeof ai.forget === 'function') ai.forget(kind, id);
+  } catch (_) {}
 }
 
 function readManifest() {
@@ -255,6 +300,9 @@ async function quarantine(ids, reason) {
   if (mutationBusy || scan.running) return { ok: false, moved: 0, failed: [], error: 'Finish or stop the duplicate scan/current cleanup action first.' };
   mutationBusy = true;
   const selected = new Set(ids || []), done = [], failed = [], protectedIds = new Set(), records = visible();
+  // With the cloud drive away its copies cannot be found, so only the local
+  // file would be set aside and the cloud copy would outlive "Delete forever".
+  const cloudAway = !!cfg.CLOUD_ROOT && !(await cloudReachable());
   try {
     for (const group of scannedGroups) {
       if (!group.units.some(unit => unit.records.some(rec => selected.has(rec.id)))) continue;
@@ -276,6 +324,7 @@ async function quarantine(ids, reason) {
       try {
         if (!rec || store.hiddenIds().has(id)) throw new Error('This item is missing or already set aside.');
         if (protectedIds.has(id)) throw new Error('This is the last verified active copy. Keep it, or restore another copy first.');
+        if (cloudAway) throw new Error(CLOUD_OFFLINE);
         const key = area(rec) + '\0' + canonical(rec.filename);
         if (records.some(other => other.id !== id && area(other) + '\0' + canonical(other.filename) === key)) throw new Error('This physical file is shared by several archive entries and is protected.');
         const files = await filePaths(rec);
@@ -351,7 +400,7 @@ function list() {
 }
 async function purge(ids) {
   if (mutationBusy || scan.running) return { ok: false, removed: 0, failed: [], error: 'Finish the current duplicate scan/cleanup action first.' };
-  mutationBusy = true; const rows = readManifest(); let removed = 0; const failed = [];
+  mutationBusy = true; const rows = readManifest(); let removed = 0; const failed = [], purged = [];
   try {
     for (const id of [...new Set(ids || [])]) {
       const entry = rows.get(id);
@@ -367,12 +416,15 @@ async function purge(ids) {
           if (file.hash && await hashAt({ file: location }, { force: true }) !== file.hash) throw new Error('A set-aside file changed. Restore/review it instead of deleting it.');
         }
         if (entry.duplicateHash && !await activeCopy(entry.duplicateHash, new Set(), payloadFiles(entry)[0]?.bytes)) throw new Error('The kept copy is no longer available. Restore this copy instead of deleting it.');
+        const rec = store.get(id);
+        if (await leftInCloud(rec)) throw new Error('A cloud copy still exists. Restore this item and set it aside again.');
         for (const file of files) await fsp.unlink(payloadPath(file.storedName)).catch(error => { if (error.code !== 'ENOENT') throw error; });
-        await appendManifest({ op: 'purge', id, at: Date.now() }); removed++;
+        await appendManifest({ op: 'purge', id, at: Date.now() }); removed++; purged.push(id);
+        forgetEverywhere(rec, id);
       } catch (error) { failed.push({ id, error: error.message }); }
     }
     return { ok: true, removed, failed };
-  } finally { mutationBusy = false; }
+  } finally { markPurgedAll(purged); mutationBusy = false; }
 }
 module.exports = { suggest, quarantine, restore, list, purge, scanExact, exactStatus, stopExact, REASONS, QUARANTINE_DIR };
 }

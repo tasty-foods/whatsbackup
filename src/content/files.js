@@ -31,7 +31,7 @@ function lane(timeout) {
     const current = new Worker(path.join(__dirname, 'worker.js'));
     current.on('message', message => {
       if (worker === current && active?.id === message.id) {
-        finish(message.error ? new Error(message.error) : null, message.result);
+        finish(message.error ? Object.assign(new Error(message.error), message.code ? { code: message.code } : {}) : null, message.result);
       }
     });
     current.on('error', error => retire(current, error));
@@ -55,7 +55,7 @@ function lane(timeout) {
       worker ||= spawn();
       const current = worker;
       current.ref();
-      active.timer = setTimeout(() => retire(current, new Error('File reading timed out. Make cloud files available offline and retry.')), timeout);
+      active.timer = setTimeout(() => retire(current, Object.assign(new Error('File reading timed out. Make cloud files available offline and retry.'), { code: 'FILE_UNAVAILABLE' })), timeout);
       current.postMessage({ ...active.task, id: active.id });
     } catch (error) {
       if (worker) retire(worker, error); else finish(error);
@@ -65,6 +65,9 @@ function lane(timeout) {
 }
 const indexing = lane(120000), thumbs = lane(20000);
 const documentCards = lane(30000), documentReader = lane(60000);
+// Video posters have a lane of their own: a slow clip on the cloud drive must
+// not hold up the photo thumbnails behind it.
+const posters = lane(30000);
 const dirsFor = rec => require('../backup').pathsFor(rec).map(file => path.dirname(file));
 const thumbnailPath = (rec, suffix = '') => path.join(cfg.DATA_DIR, 'thumbnails', crypto.createHash('sha256').update(`${rec.id}:${rec.size}:${rec.filename}${suffix}`).digest('hex') + '.jpg');
 const extract = (rec, options = {}) => { const s = settings.read(); return indexing({ ...rec, dirs: dirsFor(rec), frames: s.aiVideoFrames, pages: s.aiDocumentPages, ocrPages: s.aiOcrPages, poster: rec.kind === 'video' ? thumbnailPath(rec) : null, ...options }); };
@@ -73,11 +76,44 @@ async function thumbnail(rec, large = false) {
   const format = rec.kind === 'document' ? PreviewFormat.of(rec) : null;
   const destination = thumbnailPath(rec, format ? ':' + format + (large ? ':large' : '') : '');
   try { await fs.access(destination); return destination; } catch (_) {}
-  if (rec.kind === 'video') return null;
+  if (rec.kind === 'video') return poster(rec, destination);
   const run = large ? documentReader : format ? documentCards : thumbs;
   if (!pending.has(destination)) pending.set(destination, run({ action: 'thumbnail', filename: rec.filename, dirs: dirsFor(rec), destination, format,
     extension: format ? PreviewFormat.extension(rec) : null, edge: large ? 2000 : undefined }).finally(() => pending.delete(destination)));
   return pending.get(destination);
+}
+
+// A clip that could not be decoded is not tried again on every view for a
+// day. One that could not be reached (the drive offline) is tried again next
+// time. Either way the caller falls back to its own way of making a poster.
+const POSTER_RETRY_MS = 24 * 3600 * 1000;
+const posterFailed = new Map();
+function poster(rec, destination) {
+  const key = rec.id + ':' + (rec.size || 0);
+  const at = posterFailed.get(key);
+  if (at && Date.now() - at < POSTER_RETRY_MS) return Promise.resolve(null);
+  if (!pending.has(destination)) pending.set(destination, posters({ action: 'thumbnail', filename: rec.filename, dirs: dirsFor(rec), destination, format: 'video' })
+    .then(file => { posterFailed.delete(key); return file; }, error => {
+      if (!['MISSING', 'FILE_UNAVAILABLE'].includes(error && error.code)) {
+        if (posterFailed.size >= 2000) posterFailed.delete(posterFailed.keys().next().value);
+        posterFailed.set(key, Date.now());
+      }
+      return null;
+    })
+    .finally(() => pending.delete(destination)));
+  return pending.get(destination);
+}
+
+// Every cached picture of a record, in each size and preview kind, so a file
+// deleted for ever leaves no thumbnail behind.
+const FORMATS = ['pdf', 'sheet', 'text', 'image', 'video', 'audio', 'file'];
+async function dropThumbnails(rec) {
+  const suffixes = ['', ...FORMATS.flatMap(f => [':' + f, ':' + f + ':large'])];
+  let removed = 0;
+  for (const suffix of suffixes) {
+    try { await fs.rm(thumbnailPath(rec, suffix)); removed++; } catch (_) {}
+  }
+  return removed;
 }
 
 // The grid keeps only small excerpts. Opening a file gets its own reader so it
@@ -100,4 +136,4 @@ async function documentPreview(rec, compact) {
   }
   return pending.get(key);
 }
-module.exports = { extract, thumbnail, documentPreview, dirsFor };
+module.exports = { extract, thumbnail, documentPreview, dirsFor, thumbnailPath, dropThumbnails };

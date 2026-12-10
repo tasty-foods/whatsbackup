@@ -19,19 +19,25 @@ const cfg = require('./config');
 const store = require('./store');
 
 const PROBE_TTL_MS = 30 * 1000;       // how often to re-check that the drive is there
-const EXIST_TTL_MS = 120 * 1000;      // how long a "yes, it is on the cloud" answer is trusted
+// A "yes, it is on the cloud" is trusted until the next full sweep has looked
+// again; a "no" only briefly, so a copy that has just arrived is seen soon.
+const POSITIVE_TTL_MS = 35 * 60 * 1000;
+const NEGATIVE_TTL_MS = 120 * 1000;
+const STATUS_LANES = 8;               // records checked at once by a status read
 const NUDGE_DELAY_MS = 20 * 1000;     // captures come in bursts; one sweep after the burst
 const SWEEP_EVERY_MS = 30 * 60 * 1000;
 
 const state = {
   running: false,
   startedAt: null, finishedAt: null,
+  done: 0, total: 0,
   copied: 0, failed: 0, bytes: 0,
   lastError: null,
   lastSweepAt: null,
 };
 let probe = { at: 0, available: false };
-const known = new Map();              // id -> { on: boolean, at: ms }
+const known = new Map();              // id -> { on: boolean, at: ms, file, size } - file and size of a verified copy
+let reconnectedAt = 0;                // when the drive last came back; "yes" answers from before are checked again
 let nudgeTimer = null;
 let periodic = null;
 const arrivals = new Set();
@@ -74,6 +80,7 @@ async function available() {
   if (Date.now() - probe.at < PROBE_TTL_MS) return probe.available;
   let ok = false;
   try { ok = (await fs.promises.stat(cfg.CLOUD_ROOT)).isDirectory(); } catch (_) { ok = false; }
+  if (ok && !probe.available) reconnectedAt = Date.now();
   probe = { at: Date.now(), available: ok };
   return ok;
 }
@@ -88,19 +95,38 @@ async function expectedSize(rec) {
   return rec.size || 0;
 }
 
-async function onCloud(rec) {
+const notThere = (e) => !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
+
+// `fresh` asks the folder again whatever is remembered (a sweep does that).
+// A drive that answers with errors, or has gone away, is no answer: the last
+// one stands rather than every file turning into "only on this PC".
+async function onCloud(rec, { fresh = false } = {}) {
   const hit = known.get(rec.id);
-  if (hit && Date.now() - hit.at < EXIST_TTL_MS) return hit.on;
-  let on = false;
-  for (const p of cloudPathsFor(rec)) {
-    try {
-      const file = await fs.promises.stat(p);
-      const want = await expectedSize(rec);
-      on = file.isFile() && file.size > 0 && (!want || file.size === want);
-      if (on) break;
-    } catch (_) { on = false; }
+  if (hit && !fresh) {
+    const age = Date.now() - hit.at;
+    if (hit.on ? age < POSITIVE_TTL_MS && hit.at >= reconnectedAt : age < NEGATIVE_TTL_MS) return hit.on;
+    // A copy verified before is looked at once more: same size, still there.
+    if (hit.on && hit.file && hit.size) {
+      try {
+        const st = await fs.promises.stat(hit.file);
+        if (st.isFile() && st.size === hit.size) { known.set(rec.id, { ...hit, at: Date.now() }); return true; }
+      } catch (e) { if (!notThere(e)) return hit.on; }
+    }
   }
-  known.set(rec.id, { on, at: Date.now() });
+  let on = false, file = null, size = 0, tried = 0, unsure = 0;
+  for (const p of cloudPathsFor(rec)) {
+    tried++;
+    let st;
+    try { st = await fs.promises.stat(p); } catch (e) { if (!notThere(e)) unsure++; continue; }
+    const want = await expectedSize(rec);
+    if (st.isFile() && st.size > 0 && (!want || st.size === want)) { on = true; file = p; size = st.size; break; }
+  }
+  if (!on && tried && unsure === tried) return hit ? hit.on : false;
+  if (!on && hit && hit.on) {
+    probe.at = 0;
+    if (!await available()) return true;            // the drive went away, the copy did not
+  }
+  known.set(rec.id, { on, at: Date.now(), file, size });
   return on;
 }
 
@@ -120,10 +146,19 @@ async function readStatus({ ids = true } = {}) {
   const avail = await available();
   const hidden = store.hiddenIds();
   const recs = store.listRecords({}).filter((r) => !hidden.has(r.id) && !r.sample);
+  // A few records at a time rather than one after another: each answer may
+  // wait on the cloud drive.
+  const answers = new Array(recs.length);
+  if (configured && avail) {
+    let next = 0;
+    const lane = async () => { while (next < recs.length) { const i = next++; answers[i] = await onCloud(recs[i]); } };
+    await Promise.all(Array.from({ length: Math.min(STATUS_LANES, recs.length) }, lane));
+  }
   const byKind = {};
   const onlyHere = [];
-  let on = 0;
-  for (const r of recs) {
+  let on = 0, unknown = 0;
+  for (let i = 0; i < recs.length; i++) {
+    const r = recs[i];
     const k = r.kind === 'sticker' ? 'image' : (r.kind === 'image' || r.kind === 'video') ? r.kind : 'file';
     byKind[k] = byKind[k] || { total: 0, onCloud: 0 };
     byKind[k].total++;
@@ -131,13 +166,19 @@ async function readStatus({ ids = true } = {}) {
     // with one configured but away, the last known answers stand — however
     // old. Asking a drive that is not there answered "no" for every file, so
     // two minutes after it dropped off the whole library read as not backed
-    // up, and stayed so for a while after it came back.
-    const here = configured && (avail ? await onCloud(r) : lastKnown(r));
+    // up, and stayed so for a while after it came back. A record never
+    // checked while the drive was there (after a restart, say) is "not
+    // checked yet", not "only on this PC".
+    let here;
+    if (!configured) here = false;
+    else if (avail) here = answers[i];
+    else if (known.has(r.id)) here = lastKnown(r);
+    else { unknown++; byKind[k].unknown = (byKind[k].unknown || 0) + 1; continue; }
     if (here) { on++; byKind[k].onCloud++; } else onlyHere.push(r.id);
   }
   return {
     configured, available: avail, root: cfg.CLOUD_ROOT || null,
-    total: recs.length, onCloud: on, onlyHere: recs.length - on,
+    total: recs.length, onCloud: on, onlyHere: recs.length - on - unknown, unknown,
     byKind,
     onlyHereIds: ids ? onlyHere : undefined,
     sweep: { ...state },
@@ -156,19 +197,23 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
   try {
     if (!await available()) return { ok: false, error: 'cloud folder not reachable' };
     started = true;
-    if (ids) for (const id of ids) known.delete(id);
-    else known.clear();
+    // Every record is asked again as it is visited (not wiped up front: a
+    // sweep cut short by the drive leaving would leave the rest unknown).
     state.startedAt = Date.now(); state.finishedAt = null;
     state.copied = 0; state.failed = 0; state.bytes = 0; state.lastError = null;
     const hidden = store.hiddenIds();
-    const recs = ids ? [...ids].map(id => store.get(id)) : store.listRecords({});
+    const recs = (ids ? [...ids].map(id => store.get(id)) : store.listRecords({})).filter(r => r && !r.sample && !hidden.has(r.id));
+    state.done = 0; state.total = recs.length;
     let i = 0;
     for (const r of recs) {
-      if (!r || r.sample || hidden.has(r.id)) continue;
-      if (await onCloud(r)) continue;
+      state.done++;
+      if (await onCloud(r, { fresh: true })) continue;
       const src = await localPathFor(r);
       const dst = cloudPathFor(r);
       if (!src || !dst) {
+        // The file may be missing only because the drive just went away.
+        probe.at = 0;
+        if (!await available()) break;
         state.failed++; state.lastError = 'An original file is missing. Check your media folder.';
         continue;
       }
@@ -183,7 +228,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         await fs.promises.rename(temporary, dst);
         state.copied++;
         try { state.bytes += (await fs.promises.stat(dst)).size; } catch (_) {}
-        known.set(r.id, { on: true, at: Date.now() });
+        known.set(r.id, { on: true, at: Date.now(), file: dst, size: want });
       } catch (e) {
         try { await fs.promises.rm(temporary, { force: true }); } catch (_) {}
         state.failed++; state.lastError = e.message;
@@ -211,7 +256,10 @@ function scheduleNudge() {
   nudgeTimer = setTimeout(() => {
     nudgeTimer = null;
     if (state.running) return; // the running sweep schedules these files afterward
-    const ids = pendingImportSweep ? null : new Set(arrivals);
+    // An import that did not say what it saved: only the records never
+    // checked are looked at, not the whole library again.
+    const ids = new Set(arrivals);
+    if (pendingImportSweep) for (const r of store.listRecords({})) if (!known.has(r.id)) ids.add(r.id);
     const reason = pendingImportSweep ? 'imported items' : 'new items';
     pendingImportSweep = false;
     arrivals.clear();
@@ -236,4 +284,8 @@ function init() {
   if (periodic.unref) periodic.unref();
 }
 
-module.exports = { init, status, sweep, nudge, onCloud, available, cloudPathFor, cloudPathsFor, pathsFor, existingCloudPathFor, localPathFor, statusBusy:()=>state.running };
+// How a sweep is getting on, without walking the library.
+const progress = () => ({ running: state.running, done: state.done, total: state.total, startedAt: state.startedAt,
+  finishedAt: state.finishedAt, copied: state.copied, failed: state.failed, bytes: state.bytes, lastError: state.lastError });
+
+module.exports = { init, status, progress, sweep, nudge, onCloud, available, cloudPathFor, cloudPathsFor, pathsFor, existingCloudPathFor, localPathFor, statusBusy:()=>state.running };

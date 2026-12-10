@@ -9,13 +9,26 @@ function visualLabel(value) {
 }
 function frameLabels(value, allowed) {
   if (!Array.isArray(value)) throw new Error('The AI did not describe the sampled video frames. Retry this file.');
-  const times = new Set(allowed), seen = new Set();
+  // A model may answer 2 for the frame sent as 2.3, or "4.6" as text. Each
+  // answer is moved to the nearest timestamp that was really sent, but only
+  // when it is close: within half a second, or half the smallest gap between
+  // samples. Anything further away is an invented moment and is dropped.
+  const times = [...new Set((Array.isArray(allowed) ? allowed : []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+  let gap = Infinity;
+  for (let i = 1; i < times.length; i++) gap = Math.min(gap, times[i] - times[i - 1]);
+  const tolerance = Math.max(0.5, Number.isFinite(gap) ? gap / 2 : 0);
+  const seen = new Set();
   const frames = [];
   for (const row of value) {
-    if (!row || !times.has(row.seconds) || seen.has(row.seconds)) continue;
+    if (!row || row.seconds === null || row.seconds === '' || typeof row.seconds === 'boolean') continue;
+    const said = Number(row.seconds);
+    if (!Number.isFinite(said)) continue;
+    let at = null, best = Infinity;
+    for (const t of times) { const d = Math.abs(t - said); if (d < best) { best = d; at = t; } }
+    if (at === null || best > tolerance || seen.has(at)) continue;
     const description = text(row.description, 3000);
     if (!description) continue;
-    seen.add(row.seconds); frames.push({ seconds: row.seconds, description });
+    seen.add(at); frames.push({ seconds: at, description });
   }
   if (!frames.length) throw new Error('The AI returned no descriptions at the supplied video timestamps. Retry this file.');
   return frames.sort((a, b) => a.seconds - b.seconds);

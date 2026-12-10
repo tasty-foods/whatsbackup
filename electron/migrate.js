@@ -81,11 +81,10 @@ function describe(dir) {
   };
 }
 
+// Only the app's own folder is looked at. A developer copy elsewhere on the PC
+// is not an earlier installation of this one and must never be offered.
 function findOldInstall(appRoot) {
-  const candidates = [
-    appRoot,
-    path.join(process.env.USERPROFILE || '', 'Projects', 'pcloud whatsapp'),
-  ];
+  const candidates = [appRoot];
   for (const c of candidates) {
     if (!c) continue;
     try { if (!fs.existsSync(c)) continue; } catch (_) { continue; }
@@ -110,9 +109,39 @@ function robocopy(from, to, onProgress, label) {
   });
 }
 
-async function run(from, home, onProgress = () => {}) {
+// What this installation already holds. An import copies the old archive on
+// top of it, so anything here must not be replaced without an explicit yes.
+function existingArchive(home) {
+  const data = path.join(home, 'data');
+  return {
+    records: countLines(path.join(data, 'index.ndjson')),
+    messages: countMessages(path.join(data, 'messages.db')),
+  };
+}
+
+// null when importing is safe, otherwise the answer to give instead of
+// importing: nothing is touched until the owner confirms with { force: true }.
+function needsConfirm(old, home) {
+  const existing = existingArchive(home);
+  if (!existing.records && !existing.messages) return null;
+  const incoming = { records: old ? old.records || 0 : 0, messages: old ? old.messages || 0 : 0 };
+  return {
+    ok: false,
+    needsConfirm: true,
+    existing,
+    incoming,
+    message: `This PC already has an archive (${existing.records} gallery entries, ${existing.messages} messages). Importing would replace it with the older copy (${incoming.records} gallery entries, ${incoming.messages} messages). Nothing was changed.`,
+  };
+}
+
+async function run(from, home, onProgress = () => {}, opts = {}) {
   const src = describe(from);
   if (!src) return { ok: false, message: 'That folder does not look like a previous installation.' };
+  const force = !!(opts && opts.force === true);
+  if (!force) {
+    const held = needsConfirm(src, home);
+    if (held) return held;
+  }
 
   if (await probePort(src.port)) {
     return {
@@ -126,6 +155,18 @@ async function run(from, home, onProgress = () => {}) {
     data: path.join(home, 'data'),
     images: path.join(home, 'media', 'images'),
   };
+
+  // Replacing an archive that has something in it: keep a full copy first, and
+  // stop if that copy cannot be made.
+  const existing = existingArchive(home);
+  if (force && (existing.records || existing.messages)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const kept = path.join(home, 'data.before-import-' + stamp);
+    const saved = await robocopy(targets.data, kept, onProgress, 'backup');
+    if (!saved || saved.ok === false) {
+      return { ok: false, message: 'Could not keep a copy of the current archive first, so nothing was imported.' };
+    }
+  }
 
   const steps = [];
   if (src.hasSession) {
@@ -179,4 +220,4 @@ async function run(from, home, onProgress = () => {}) {
   };
 }
 
-module.exports = { findOldInstall, run, describe };
+module.exports = { findOldInstall, run, describe, needsConfirm, robocopy };
