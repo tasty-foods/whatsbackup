@@ -52,6 +52,14 @@ svg { width:19px; height:19px; flex:none; }
 .workspace-top-actions .update-btn { font-size:12px; padding:9px 10px; margin:0; }
 .workspace-top-actions .update-btn[aria-busy=true] { cursor:progress; }
 #version-line { overflow-wrap:anywhere; }
+.release-history { padding:0 var(--ui-space) 36px; max-width:890px; }
+.release-history article { display:grid; grid-template-columns:7.5rem minmax(0,1fr); align-items:baseline; gap:20px; padding:22px 0; border-bottom:1px solid var(--line); }
+.release-history .release-version { margin:0; font-size:13px; font-weight:600; color:var(--accent); }
+.release-history h2 { margin:0 0 6px; font-size:18px; font-weight:600; line-height:1.35; }
+.release-history p,.release-history ul { margin:0; color:var(--text-dim); }
+.release-history ul { padding-left:18px; }
+.release-history li + li { margin-top:5px; }
+@media (max-width:700px) { .release-history article { grid-template-columns:1fr; gap:5px; padding:17px 0; } }
 .workspace-status .cloud { font-size:11px; padding:5px 9px; flex:none; }
 .workspace-status { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:0 var(--ui-space) 23px; border-bottom:1px solid var(--line); }
 .workspace-status .sub { font-size:12px; line-height:1.5; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -339,9 +347,7 @@ html[data-reduce-motion=true] *,html[data-reduce-motion=true] *::before,html[dat
 .workspace-nav,.sidebar-links { gap:2px; }
 .workspace-nav button,.sidebar-links button { min-height:38px; padding:8px 12px; }
 .app-sidebar,.chatlist,.thread-body,#settings .modal-body,#settings .settabs,.lb-meta,.albumbar,.tagbar { scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
-/* With the labels hidden at this width, a button made of two text spans
-   (Documents & files) was left with nothing to show. */
-@media(max-width:700px) { .workspace-nav button > span[aria-hidden="true"] { display:inline; font-size:17px; } .workspace-nav button,.sidebar-links button { padding:10px 6px; } }
+@media(max-width:700px) { .workspace-nav button,.sidebar-links button { padding:10px 6px; } }
 @media(max-width:940px) { .workspace-nav button,.sidebar-links button { padding-inline:9px; } }
 /* The strength choice shows its whole label. */
 .ai-model-strength select { width:auto; min-width:235px; max-width:100%; }
@@ -486,8 +492,7 @@ html .gsearch input { min-height:40px; padding:8px 14px; font-size:15px; border-
 .sidebar-version > span { font-size:11px; line-height:1.3; }
 .verbadge { white-space:nowrap; border-radius:4px; font-size:11px; font-weight:600; padding:2px 7px; margin-left:0; }
 /* Icons for the controls that were drawn with text characters. */
-#nav-documents > span[aria-hidden="true"],.nav-tools > summary > span[aria-hidden="true"],.quit-button::before,.layout-switch button::before { content:''; display:inline-block; flex:none; width:18px; height:18px; font-size:0; color:inherit; background:currentColor; -webkit-mask:var(--icon) center / contain no-repeat; mask:var(--icon) center / contain no-repeat; }
-#nav-documents > span[aria-hidden="true"] { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z'/%3E%3Cpath d='M14 3v5h5M9 13h6M9 17h4'/%3E%3C/svg%3E"); }
+.nav-tools > summary > span[aria-hidden="true"],.quit-button::before,.layout-switch button::before { content:''; display:inline-block; flex:none; width:18px; height:18px; font-size:0; color:inherit; background:currentColor; -webkit-mask:var(--icon) center / contain no-repeat; mask:var(--icon) center / contain no-repeat; }
 .nav-tools > summary > span[aria-hidden="true"] { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black'%3E%3Ccircle cx='5' cy='12' r='1.6'/%3E%3Ccircle cx='12' cy='12' r='1.6'/%3E%3Ccircle cx='19' cy='12' r='1.6'/%3E%3C/svg%3E"); }
 .quit-button { font-size:0; width:28px; height:28px; display:grid; place-items:center; border-radius:var(--r-control); }
 .quit-button:hover { background:var(--panel2); color:var(--bad); }

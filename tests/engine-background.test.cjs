@@ -35,6 +35,7 @@ test('live captures check only newly saved cloud copies, while a manual sweep st
   const backup = fixture('backup.js', {
     './config': cfg,
     './store': { get: id => records.get(id), hiddenIds: () => new Set(), listRecords: () => { archiveScans++; return [...records.values()]; } },
+    './cloud-catalog': { pathFor: rec => rec.cloudFile || null },
     './storage-layout': { cloudRelative: rec => path.join('Images', rec.filename) },
     fs: { promises: {
       async stat(file) {

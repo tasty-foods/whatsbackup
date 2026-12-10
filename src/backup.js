@@ -50,13 +50,112 @@ const log = (...a) => console.log('[backup]', ...a);
 // drive is away at startup and would then point at the wrong place.
 function cloudPathFor(rec) {
   if (!cfg.CLOUD_ROOT) return null;
-  return path.join(cfg.CLOUD_ROOT, require('./storage-layout').cloudRelative(rec, cfg.CLOUD_LAYOUT || 'flat'));
+  const held = require('./cloud-catalog').pathFor(rec);
+  return path.join(cfg.CLOUD_ROOT, held || require('./storage-layout').cloudRelative(rec, cfg.CLOUD_LAYOUT || 'flat'));
 }
 
 function cloudPathsFor(rec) {
   if (!cfg.CLOUD_ROOT) return [];
   const layout = require('./storage-layout');
-  return [...new Set([cloudPathFor(rec), path.join(cfg.CLOUD_ROOT, layout.cloudRelative(rec, 'source-date')), path.join(cfg.CLOUD_ROOT, layout.cloudRelative(rec, 'flat'))])];
+  const held = require('./cloud-catalog').pathFor(rec);
+  const legacy = cfg.CLOUD_LAYOUT === 'source-date' ? ['source-date', 'flat'] : ['flat', 'source-date'];
+  return [...new Set([held, ...legacy.map(name => layout.cloudRelative(rec, name))].filter(Boolean).map(rel => path.join(cfg.CLOUD_ROOT, rel)))];
+}
+
+function newCloudRelative(rec) {
+  const layout = cfg.CLOUD_LAYOUT || 'flat';
+  const evidence = layout === 'content' ? require('./cloud-catalog').evidence(rec) : undefined;
+  return require('./storage-layout').cloudRelative(rec, layout, evidence);
+}
+
+// A content title may coincide with someone else's file. Exclusively create
+// the copy, or adopt a previous interrupted copy only if every byte matches.
+async function copyContent(rec, source) {
+  const catalog = require('./cloud-catalog');
+  const relative = newCloudRelative(rec), destination = path.join(cfg.CLOUD_ROOT, relative);
+  const { hashFile, prepareParent } = require('./cloud-io');
+  await prepareParent(cfg.CLOUD_ROOT, destination);
+  const before = await fs.promises.stat(source);
+  if (!before.isFile() || !before.size) throw Error('The original is empty or unavailable.');
+  let created = true;
+  try {
+    await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    created = false;
+    const existing = await fs.promises.lstat(destination);
+    if (!existing.isFile() || existing.size !== before.size || await hashFile(source) !== await hashFile(destination)) {
+      throw Error('Another file already uses this cloud name. Both originals were kept.');
+    }
+  }
+  const after = await fs.promises.stat(source), copied = await fs.promises.stat(destination);
+  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || copied.size !== before.size) throw Error('The source changed during copying. Both files were kept.');
+  catalog.remember([rec.id], relative, created);
+  if (relative !== newCloudRelative(rec)) labelReady(rec.id);
+  return { file: destination, size: copied.size };
+}
+
+// A saved description arrived after an automatically named copy. Work only
+// on that item. Both halves of the rename survive drive loss or a restart.
+async function refineContent(rec) {
+  const catalog = require('./cloud-catalog'), { prepareParent, inside, hashFile } = require('./cloud-io');
+  let row = catalog.row(rec.id);
+  if (!row?.automatic) return;
+  const root = await fs.promises.realpath(cfg.CLOUD_ROOT), dirty = row.dirty;
+  let checkedPrevious;
+  async function original(relative) {
+    const file = path.join(cfg.CLOUD_ROOT, relative);
+    if (!(await fs.promises.lstat(file)).isFile() || !inside(root, await fs.promises.realpath(file))) {
+      throw Error('The cloud copy is no longer in the selected folder.');
+    }
+    return file;
+  }
+  if (!row.previous_path) {
+    const next = row.next_path || newCloudRelative(rec);
+    if (!path.relative(next,row.relative_path) || catalog.shared(row.relative_path, rec.id) || catalog.shared(next, rec.id)) {
+      catalog.finish(rec.id, dirty); return;
+    }
+    const src = await original(row.relative_path), dst = path.join(cfg.CLOUD_ROOT, next);
+    await prepareParent(cfg.CLOUD_ROOT,dst);
+    const digest = row.digest || await hashFile(src);
+    if (!row.next_path) catalog.stage(rec.id,next,digest);
+    try {
+      const times = await fs.promises.stat(src);
+      await fs.promises.copyFile(src,dst,fs.constants.COPYFILE_EXCL);
+      catalog.own(rec.id);
+      await fs.promises.utimes(dst,times.atime,times.mtime);
+    }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (!row.next_owned) {
+        catalog.finish(rec.id,dirty);
+        throw Error('Another file already uses the proposed name. Both files were kept.');
+      }
+    }
+    if (await hashFile(await original(next)) !== digest || await hashFile(src) !== digest) {
+      throw Error('The cloud copy changed while being named. Both files were kept.');
+    }
+    checkedPrevious = src;
+    catalog.commit(rec.id);
+    row = catalog.row(rec.id);
+  }
+  let previous;
+  try { previous = checkedPrevious || await original(row.previous_path); }
+  catch (error) { if (!notThere(error)) throw error; }
+  if (previous) {
+    const current = path.join(cfg.CLOUD_ROOT,row.relative_path);
+    if (!path.relative(await fs.promises.realpath(previous),await fs.promises.realpath(current))) {
+      catalog.finish(rec.id,dirty); return;
+    }
+    if (catalog.shared(row.previous_path,rec.id) || (!checkedPrevious && (await hashFile(await original(row.relative_path)) !== row.digest || await hashFile(previous) !== row.digest))) {
+      throw Error('A cloud copy changed. Both files were kept.');
+    }
+    await fs.promises.unlink(previous);
+  }
+  const newerName = !!path.relative(newCloudRelative(rec),row.relative_path);
+  catalog.finish(rec.id, dirty);
+  if (newerName) labelReady(rec.id);
+  known.delete(rec.id);
 }
 function pathsFor(rec) {
   const local = rec.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : ['image','sticker'].includes(rec.kind) ? [cfg.IMAGES_DIR] : [cfg.FILES_DIR];
@@ -205,20 +304,36 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
     const recs = (ids ? [...ids].map(id => store.get(id)) : store.listRecords({})).filter(r => r && !r.sample && !hidden.has(r.id));
     state.done = 0; state.total = recs.length;
     let i = 0;
+    const pending = cfg.CLOUD_LAYOUT === 'content' ? require('./cloud-catalog').pending() : null;
     for (const r of recs) {
       state.done++;
+      if (pending?.has(r.id)) {
+        try { await refineContent(r); }
+        catch (error) {
+          state.failed++; state.lastError = error.message;
+          probe.at = 0; if (!await available()) break;
+          continue;
+        }
+      }
       if (await onCloud(r, { fresh: true })) continue;
       const src = await localPathFor(r);
-      const dst = cloudPathFor(r);
-      if (!src || !dst) {
+      if (!src || cloudPathsFor(r).some(file => path.relative(file, src) === '')) {
         // The file may be missing only because the drive just went away.
         probe.at = 0;
         if (!await available()) break;
         state.failed++; state.lastError = 'An original file is missing. Check your media folder.';
         continue;
       }
-      const temporary = dst + '.whatsbackup-part';
+      let temporary = null;
       try {
+        if (cfg.CLOUD_LAYOUT === 'content') {
+          const result = await copyContent(r, src);
+          state.copied++; state.bytes += result.size;
+          known.set(r.id, { on: true, at: Date.now(), ...result });
+          continue;
+        }
+        const dst = path.join(cfg.CLOUD_ROOT, newCloudRelative(r));
+        temporary = dst + '.whatsbackup-part';
         if (path.resolve(src) === path.resolve(dst)) throw new Error('The cloud file is incomplete and no separate local copy is available.');
         await fs.promises.mkdir(path.dirname(dst), { recursive: true });
         await fs.promises.copyFile(src, temporary);
@@ -230,7 +345,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         try { state.bytes += (await fs.promises.stat(dst)).size; } catch (_) {}
         known.set(r.id, { on: true, at: Date.now(), file: dst, size: want });
       } catch (e) {
-        try { await fs.promises.rm(temporary, { force: true }); } catch (_) {}
+        try { if (temporary) await fs.promises.rm(temporary, { force: true }); } catch (_) {}
         state.failed++; state.lastError = e.message;
         // The drive going away mid-sweep looks like a run of failures; stop
         // rather than fail every remaining item one by one.
@@ -252,10 +367,10 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
 // Check just the new files shortly after capture. The regular full sweep
 // still repairs older missing copies and catches up after an offline drive.
 function scheduleNudge() {
-  if (nudgeTimer || state.running || (!pendingImportSweep && !arrivals.size)) return;
+  if (nudgeTimer || state.running || cfg.CLOUD_ORGANIZING || (!pendingImportSweep && !arrivals.size)) return;
   nudgeTimer = setTimeout(() => {
     nudgeTimer = null;
-    if (state.running) return; // the running sweep schedules these files afterward
+    if (state.running || cfg.CLOUD_ORGANIZING) return; // the running operation schedules these files afterward
     // An import that did not say what it saved: only the records never
     // checked are looked at, not the whole library again.
     const ids = new Set(arrivals);
@@ -275,6 +390,12 @@ function nudge(record) {
   scheduleNudge();
 }
 
+function labelReady(id) {
+  if (!cfg.CLOUD_ROOT || cfg.CLOUD_LAYOUT !== 'content') return;
+  const rec = store.get(id);
+  if (rec && !rec.sample && require('./cloud-catalog').mark(rec)) nudge(rec);
+}
+
 function init() {
   if (!cfg.CLOUD_ROOT) { log('no cloud folder set — nothing to mirror to'); return; }
   // A minute after start, once the drive has had its chance to mount.
@@ -288,4 +409,4 @@ function init() {
 const progress = () => ({ running: state.running, done: state.done, total: state.total, startedAt: state.startedAt,
   finishedAt: state.finishedAt, copied: state.copied, failed: state.failed, bytes: state.bytes, lastError: state.lastError });
 
-module.exports = { init, status, progress, sweep, nudge, onCloud, available, cloudPathFor, cloudPathsFor, pathsFor, existingCloudPathFor, localPathFor, statusBusy:()=>state.running };
+module.exports = { init, status, progress, sweep, nudge, labelReady, onCloud, available, cloudPathFor, cloudPathsFor, pathsFor, existingCloudPathFor, localPathFor, resumeArrivals:scheduleNudge, statusBusy:()=>state.running };

@@ -1,4 +1,5 @@
 'use strict';
+const { titleFor } = require('../../public/content-names');
 const normalize = text => String(text || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const STOP = new Set('a an the this that these those my me show find search looking look for with of in on at to is are was were it its which picture pictures photo photos image images video videos document documents file files please i want have has containing contains showing shows there and where can you by'.split(' '));
 const SYNONYMS = [ ['cupboard','cupboards','cabinet','cabinets','kast','kasten','armoire'], ['closed','shut','gesloten','ferme'], ['open','opened','ouverte','ouvert'], ['invoice','invoices','factuur','facturen','facture'], ['receipt','receipts','bon','ticket'], ['sofa','couch','settee'], ['wood','wooden','timber'], ['steel','stainless','inox'], ['red','rood','rouge'], ['blue','blauw','bleu'] ];
@@ -24,6 +25,7 @@ const flat = label => [label.caption, label.summary, label.scene, label.text_in_
 function passages(record, label) {
   const out = [];
   if (label) {
+    if (label.transcript) out.push({ text: String(label.transcript), evidence: 'Transcript' });
     if (record.kind !== 'video' || label.visual !== false) out.push({ text: flat(label), evidence: record.kind === 'document' ? 'Document text' : 'Visual description' });
     for (const frame of label.frames || []) out.push({ text: frame.description, seconds: frame.seconds, evidence: 'Video frame' });
     for (const chunk of label.chunks || []) {
@@ -31,7 +33,8 @@ function passages(record, label) {
       for (let start = 0; start < chunk.text.length; start += 1400) out.push({ text: chunk.text.slice(start, start + 1700), page: chunk.page, section: chunk.section, evidence: chunk.visual ? 'Document image' : chunk.ocr ? 'Scanned page text' : 'Document text' });
     }
   }
-  out.push({ text: [record.chat, record.caption, record.docName, record.filename].filter(Boolean).join(' '), evidence: 'Name or caption', metadata: true });
+  out.push({ text: titleFor(record, label), evidence: 'Library name', metadata: true, generatedName: true });
+  out.push({ text: [record.chat, record.caption, record.docName, record.originalFilename, record.filename].filter(Boolean).join(' '), evidence: 'Name or caption', metadata: true });
   return out.filter(p => p.text).map(p => ({ ...p, normalized: normalize(p.text) }));
 }
 function rank(entries, plan, { partial = false, scope = 'all' } = {}) {
@@ -51,7 +54,7 @@ function rank(entries, plan, { partial = false, scope = 'all' } = {}) {
       if (!matched || (!partial && matched < plan.groups.length)) continue;
       // A word explicitly negated in the evidence must not support a positive request.
       if (plan.groups.some(group => group.some(word => ['no ', 'not ', 'without '].some(prefix => has(p.normalized, prefix + word))))) continue;
-      const score = matched / plan.groups.length * 100 + (p.metadata ? 0 : 15) + (p.seconds != null || p.page != null ? 5 : 0);
+      const score = matched / plan.groups.length * 100 + (p.generatedName ? -2 : p.metadata ? 0 : 15) + (p.seconds != null || p.page != null ? 5 : 0);
       const firstWord = plan.groups.flat().find(word => p.text.toLowerCase().includes(word));
       const offset = Math.max(0, firstWord ? p.text.toLowerCase().indexOf(firstWord) - 65 : 0);
       const match = { id: entry.id, score, excerpt: p.text.slice(offset, offset + 300), evidence: p.evidence, seconds: p.seconds, page: p.page, section: p.section, verificationText: p.text.slice(0, 2200) };
@@ -89,7 +92,7 @@ async function refresh() {
   const old = cache || { byId: new Map(), stamps: new Map() };
   const records = cache && catalog != null && cache.catalog === catalog ? cache.records : store.listRecords({}).filter(r => !r.sample);
   // Which labels exist now, and when each was written, without their text.
-  const kinds = ['image', 'video', 'document'];
+  const kinds = ['image', 'video', 'document', 'audio'];
   const stamps = new Map();
   let changed = null;
   if (typeof ai.labelStamps === 'function') {

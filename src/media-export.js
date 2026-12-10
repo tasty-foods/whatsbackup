@@ -1,16 +1,16 @@
 'use strict';
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const archiver = require('archiver');
+const { downloadName, titleFor } = require('../public/content-names');
 
 function failure(status, message) { return Object.assign(new Error(message), { status }); }
 
-async function planSelection(ids, { getRecord, hiddenIds, pathsFor }) {
+async function planSelection(ids, { getRecord, hiddenIds, pathsFor, evidenceFor }) {
   if (!Array.isArray(ids) || !ids.length || ids.length > 10000 || ids.some(id => typeof id !== 'string' || !id || id.length > 500)) {
     throw failure(400, 'Select between 1 and 10,000 files.');
   }
-  const entries = [], used = new Set(), hidden = hiddenIds();
+  const entries = [], used = new Set(), nextSuffix = new Map(), hidden = hiddenIds();
   let unavailable = 0;
   for (const id of new Set(ids)) {
     const record = getRecord(id);
@@ -20,13 +20,15 @@ async function planSelection(ids, { getRecord, hiddenIds, pathsFor }) {
       try { if ((await fs.promises.stat(candidate)).isFile()) { file = candidate; break; } } catch (_) {}
     }
     if (!file) { unavailable++; continue; }
-    const original = String(record.docName || record.filename || path.basename(file));
-    // Flatten names from both Windows and Unix; never create folders in the ZIP.
-    let base = original.split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 180) || 'file';
-    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) base = '_' + base;
-    const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
-    let name = base, suffix = 2;
-    while (used.has(name.toLowerCase())) name = stem + ' (' + suffix++ + ')' + ext;
+    const evidence = evidenceFor?.(record);
+    const title = titleFor(record, evidence?.label, evidence?.album);
+    let name = downloadName(record, title);
+    const key = name.toLowerCase();
+    if (used.has(key)) {
+      let suffix = nextSuffix.get(key) || 2;
+      do { name = downloadName(record, title, ' (' + suffix++ + ')'); } while (used.has(name.toLowerCase()));
+      nextSuffix.set(key, suffix);
+    }
     used.add(name.toLowerCase());
     entries.push({ file, name });
   }
@@ -34,9 +36,9 @@ async function planSelection(ids, { getRecord, hiddenIds, pathsFor }) {
   return entries;
 }
 
-function register(app, { sameOrigin, getRecord, hiddenIds, pathsFor, now = Date.now }) {
+function register(app, { sameOrigin, getRecord, hiddenIds, pathsFor, evidenceFor, now = Date.now }) {
   const tickets = new Map(), ttl = 2 * 60 * 1000;
-  const options = { getRecord, hiddenIds, pathsFor };
+  const options = { getRecord, hiddenIds, pathsFor, evidenceFor };
   function sendError(res, error) { res.status(error.status || 500).json({ error: error.status ? error.message : 'Could not prepare your export. Try again.' }); }
   app.post('/api/export/prepare', sameOrigin, async (req, res) => {
     try {

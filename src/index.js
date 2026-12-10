@@ -109,7 +109,11 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   } catch (e) { console.warn('[names] start failed:', e.message); }
 
   // What is on pCloud is checked, not assumed; what is not gets copied.
-  try { require('./backup').init(); } catch (e) { console.error('[backup] failed to start:', e.message); }
+  try {
+    const backup = require('./backup');
+    if (cfg.CLOUD_ROOT) require('./ai/store').onMediaChanged(backup.labelReady);
+    backup.init();
+  } catch (e) { console.error('[backup] failed to start:', e.message); }
   // The conversations and the index follow, once a day, when that is switched on.
   try { require('./archive-backup').init(); } catch (e) { console.error('[archive-backup] failed to start:', e.message); }
 

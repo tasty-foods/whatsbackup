@@ -17,3 +17,8 @@
   #media-toolbar > .right { justify-content: flex-start; }
   #media-toolbar .seg { max-width: 100%; flex-wrap: wrap; }
 }
+
+.cloud-path-list { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; font-size: 13px; }
+.cloud-path-list dt { color: var(--text-dim); }
+.cloud-path-list dd { margin: 0; overflow-wrap: anywhere; }
+.cloud-path-list dt:nth-of-type(even), .cloud-path-list dd:nth-of-type(even) { margin-bottom: 8px; }

@@ -23,6 +23,7 @@ test('aifeat-11 / perf-04: a label write re-reads one file, a repeated AI search
   const mods = {
     '../store': { listRecords: () => records, catalogRevision: () => 's:1' },
     '../ai/store': ai,
+    '../../public/content-names': require('../public/content-names'),
     '../ai': { searchCompletion: async (req) => { calls++; return req.schemaName === 'search_concepts' ? { json: { groups: [['cupboard']], exclude: [] } } : { json: { matches: [{ id: 'a', reason: 'it is a cupboard' }] } }; } },
   };
   const c = { module: { exports: {} }, require: (n) => mods[n], console, setTimeout, clearTimeout, setImmediate };

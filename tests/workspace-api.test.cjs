@@ -25,7 +25,8 @@ test('workspace preferences persist, reject invalid options, and keep capture se
   const createApp = moduleLoad('web.js',{
     './ai':{listModels:async options=>{modelCalls.push(options);return {ok:true,provider:'openai',models:[{id:'gpt-6-luna',selectable:true}]};},prepareAutoRouting:async()=>{},autoRoutingStatus:()=>({enabled:true,routes:[{role:'routine',model:'gpt-6-luna',available:true}]})},
     './config':cfg,'./paths':{DATA_DIR:root},'./settings':settings,'./library':library,
-    './logger':{FILE:path.join(root,'log')},'./store':{get:id=>['located','offline'].includes(id)?{id}:null,listRecords:()=>[],hiddenIds:()=>new Set()},
+    './logger':{FILE:path.join(root,'log')},'./store':{get:id=>['located','offline'].includes(id)?{id}:null,listRecords:()=>[{id:'drawing',filename:'raw.js.download',docName:'drawing.js',kind:'document'}],hiddenIds:()=>new Set()},
+    './cloud-catalog':{evidence:()=>({label:{title:'Assembly drawing'}})},
     './media-locations':{locate:async record=>{
       if(record.id==='offline')throw Error('drive lookup failed');
       return require('../src/media-locations').locate(record,{backup:{localPathFor:async()=>{await new Promise(setImmediate);return path.join(root,'label #1.png');},cloudPathFor:()=>null}});
@@ -75,6 +76,10 @@ test('workspace preferences persist, reject invalid options, and keep capture se
   fs.writeFileSync(path.join(root,'mail-attachment.html'),'<script>document.body.textContent="untrusted attachment"</script>');
   const attachment=await fetch(base+'/media/files/mail-attachment.html');
   assert.equal(attachment.status,200);assert.match(attachment.headers.get('content-disposition'),/^attachment;/);assert.match(attachment.headers.get('content-security-policy'),/sandbox/);assert.equal(attachment.headers.get('x-content-type-options'),'nosniff');
+  fs.writeFileSync(path.join(root,'raw.js.download'),'test content');
+  const inert=await fetch(base+'/media/files/raw.js.download');
+  assert.equal(inert.status,200);
+  assert.match(inert.headers.get('content-disposition'),/attachment; filename="Assembly drawing\.download"/);
   const largeSelection=await fetch(base+'/api/export/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:Array.from({length:3000},(_,i)=>'missing_'+String(i).padEnd(80,'x'))})});
   assert.equal(largeSelection.status,409); // Read the whole selection; do not hit Express's default 100 KB body limit.
 });

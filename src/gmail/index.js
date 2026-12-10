@@ -20,7 +20,7 @@ const STRIKES_OUT = 6;
 const passing = error => error?.name === 'TimeoutError' || error?.name === 'AbortError' || error instanceof TypeError || error?.status >= 500 || (typeof error?.code === 'string' && !!error.syscall);
 const plain = error => error instanceof TypeError ? 'Gmail could not be reached - check the internet connection.' : String(error?.message || error);
 
-function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {} }) {
+function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
   const journalFile = path.join(paths.DATA_DIR, 'gmail-attachments.ndjson');
   const checkpointFile = path.join(paths.DATA_DIR, 'gmail-checkpoint.json');
   const skippedFile = path.join(paths.DATA_DIR, 'gmail-skipped.json');
@@ -135,8 +135,9 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   async function verifiedRecord(record, expectedHash, signal) {
     if (!record || record.source !== 'gmail' || !record.filename || path.basename(record.filename) !== record.filename || record.hash !== expectedHash) return false;
     const directories = record.kind === 'image' ? [cfg.IMAGES_DIR] : record.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : [cfg.FILES_DIR];
-    for (const directory of new Set(directories.filter(Boolean))) {
-      try { if (await files.hashFile(path.join(directory, record.filename), signal) === expectedHash) return true; }
+    const candidates = directories.filter(Boolean).map(dir => path.join(dir, record.filename));
+    for (const file of new Set([...candidates, ...cloudPathsFor(record)])) {
+      try { if (await files.hashFile(file, signal) === expectedHash) return true; }
       catch (_) { signal?.throwIfAborted(); }
     }
     return false;
@@ -349,7 +350,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
 
 let instance;
 function current() {
-  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record) });
+  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
   return instance;
 }
 module.exports = { createConnector };

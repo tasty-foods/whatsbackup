@@ -23,7 +23,7 @@ const config = {
   FILES_DIR: path.join(MEDIA_ROOT, 'files'),     // voice notes, audio, documents, stickers
 
   CLOUD_ROOT,
-  CLOUD_LAYOUT: s.cloudLayout || 'source-date',
+  CLOUD_LAYOUT: s.cloudLayout || 'content',
   CLOUD_CONFIGURED: !!CLOUD_ROOT,
   VIDEO_DIR: CLOUD_ROOT ? path.join(CLOUD_ROOT, 'Videos') : path.join(MEDIA_ROOT, 'videos'),
   IMAGE_CLOUD_DIR: CLOUD_ROOT ? path.join(CLOUD_ROOT, 'Images') : path.join(MEDIA_ROOT, 'images-cloud'),
@@ -47,7 +47,7 @@ const config = {
 
 function cloudWritable() {
   if (!config.CLOUD_ROOT) return false;
-  try { fs.mkdirSync(path.join(config.CLOUD_ROOT, 'Videos'), { recursive: true }); return true; }
+  try { fs.mkdirSync(config.CLOUD_ROOT, { recursive: true }); fs.accessSync(config.CLOUD_ROOT, fs.constants.W_OK); return true; }
   catch (e) { return false; }
 }
 
@@ -92,7 +92,7 @@ async function recheckCloud() {
   if (cloudCheck) return false;
   const before = config.CLOUD_AVAILABLE;
   cloudCheck = config.CLOUD_ROOT
-    ? fs.promises.mkdir(path.join(config.CLOUD_ROOT, 'Videos'), { recursive: true }).then(() => true, () => false)
+    ? fs.promises.access(config.CLOUD_ROOT, fs.constants.W_OK).then(() => true, () => false)
     : Promise.resolve(false);
   try { config.CLOUD_AVAILABLE = await cloudCheck; return before !== config.CLOUD_AVAILABLE; }
   finally { cloudCheck = null; }

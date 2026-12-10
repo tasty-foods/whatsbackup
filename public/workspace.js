@@ -11,7 +11,7 @@ window.Workspace = (() => {
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
-  const title = { overview:'Home', media:'Library', convo:'Conversations', search:'Search & ask', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up' };
+  const title = { overview:'Home', media:'Library', convo:'Conversations', search:'Search & ask', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
   function toast(message) {
     const box = node('workspace-toast'); box.textContent = message; box.classList.remove('hidden');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.add('hidden'), 5500);
@@ -70,16 +70,15 @@ window.Workspace = (() => {
     });
   }
   function onView(view) {
-    const documents=view==='media'&&F.kind==='files';
-    node('workspace-title').textContent = documents?'Documents & files':view === 'media' && F.favorite ? 'Favourites' : title[view] || 'Home';
-    const docsNav=node('nav-documents');if(docsNav){docsNav.classList.toggle('active',documents);docsNav.setAttribute('aria-pressed',String(documents));}
+    const inFavourites = view === 'media' && F.favorite;
+    node('workspace-title').textContent = inFavourites ? 'Favourites' : title[view] || 'Home';
+    node('document-file-tools')?.classList.toggle('hidden', view !== 'media' || F.kind !== 'files');
     const mediaNav = document.querySelector('#viewtoggle [data-v="media"]');
-    const inLibrary = view === 'media' && !documents && !F.favorite;
-    mediaNav.classList.toggle('active', inLibrary);
-    mediaNav.setAttribute('aria-pressed', String(inLibrary));
-    node('document-file-tools')?.classList.toggle('hidden',!documents);
-    node('nav-favorites').classList.toggle('active',view==='media' && F.favorite);
-    node('nav-favorites').setAttribute('aria-pressed',String(view==='media' && F.favorite));
+    for (const [button, active] of [[mediaNav, view === 'media' && !inFavourites], [node('nav-favorites'), inFavourites]]) {
+      button.classList.toggle('active', active);
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
   }
   function updateSelection() {
     document.body.classList.toggle('selecting',selecting);
@@ -100,7 +99,7 @@ window.Workspace = (() => {
     const amount = filtersActive() ? count + ' of ' + total : count;
     const nextCount = amount + (allItems.length === 1 ? ' item' : ' items');
     if (node('library-count').textContent !== nextCount) node('library-count').textContent = nextCount;
-    node('library-title').firstChild.textContent=F.kind==='files'?'Your documents & files ':F.favorite?'Your favourites ':'Your library ';
+    node('library-title').firstChild.textContent=F.favorite?'Your favourites ':'Your library ';
     node('nav-media-count').textContent=allItems.length.toLocaleString();
     node('favorites-count').textContent=allItems.filter(item=>favoriteIds.has(item.id)).length.toLocaleString();
     node('export-matching').disabled=!filteredCache.length;
@@ -119,13 +118,13 @@ window.Workspace = (() => {
     if(el.dataset.workspaceReady!=='1') {
       el.dataset.workspaceReady='1';
       const existing=[...el.childNodes];const open=document.createElement('a');open.className='tile-open';open.href=item.serve;
-      open.setAttribute('aria-label','Preview '+(item.docName || item.chat || item.filename || 'media'));
+      open.setAttribute('aria-label','Preview ' + libraryTitle(item));
       existing.forEach(child=>open.append(child));el.append(open);
       const copyState=document.createElement('span');copyState.className='tile-backup-state';copyState.textContent='PC only';copyState.title='On this PC only — not yet in your cloud folder';open.append(copyState);
       const info=document.createElement('div');info.className='tile-info';
       const name=document.createElement('b');
-      name.textContent=(F.sort === 'name' || item.kind === 'document' ? LibraryOrder.filename(item) : item.docName) || item.chat || 'Saved media';
-      name.title=LibraryOrder.filename(item);
+      name.textContent=libraryTitle(item);
+      name.title = [name.textContent, LibraryOrder.filename(item)].filter(Boolean).join(' · ');
       info.append(name);
       const transcript = FilePreviews.isRecording(item) && AI.labelFor(item.id)?.label?.transcript;
       if (transcript) {
@@ -149,7 +148,7 @@ window.Workspace = (() => {
       const star=document.createElement('button');star.type='button';star.className='tile-favorite';
       star.addEventListener('click',async(event)=>{event.stopPropagation();star.disabled=true;await favorite([item.id],!favoriteIds.has(item.id));star.disabled=false;});el.append(star);
       const label=document.createElement('label');label.className='tile-select';
-      const check=document.createElement('input');check.type='checkbox';check.setAttribute('aria-label','Select '+(item.docName||item.chat||'media'));
+      const check=document.createElement('input');check.type='checkbox';check.setAttribute('aria-label','Select ' + libraryTitle(item));
       label.append(check);label.addEventListener('click',event=>event.stopPropagation());
       check.addEventListener('change',()=>{selecting=true;check.checked?selected.add(item.id):selected.delete(item.id);updateSelection();});el.append(label);
     }

@@ -25,11 +25,11 @@ const LibraryOrder = (() => {
     if (!a) return b ? 1 : 0;
     return b ? collator.compare(a, b) : -1;
   }
-  function compare(mode, score) {
+  function compare(mode, score, nameOf = filename) {
     return (a, b) => {
       let order = 0;
       switch (mode) {
-        case 'name': order = textOrder(filename(a), filename(b)); break;
+        case 'name': order = textOrder(nameOf(a), nameOf(b)); break;
         case 'chat': order = textOrder(a.chat, b.chat); break;
         case 'big':
         case 'small': order = numberOrder(a.size, b.size, mode === 'small'); break;

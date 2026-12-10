@@ -41,6 +41,15 @@ test('index.html uses every id once and has one main landmark', () => {
   assert.strictEqual(all.filter((t) => t.tag === 'main' && !t.closing).length, 1);
 });
 
+test('the offline release history starts with the packaged version', () => {
+  const history = html.match(/<section id="view-news"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+  assert.ok(history, 'release history ships in the dashboard');
+  const versions = [...history.matchAll(/class="release-version">Version ([\d.]+)</g)].map(match => match[1]);
+  assert.equal(versions[0], require('../package.json').version);
+  assert.ok(versions.length > 1);
+  assert.equal(new Set(versions).size, versions.length);
+});
+
 test('the AI tab has the document-text switch, off by default, with plain wording', () => {
   const box = byId('ai-send-document-text');
   assert.ok(box, '#ai-send-document-text exists');

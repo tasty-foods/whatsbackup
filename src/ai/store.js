@@ -240,6 +240,13 @@ function isLabelled(kind, refId, contentHash) {
   return !!row && row.content_hash === contentHash;
 }
 
+// The engine subscribes only when a cloud drive is configured. A failed
+// scheduling hint must never turn an already saved description into a failed AI job.
+let mediaChanged;
+function notifyMediaChanged(kind, id) {
+  if (!mediaChanged || !MEDIA_KINDS.includes(kind)) return;
+  try { mediaChanged(id); } catch (error) { console.warn('[backup] could not schedule a filename update:', error.message); }
+}
 function putLabel({ kind, refId, contentHash, label, model, provider, usage, cost }) {
   db().prepare(`INSERT INTO ai_labels (kind, ref_id, content_hash, label_json, model, provider, tokens_in, tokens_out, cost_usd, created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -253,6 +260,7 @@ function putLabel({ kind, refId, contentHash, label, model, provider, usage, cos
   kindRevs.set(kind, (kindRevs.get(kind) || 0) + 1);
   if (marks) marks.set(markKey(kind, refId), markFor(kind, label));
   indexText(kind, refId, labelText(label));
+  notifyMediaChanged(kind, refId);
 }
 // Every label's reader marks, by kind and id: { kind, label: { index_version,
 // index_profile } }, or label null where the stored text is not a label.
@@ -425,11 +433,13 @@ function setMember(kind, refId, groupId, source = 'ai') {
   }
   if (!groupId) {
     db().prepare('DELETE FROM ai_group_members WHERE kind = ? AND ref_id = ?').run(kind, refId);
+    notifyMediaChanged(kind, refId);
     return;
   }
   db().prepare(`INSERT INTO ai_group_members (group_id, kind, ref_id, source) VALUES (?,?,?,?)
     ON CONFLICT(kind, ref_id) DO UPDATE SET group_id=excluded.group_id, source=excluded.source`)
     .run(groupId, kind, refId, source);
+  notifyMediaChanged(kind, refId);
 }
 
 // Removes AI-assigned memberships only — anything the user placed by hand
@@ -802,7 +812,7 @@ function wipe() {
 }
 
 module.exports = {
-  db, sha1, newId, UNFILED, labelText,
+  db, sha1, newId, UNFILED, labelText, onMediaChanged: listener => { mediaChanged = listener; },
   getLabel, isLabelled, putLabel, labelsOfKinds, labelsWithGroups, labelCount, labelByHash, revision: () => revision,
   groupsRevision: () => groupsRev, kindRevision, embeddingsRevision: () => embeddingsRev, labelFields, labelStamps,
   labelMark, labelMarks, markKey, changedOutside, forget,

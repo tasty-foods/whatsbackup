@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.5.0
+- Version covered here: 2.5.1
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
 ## Archive and imports
@@ -18,7 +18,7 @@
 
 ## Find and reuse files
 
-- Documents & files filters by file type. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
+- The Library’s Documents & files filter includes file types such as PDF, spreadsheet and audio. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
 - Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
 - Keep as final copies the chosen version. Full-file duplicate checks and reversible quarantine help manage extra copies.
 - Status Studio is an optional WhatsApp status scheduler. It starts in dry run and requires the user to enable live posting.

@@ -23,7 +23,7 @@ const DEFAULTS = {
   // cloudRoot means no cloud copy at all — a fresh PC has no pCloud drive.
   mediaRoot: '',
   cloudRoot: '',
-  cloudLayout: 'source-date',
+  cloudLayout: 'content',
   mirrorImages: false,
 
   // What to capture
@@ -217,6 +217,9 @@ function read() {
 
 function finish(stored, existed) {
   const s = { ...stored };
+  // Older versions persisted every default with every unrelated settings
+  // edit. Adopt the new default once and retain subsequent layout choices.
+  if (s.cloudLayout === 'source-date' && !s.cloudLayoutChosen) s.cloudLayout = 'content';
   // Someone already running the pre-desktop version has a settings file but no
   // setupComplete flag - they've long since linked, so don't send them through
   // the first-run wizard.
@@ -272,6 +275,7 @@ function write(patch) {
     } catch (_) {}
   }
   const next = { ...base, ...patch };
+  if (Object.hasOwn(patch, 'cloudLayout')) next.cloudLayoutChosen = true;
   atomicWrite(next);
   lastGood = next;
   unreadableNow = false;

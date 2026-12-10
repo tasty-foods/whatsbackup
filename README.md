@@ -1,5 +1,12 @@
 # WhatsBackUp
 
+Version 2.5.1 adds **What’s new** in the sidebar and puts **Documents & files**
+inside Library. Cloud copies can use subject folders and descriptive filenames
+drawn from saved descriptions, document text, captions and transcripts. Files
+without an identifiable subject go in **To identify**. In **Storage & copies**,
+choose **Preview existing files** to review the paths before applying or undoing
+moves. The original archive filenames remain available in the file details.
+
 Version 2.4.6 uses less memory in the system tray. After 30 seconds hidden or
 minimized, the idle dashboard closes and restores your browsing view when you
 reopen it. Capture, notifications and scheduled work continue. The app also

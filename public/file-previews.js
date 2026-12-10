@@ -107,7 +107,7 @@ const FilePreviews = (() => {
     els.lightbox.classList.toggle('reading-file', reading);
     els.lightbox.classList.remove('details-open');
     const title = document.getElementById('lb-file-title');
-    title.textContent = reading ? record.docName || (isRecording(record) ? record.chat : '') || LibraryOrder.filename(record) : '';
+    title.textContent = reading ? libraryTitle(record) : '';
     document.getElementById('lb-details-toggle').setAttribute('aria-expanded', 'false');
   }
   document.getElementById('lb-details-toggle').addEventListener('click', event => {
@@ -137,7 +137,7 @@ const FilePreviews = (() => {
   function unavailable(panel, record, message) {
     const status = element('div', 'file-unavailable');
     const link = element('a', '', 'Download original');
-    link.href = record.serve; link.download = LibraryOrder.filename(record);
+    link.href = record.serve; link.download = libraryDownloadName(record);
     status.append(element('p', '', message), link);
     panel.replaceChildren(status);
   }

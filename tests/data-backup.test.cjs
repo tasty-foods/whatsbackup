@@ -33,7 +33,7 @@ function fixture(t, { cloudThere = true } = {}) {
     module: { exports: {} }, console: { log() {}, error() {}, warn() {} }, setImmediate, clearTimeout, setInterval,
     setTimeout: (fn) => { timers.push(fn); return { unref() {} }; },
     Date: class extends Date { static now() { return now; } },
-    require: (name) => name === './config' ? cfg : name === './storage-layout' ? require('../src/storage-layout') : name === './store' ? store : name === 'fs' ? fakeFs : require(name),
+    require: (name) => name === './config' ? cfg : name === './cloud-catalog' ? { pathFor: rec => rec.cloudFile || null } : name === './storage-layout' ? require('../src/storage-layout') : name === './store' ? store : name === 'fs' ? fakeFs : require(name),
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/backup.js'), 'utf8'), sandbox);
   function add(id, contents = 'complete image') {

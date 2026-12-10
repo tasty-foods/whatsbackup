@@ -30,6 +30,8 @@ test('desktop file worker reads PDF, Office and text, resizes photos, and sample
   const readPdf = await run({ kind: 'document', filename: 'invoice.pdf', pages: 30, ocrPages: 0 });
   assert.match(readPdf.chunks[0].text, /INV-4821/); assert.equal(readPdf.chunks[0].page, 1); assert.equal(readPdf.totalPages, 1);
   assert.equal(readPdf.scans.length, 0, 'OCR limit zero must never prepare pages for an AI call');
+  const cloudOnly = await run({ kind: 'document', filename: 'original-archive-id.pdf', paths: [path.join(root, 'invoice.pdf')], ocrPages: 0 });
+  assert.match(cloudOnly.chunks[0].text, /INV-4821/, 'a renamed cloud-only document remains readable');
   const rendered = await run({ kind: 'document', filename: 'invoice.pdf', pages: 30, ocrPages: 1 });
   assert.equal(rendered.scans.length, 1); assert.ok(Buffer.from(rendered.scans[0].data, 'base64').length > 1000);
   const cover = path.join(root, 'pdf-cover.jpg');

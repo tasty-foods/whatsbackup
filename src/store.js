@@ -94,13 +94,11 @@ function unhide(ids) {
   if (hidden.size !== before) { catalogChanged(); saveHidden(); }
 }
 const hiddenIds = () => new Set(hidden);
+const isHidden = id => hidden.has(id);
 
 function ensureDirs() {
-  for (const d of [cfg.IMAGES_DIR, cfg.VIDEO_DIR, cfg.FILES_DIR, cfg.DATA_DIR, cfg.LOGS_DIR]) {
+  for (const d of [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR || cfg.VIDEO_DIR, cfg.FILES_DIR, cfg.DATA_DIR, cfg.LOGS_DIR]) {
     try { fs.mkdirSync(d, { recursive: true }); } catch (_) {}   // a missing cloud drive must not stop startup
-  }
-  if (cfg.MIRROR_IMAGES_TO_CLOUD) {
-    try { fs.mkdirSync(cfg.IMAGE_CLOUD_DIR, { recursive: true }); } catch (_) {}
   }
   if (!fs.existsSync(cfg.INDEX_FILE)) fs.writeFileSync(cfg.INDEX_FILE, '');
 }
@@ -478,4 +476,4 @@ function setField(id, field, value) {
 module.exports = { renameChat, retitleChat, renameChats, retitleChats, retitleMany: retitleChats,
   ensureDirs, loadAll, has, get, everyRecord, hasFilename, findRecord, findByFilename,
   addRecord, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField,
-  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds };
+  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden };

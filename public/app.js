@@ -38,11 +38,11 @@ const DashPure = (() => {
 
   // The parts of an AI label a gallery tile shows. Two labels with the same
   // signature draw the same tile, so the tile can be left alone.
-  function labelSignature(row) {
+  function labelSignature(row, title = '') {
     if (!row) return '';
     const l = row.label || {};
     const transcript = String(l.transcript || '');
-    return [row.groupId, row.groupName, row.groupEmoji, l.caption, l.title, l.summary, l.doc_type, transcript.length, transcript.slice(0, 60)]
+    return [title, row.groupId, row.groupName, row.groupEmoji, l.caption, l.title, l.summary, l.doc_type, transcript.length, transcript.slice(0, 60)]
       .map((v) => (v === undefined || v === null ? '' : String(v))).join('\u0001');
   }
 
@@ -231,6 +231,20 @@ const FILE_KINDS = new Set(['voice', 'audio', 'document']);
 const KIND_ICON = { voice: '🎤', audio: '🎵', document: '📄', sticker: '🌟' };
 const KIND_LABEL = { voice: 'Voice note', audio: 'Audio', document: 'Document', sticker: 'Sticker' };
 
+// Reuse a title until either the record or its saved description changes.
+const libraryTitles = new WeakMap();
+function libraryTitle(record) {
+  const row = AI.labelFor(record.id);
+  const cached = libraryTitles.get(record);
+  if (cached && cached.row === row) return cached.title;
+  const title = ContentNaming.titleFor(record, row?.label, row?.groupName);
+  libraryTitles.set(record, { row, title });
+  return title;
+}
+function libraryDownloadName(record) {
+  return ContentNaming.downloadName(record, libraryTitle(record));
+}
+
 function matchesFilter(r) {
   if (F.favorite && window.Workspace && !window.Workspace.isFavorite(r.id)) return false;
   // Search reads the chat, the caption, a file name and — once labelled —
@@ -240,7 +254,7 @@ function matchesFilter(r) {
       if (!window.ContentSearch.matches(r.id)) return false;
       return typeof matchesAdvanced === 'function' ? matchesAdvanced(r) : true;
     }
-    const hay = [r.chat, r.caption, r.docName, r.filename].filter(Boolean).join(' ').toLowerCase();
+    const hay = [libraryTitle(r), r.chat, r.caption, r.docName, r.filename].filter(Boolean).join(' ').toLowerCase();
     if (!hay.includes(F.q) && !(typeof AI !== 'undefined' && AI.matchesText(r, F.q))) return false;
   }
   return typeof matchesAdvanced === 'function' ? matchesAdvanced(r) : true;
@@ -278,7 +292,7 @@ function tile(r) {
         <div class="mutehint" title="Muted while previewing — click to open it with sound">🔇</div>
       </div>${fin}${badge}`;
   } else {
-    const name = LibraryOrder.filename(r);
+    const name = libraryTitle(r);
     const l = lbl && lbl.label;
     const title = l && (l.summary || (l.title && l.title !== name)) ? `<div class="filetitle">${escapeHtml((l.title && l.title !== name ? l.title : '') || String(l.summary || '').slice(0, 90))}</div>` : '';
     el.innerHTML = `<div class="filetile"><div class="fileicon">${KIND_ICON[r.kind] || '📎'}</div>
@@ -290,7 +304,7 @@ function tile(r) {
   if (window.Workspace) window.Workspace.decorateTile(el, r);
   if (window.ContentSearch) window.ContentSearch.decorate(el, r);
   if (r.kind === 'video') wireVideoPreview(el);
-  tileLabelSig.set(el, DashPure.labelSignature(lbl));
+  tileLabelSig.set(el, DashPure.labelSignature(lbl, libraryTitle(r)));
   return el;
 }
 
@@ -530,7 +544,7 @@ function showCurrent(resumePage) {
   const lbl = typeof AI !== 'undefined' ? AI.labelFor(r.id) : null;
   const l = lbl && lbl.label;
   let el;
-  if (r.kind === 'image' || r.kind === 'sticker') { el = document.createElement('img'); el.src = r.serve; el.alt = r.caption || r.docName || `${r.chat || 'Saved'} photo`; }
+  if (r.kind === 'image' || r.kind === 'sticker') { el = document.createElement('img'); el.src = r.serve; el.alt = libraryTitle(r); }
   else if (r.kind === 'video') { el = document.createElement('video'); el.src = r.serve; el.controls = true; el.autoplay = true; el.playsInline = true; }
   else if (FilePreviews.isRecording(r)) el = FilePreviews.recording(r, l);
   else if (r.kind === 'document') el = FilePreviews.documentViewer(r, resumePage ? { page: resumePage } : window.ContentSearch?.hitFor(r.id));
@@ -538,7 +552,7 @@ function showCurrent(resumePage) {
     el = document.createElement('div');
     el.className = 'lb-file';
     el.innerHTML = `<div class="fileicon big">${KIND_ICON[r.kind] || '📎'}</div>
-      <div class="filename">${escapeHtml(r.docName || decodeURIComponent((r.serve || '').split('/').pop() || ''))}</div>`;
+      <div class="filename">${escapeHtml(libraryTitle(r))}</div>`;
   }
   el.onerror = () => {
     els.lbStage.innerHTML = `<div class="lb-unavailable">⚠ This ${escapeHtml(r.kind)} can't be loaded right now.` +
@@ -556,14 +570,15 @@ function showCurrent(resumePage) {
       ${l.sampledFrames ? `<span class="m-ocr">seen as ${l.sampledFrames} frames</span>` : ''}
     </span>` : '';
   const kept = typeof Finals !== 'undefined' && Finals.isKept(r.id);
-  els.lbMeta.innerHTML = `<span class="m-chat">${escapeHtml(r.chat)}</span>
+  els.lbMeta.innerHTML = `<span class="m-chat">${escapeHtml(libraryTitle(r))}</span>
+    <span class="m-sub">${escapeHtml([r.chat, LibraryOrder.filename(r)].filter(Boolean).join(' · '))}</span>
     <span class="m-sub">${r.dir === 'out' ? 'Sent' : 'Received'} · ${new Date(r.ts).toLocaleString()} · ${sizeKb}${cloudTag}</span>
     <section id="lb-file-actions" class="file-location-card" aria-label="File actions and storage location"></section>
     ${aiBlock}
     <span id="lb-extra"></span>
     ${typeof AI !== 'undefined' && AI.groups().length ? AI.albumPicker(r) : ''}
     <a href="#" id="lb-final" class="final${kept ? ' on' : ''}" title="${kept ? 'A copy is in your Finals folder. Click to take it out again.' : 'Copy this into your Finals folder and mark it as the one to keep'}">${kept ? '★ Kept as final' : '☆ Keep as final'}</a>
-    <a href="${r.serve}" download>⭳ Download</a>
+    <a href="${r.serve}" download="${escapeHtml(libraryDownloadName(r))}">⭳ Download</a>
     ${(r.kind === 'image' || r.kind === 'video') ? '<a href="#" id="lb-queue-status" title="Add to the status queue">📣 Queue as status</a>' : ''}
     `;
   if (typeof AI !== 'undefined') AI.bindAlbumPicker(r);
@@ -1058,6 +1073,9 @@ const SourceCards = [ChatGptSource, GeminiSource, GooglePhotosSource, CloudCard]
 
 // Where each source's photos live and how much of them there is — said on
 // the card, in the same words the Where tab uses.
+function cloudLayoutLabel(layout) {
+  return layout === 'content' ? 'subject folders' : layout === 'source-date' ? 'source / month / file type' : 'Images / Videos / Files';
+}
 async function fillSourceWhere() {
   let s = null;
   try { s = await (await fetch('/api/sources/summary')).json(); } catch (e) { return; }
@@ -1065,7 +1083,7 @@ async function fillSourceWhere() {
     const n = s[k] ? s[k].count : 0, b = s[k] ? s[k].bytes : 0;
     return (n ? n + (k === 'googlephotos' ? ' media file' : ' photo') + (n === 1 ? '' : 's') + ' · ' + fmtBytes(b) : 'Nothing imported yet') + ' · saved to ' + escapeHtml(s.dirs.images)
       + (k === 'googlephotos' ? ' (photos) and ' + escapeHtml(s.dirs.localVideos || s.dirs.videos) + ' (videos)' : '')
-      + (s.dirs.cloudRoot ? ' · cloud copies: ' + escapeHtml(s.dirs.cloudRoot) + (s.dirs.cloudLayout==='source-date'?' / source / month / file type':' / Images') : '');
+      + (s.dirs.cloudRoot ? ' · cloud copies: ' + escapeHtml(s.dirs.cloudRoot) + (' / ' + cloudLayoutLabel(s.dirs.cloudLayout)) : '');
   };
   const c = document.getElementById('cgpt-where'); if (c) c.innerHTML = line('chatgpt');
   const g = document.getElementById('gem-where'); if (g) g.innerHTML = line('gemini');
@@ -1493,7 +1511,7 @@ async function loadSettings() {
       : !d.cloudConfigured
       ? '<span class="muted">No cloud folder set — everything stays on this PC.</span>'
       : d.cloudAvailable
-        ? `<span class="ok-text">● Connected — ${d.settings.cloudLayout==='source-date'?'cloud files are grouped by source, month and file type in '+escapeHtml(d.settings.cloudRoot):'videos save in '+escapeHtml(d.paths.videos)}</span>`
+        ? `<span class="ok-text">● Connected — ${'cloud copies use ' + cloudLayoutLabel(d.settings.cloudLayout) + ' in ' + escapeHtml(d.settings.cloudRoot)}</span>`
         : `<span class="bad-text">● Folder not reachable — videos use the local fallback folder.</span>`;
 
     const p = d.paths;
@@ -1502,7 +1520,7 @@ async function loadSettings() {
       ['Message database', p.data], ['Settings file', p.settingsFile], ['Log file', p.log],
       ['WhatsApp link', p.auth], ['ChatGPT sign-in', p.chatgptProfile || '—'], ['Gemini sign-in', p.geminiProfile || '—'],
       ['Google Photos sign-in', p.googlePhotosProfile || '—'],
-      ['Cloud copies', d.settings.cloudRoot ? d.settings.cloudRoot+(d.settings.cloudLayout==='source-date'?' (source / month / file type)':' (Images / Videos / Files)') : 'no cloud folder set'],
+      ['Cloud copies', d.settings.cloudRoot ? d.settings.cloudRoot + ' (' + cloudLayoutLabel(d.settings.cloudLayout) + ')' : 'no cloud folder set'],
       ['Dashboard address', 'http://localhost:' + d.port],
     ].map(([k, v]) => `<tr><td class="k">${k}</td><td class="v">${escapeHtml(v)}</td></tr>`).join('');
 
@@ -2061,6 +2079,8 @@ async function maybeRunWizard() {
 
 /* ---------- Open one media item in the lightbox (from a message bubble) ---------- */
 function openSingleMedia(serve, kind) {
+  const archived = allItems.find(record => record.serve === serve && record.kind === kind);
+  if (archived) return openLightbox(archived);
   lightboxOpener = document.activeElement;
   lbId = null;
   els.lightbox.classList.remove('hidden');
@@ -2094,7 +2114,15 @@ const V = {
 };
 let currentView = 'media';
 let viewChanges = 0;
-V.toggle.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b?.dataset.v) { if (b.dataset.v === 'media' && (F.favorite||F.kind==='files')) { F.favorite = false; F.kind='';F.fileType='';syncKindUi();render(allItems); } setView(b.dataset.v); } });
+V.toggle.addEventListener('click', (e) => {
+  const view = e.target.closest('button')?.dataset.v;
+  if (!view) return;
+  if (view === 'media' && F.favorite) {
+    F.favorite = false;
+    render(allItems);
+  }
+  setView(view);
+});
 function setView(v) {
   if(v==='documents'){clearAll();F.kind='files';syncKindUi();render(allItems);v='media';}
   // Remember how far down the view being left was, so coming back lands there.
@@ -2112,7 +2140,7 @@ function setView(v) {
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
     if (active && button.closest('details')) button.closest('details').open = true;
   });
-  for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals']) {
+  for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals', 'news']) {
     const el = document.getElementById('view-' + name);
     if (el) el.classList.toggle('hidden', v !== name);
   }
@@ -2679,15 +2707,17 @@ const AI = (function () {
     // Otherwise only the tiles whose label really changed are replaced, where
     // they stand: emptying the gallery every time the AI finished a few more
     // items threw anyone who had scrolled down back to the top.
+    if (currentView === 'overview') Overview.renderRecent(true);
     const first = !labelsDrawn;
     labelsDrawn = true;
-    if (first || F.album || F.tag || F.project || F.q || F.sort === 'match') { renderKeepingPlace(allItems); return; }
-    let records = null, replaced = 0;
+    if (first || F.album || F.tag || F.project || F.q || F.sort === 'match' || F.sort === 'name') { renderKeepingPlace(allItems); return; }
+    const records = new Map(filteredCache.slice(0, renderedCount).map(record => [record.id, record]));
+    let replaced = 0;
     for (const node of els.gallery.querySelectorAll('.tile[data-id]')) {
-      if ((tileLabelSig.get(node) || '') === DashPure.labelSignature(state.labels.get(node.dataset.id))) continue;
-      if (!records) records = new Map(filteredCache.slice(0, renderedCount).map((r) => [r.id, r]));
       const rec = records.get(node.dataset.id);
-      if (rec) { node.replaceWith(tile(rec)); replaced++; }
+      if (!rec || (tileLabelSig.get(node) || '') === DashPure.labelSignature(state.labels.get(rec.id), libraryTitle(rec))) continue;
+      node.replaceWith(tile(rec));
+      replaced++;
     }
     if (replaced && window.Workspace) window.Workspace.onRender();
   }
@@ -3693,7 +3723,7 @@ function matchesAdvanced(r) {
 }
 
 function sortRecords(list) {
-  return list.sort(LibraryOrder.compare(F.sort, id => window.ContentSearch?.score(id) || 0));
+  return list.sort(LibraryOrder.compare(F.sort, id => window.ContentSearch?.score(id) || 0, libraryTitle));
 }
 
 // Album and project lists come from whatever the AI actually produced, so the
@@ -3858,6 +3888,11 @@ async function refreshUpdateStatus(update) {
 }
 
 (function bindVersionUi() {
+  document.getElementById('read-release-notes').addEventListener('click', () => {
+    if (!closeSettings()) return;
+    setView('news');
+    queueMicrotask(() => document.querySelector('#viewtoggle [data-v="news"]').focus());
+  });
   const badge = document.getElementById('ver-badge');
   if (badge) badge.addEventListener('click', async () => {
     // Ready to install: offer that. Otherwise show where the detail lives.
@@ -4710,18 +4745,18 @@ const Overview = (function () {
     const sw = $('ov-sweep'); if (sw) sw.addEventListener('click', async () => { sw.disabled = true; sw.textContent = 'Working…'; await Backup.sweep(); });
     const cset = $('ov-cloud-set'); if (cset) cset.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
   }
-  let recentArchive = null;
-  function renderRecent() {
-    if (recentArchive === allItems) return;
+  let recentArchive = null, recent = [];
+  function renderRecent(force = false) {
+    if (!force && recentArchive === allItems) return;
+    if (recentArchive !== allItems) recent = allItems.slice().sort(LibraryOrder.compare('new')).slice(0, 4);
     recentArchive = allItems;
     const section = $('home-latest');
     const list = $('home-recent-files');
-    const recent = allItems.slice().sort(LibraryOrder.compare('new')).slice(0, 4);
     section.hidden = recent.length === 0;
     const labels = { image: 'Photo', video: 'Video', ...KIND_LABEL };
     const markup = recent.map(item => {
       const kind = labels[item.kind] || 'File';
-      const title = item.docName || item.caption || kind;
+      const title = libraryTitle(item) || kind;
       const time = LibraryOrder.time(item);
       const day = time == null ? '' : new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
       const subtitle = [item.chat || SOURCES.find(s => s.id === srcOf(item))?.label, day].filter(Boolean).join(' · ');
@@ -5417,7 +5452,7 @@ async function refreshArchiveLabels(revision) {
 // state has been copied into the shell's memory. Never persist this to disk.
 window.DashboardResume = (() => {
   let restoring = false;
-  const views = new Set(['overview', 'media', 'convo', 'status', 'cleanup', 'topics', 'finals', 'search']);
+  const views = new Set(['overview', 'media', 'convo', 'status', 'cleanup', 'topics', 'finals', 'search', 'news']);
   const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
   function snapshot() {
     if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox):not(#reels), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };

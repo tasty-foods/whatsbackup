@@ -858,10 +858,25 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
   // Async writes so a slow cloud-drive write doesn't block the shared event loop
   // (which also serves the dashboard the user is looking at).
   const area = AREA_BY_KIND[kind];
-  const cloudTarget = cfg.CLOUD_AVAILABLE && area === 'videos' ? require('./backup').cloudPathFor({ kind, filename, ts, source: 'whatsapp' }) : null;
+  const rec = {
+    id, ts, dir, kind, chat: chatName, number, mimetype: media.mimetype,
+    filename, serve: '/media/' + area + '/' + encodeURIComponent(filename), size: buf.length,
+    caption: require('./content/message-text')(msg.body),
+    docName: msg.type === 'document' ? (msg._data && msg._data.filename) || '' : '',
+    cloud: false,
+  };
+  const directCloud = cfg.CLOUD_ROOT && cfg.CLOUD_AVAILABLE && !cfg.CLOUD_ORGANIZING &&
+    (area === 'videos' || (area === 'images' && mirrorImages()));
+  const relative = directCloud ? require('./storage-layout').cloudRelative(rec, cfg.CLOUD_LAYOUT) : null;
+  const cloudTarget = relative && area === 'videos' ? path.join(cfg.CLOUD_ROOT, relative) : null;
   let destination = cloudTarget || path.join(area === 'videos' ? cfg.LOCAL_VIDEO_DIR : area === 'files' ? cfg.FILES_DIR : cfg.IMAGES_DIR, filename);
   try {
-    try { await fs.promises.mkdir(path.dirname(destination), { recursive: true }); await fs.promises.writeFile(destination, buf); }
+    try {
+      if (cloudTarget) await require('./cloud-io').prepareParent(cfg.CLOUD_ROOT, destination);
+      else await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+      await fs.promises.writeFile(destination, buf, cloudTarget ? { flag: 'wx' } : undefined);
+      if (cloudTarget) { rec.cloud = true; rec.cloudFile = relative; }
+    }
     catch (error) {
       if (!cloudTarget) throw error;
       destination = path.join(cfg.LOCAL_VIDEO_DIR, filename);
@@ -879,20 +894,15 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
   if (kind === 'document' && dir === 'in' && process.platform === 'win32') {
     try { await fs.promises.writeFile(destination + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n'); } catch (_) {}
   }
-  if (area === 'images' && mirrorImages()) {
+  if (relative && area === 'images') {
     try {
-      const mirror = require('./backup').cloudPathFor({ kind, filename, ts, source:'whatsapp' });
-      if (mirror) { await fs.promises.mkdir(path.dirname(mirror), { recursive: true }); await fs.promises.writeFile(mirror, buf); }
+      const mirror = path.join(cfg.CLOUD_ROOT, relative);
+      await require('./cloud-io').prepareParent(cfg.CLOUD_ROOT, mirror);
+      await fs.promises.writeFile(mirror, buf, { flag: 'wx' });
+      rec.cloudFile = relative;
     } catch (_) {}
   }
-  const serve = `/media/${area}/` + encodeURIComponent(filename);
-
-  const rec = {
-    id, ts, dir, kind, chat: chatName, number, mimetype: media.mimetype,
-    filename, serve, size: buf.length, caption: require('./content/message-text')(msg.body),
-    docName: msg.type === 'document' ? (msg._data && msg._data.filename) || '' : '',
-    cloud: !!cloudTarget && destination === cloudTarget,
-  };
+  if (rec.cloudFile) rec.cloudFileLayout = cfg.CLOUD_LAYOUT;
   // The index not taking the record (disk full, drive gone) is a storage
   // problem like the file write above, not a sign that WhatsApp changed.
   try { store.addRecord(rec); } catch (e) { e.storage = true; throw e; }

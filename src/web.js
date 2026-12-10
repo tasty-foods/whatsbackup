@@ -122,7 +122,7 @@ const SETTING_SPEC = {
   port: { type: 'int', min: 1024, max: 65535, restart: true },
   mediaRoot: { type: 'dir', restart: true },
   cloudRoot: { type: 'dir', restart: true },
-  cloudLayout: {type:'enum',values:['flat','source-date']},
+  cloudLayout: {type:'enum',values:['content','flat','source-date']},
   gmailEnabled:{type:'bool'},
   gmailQuery:{type:'path'},
   gmailSyncMinutes:{type:'int',min:0,max:10080},
@@ -316,11 +316,14 @@ function createApp() {
     for (const p of [...new Set(options)]) { try { if ((await fs.promises.stat(p)).isFile()) return p; } catch (_) {} }
     return null;
   };
+  const fileEvidence = record => {
+    try { return require('./cloud-catalog').evidence(record); } catch (_) { return {}; }
+  };
   const serveFrom = (dirs, kind, allowed) => async (req, res) => {
     const name = safeName(req.params.name); // express already URL-decodes params
     if (!name) return res.status(400).end();
     if (allowed && !allowed.test(name)) return res.status(404).end();
-    const wanted = rec => rec.filename === name && (kind === 'file' ? !['image','sticker','video'].includes(rec.kind) : rec.kind === kind);
+    const wanted = rec => rec.filename === name && (kind === 'file' ? !['image','sticker','video'].includes(rec.kind) : rec.kind === kind || (kind === 'image' && rec.kind === 'sticker'));
     const lookup = () => !kind ? null
       : typeof store.findByFilename === 'function' ? store.findByFilename(name, wanted)
       : typeof store.findRecord === 'function' ? store.findRecord(wanted)
@@ -337,7 +340,11 @@ function createApp() {
     if (!candidate) return res.status(404).end();
     if(kind==='file') {
       res.set('X-Content-Type-Options','nosniff');res.set('Content-Security-Policy',"sandbox; default-src 'none'");
-      if(/\.(html?|xhtml|svg|xml|mhtml?|js|mjs|css)$/i.test(record?.docName||name)||/^(text\/html|image\/svg\+xml|application\/(xhtml\+xml|javascript))/.test(record?.mimetype||''))res.attachment(record?.docName||name);
+      if (/\.(html?|xhtml|svg|xml|mhtml?|js|mjs|css)$/i.test(record?.docName || name) || /^(text\/html|image\/svg\+xml|application\/(xhtml\+xml|javascript))/.test(record?.mimetype || '')) {
+        const { downloadName, titleFor } = require('../public/content-names');
+        const evidence = record ? fileEvidence(record) : {};
+        res.attachment(record ? downloadName(record, titleFor(record, evidence.label, evidence.album)) : name);
+      }
     } else mediaHeaders(res, name);
     res.sendFile(candidate, (err) => { if (err && !res.headersSent) res.status(404).end(); });
   };
@@ -471,6 +478,7 @@ function createApp() {
     sameOrigin,
     getRecord: id => store.get(id),
     hiddenIds: () => store.hiddenIds(),
+    evidenceFor: fileEvidence,
     pathsFor: async record => {
       const backup = require('./backup');
       return backup.pathsFor(record);
@@ -921,8 +929,18 @@ function createApp() {
   });
   const organizer=require('./cloud-organizer');
   app.get('/api/backup/organize/status',(_req,res)=>res.json(organizer.status()));
-  app.post('/api/backup/organize/preview',sameOrigin,async(_req,res)=>{try{res.json(await organizer.preview());}catch(e){res.status(400).json({error:e.message});}});
-  for(const action of ['start','undo','stop'])app.post('/api/backup/organize/'+action,sameOrigin,(_req,res)=>{const r=organizer[action]();res.status(r.ok?200:409).json(r);});
+  app.post('/api/backup/organize/preview', sameOrigin, async (req, res) => {
+    try { res.json(await organizer.preview(req.body?.layout || 'content')); }
+    catch (error) { res.status(400).json({ error: error.message }); }
+  });
+  app.post('/api/backup/organize/start', sameOrigin, (req, res) => {
+    const result = organizer.start(req.body?.layout || 'content', req.body?.previewId || '');
+    res.status(result.ok ? 200 : 409).json(result);
+  });
+  for (const action of ['undo','stop']) app.post('/api/backup/organize/' + action, sameOrigin, (_req, res) => {
+    const result = organizer[action]();
+    res.status(result.ok ? 200 : 409).json(result);
+  });
 
   // ---- Conversations and the index, copied to the cloud folder ----
   const archiveBackup = require('./archive-backup');

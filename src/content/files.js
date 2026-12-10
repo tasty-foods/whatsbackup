@@ -68,9 +68,9 @@ const documentCards = lane(30000), documentReader = lane(60000);
 // Video posters have a lane of their own: a slow clip on the cloud drive must
 // not hold up the photo thumbnails behind it.
 const posters = lane(30000);
-const dirsFor = rec => require('../backup').pathsFor(rec).map(file => path.dirname(file));
+const pathsFor = rec => require('../backup').pathsFor(rec);
 const thumbnailPath = (rec, suffix = '') => path.join(cfg.DATA_DIR, 'thumbnails', crypto.createHash('sha256').update(`${rec.id}:${rec.size}:${rec.filename}${suffix}`).digest('hex') + '.jpg');
-const extract = (rec, options = {}) => { const s = settings.read(); return indexing({ ...rec, dirs: dirsFor(rec), frames: s.aiVideoFrames, pages: s.aiDocumentPages, ocrPages: s.aiOcrPages, poster: rec.kind === 'video' ? thumbnailPath(rec) : null, ...options }); };
+const extract = (rec, options = {}) => { const s = settings.read(); return indexing({ ...rec, paths: pathsFor(rec), frames: s.aiVideoFrames, pages: s.aiDocumentPages, ocrPages: s.aiOcrPages, poster: rec.kind === 'video' ? thumbnailPath(rec) : null, ...options }); };
 const pending = new Map();
 async function thumbnail(rec, large = false) {
   const format = rec.kind === 'document' ? PreviewFormat.of(rec) : null;
@@ -78,7 +78,7 @@ async function thumbnail(rec, large = false) {
   try { await fs.access(destination); return destination; } catch (_) {}
   if (rec.kind === 'video') return poster(rec, destination);
   const run = large ? documentReader : format ? documentCards : thumbs;
-  if (!pending.has(destination)) pending.set(destination, run({ action: 'thumbnail', filename: rec.filename, dirs: dirsFor(rec), destination, format,
+  if (!pending.has(destination)) pending.set(destination, run({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format,
     extension: format ? PreviewFormat.extension(rec) : null, edge: large ? 2000 : undefined }).finally(() => pending.delete(destination)));
   return pending.get(destination);
 }
@@ -92,7 +92,7 @@ function poster(rec, destination) {
   const key = rec.id + ':' + (rec.size || 0);
   const at = posterFailed.get(key);
   if (at && Date.now() - at < POSTER_RETRY_MS) return Promise.resolve(null);
-  if (!pending.has(destination)) pending.set(destination, posters({ action: 'thumbnail', filename: rec.filename, dirs: dirsFor(rec), destination, format: 'video' })
+  if (!pending.has(destination)) pending.set(destination, posters({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format: 'video' })
     .then(file => { posterFailed.delete(key); return file; }, error => {
       if (!['MISSING', 'FILE_UNAVAILABLE'].includes(error && error.code)) {
         if (posterFailed.size >= 2000) posterFailed.delete(posterFailed.keys().next().value);
@@ -124,7 +124,7 @@ async function documentPreview(rec, compact) {
   if (compact && excerpts.has(key)) return excerpts.get(key);
   if (!pending.has(key)) {
     const run = compact ? documentCards : documentReader;
-    pending.set(key, run({ ...rec, dirs: dirsFor(rec), action: 'document-preview', compact, ocrPages: 0 }).then(result => {
+    pending.set(key, run({ ...rec, paths: pathsFor(rec), action: 'document-preview', compact, ocrPages: 0 }).then(result => {
       // Embedded covers are already cached by the dashboard's HTTP response.
       // Keep just the small text/cell excerpts in the capture engine.
       if (compact && !result.cover) {
@@ -136,4 +136,4 @@ async function documentPreview(rec, compact) {
   }
   return pending.get(key);
 }
-module.exports = { extract, thumbnail, documentPreview, dirsFor, thumbnailPath, dropThumbnails };
+module.exports = { extract, thumbnail, documentPreview, pathsFor, thumbnailPath, dropThumbnails };

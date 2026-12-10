@@ -35,10 +35,9 @@ async function duration(file) {
     });
   });
 }
-async function resolveFile(dirs, filename) {
+async function resolveFile({paths, dirs, filename}) {
   if (!filename || path.basename(filename) !== filename) throw new Error('Invalid file name.');
-  for (const dir of [...new Set(dirs)]) {
-    const file = path.join(dir, filename);
+  for (const file of new Set(paths || dirs.map(dir => path.join(dir, filename)))) {
     try { if ((await fs.stat(file)).isFile()) return file; } catch (_) {}
   }
   // Coded so the AI queue can tell "not here now" from "cannot be read".
@@ -65,7 +64,7 @@ async function renderPdfPage(pdf, page, edge) {
 }
 
 async function thumbnail(task) {
-  const file = await resolveFile(task.dirs, task.filename);
+  const file = await resolveFile(task);
   let source = file;
   if (task.format === 'pdf') {
     if ((await fs.stat(file)).size > 200 * 1024 * 1024) throw new Error('PDF is too large for a thumbnail.');
@@ -109,7 +108,7 @@ async function readPrefix(file, length) {
 }
 
 async function extract(task) {
-  const file = await resolveFile(task.dirs, task.filename);
+  const file = await resolveFile(task);
   const stat = await fs.stat(file);
   if (task.kind === 'video') {
     const seconds = await duration(file);

@@ -22,7 +22,7 @@ function mediaUrl(value) {
 }
 const MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/tiff': 'tiff', 'image/bmp': 'bmp', 'image/x-adobe-dng': 'dng', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi', 'video/mpeg': 'mpeg', 'video/mp2t': 'mts', 'video/3gpp': '3gp' };
 
-function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {} }) {
+function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
   const state = { status: 'unlinked', linked: false, busy: false, stopping: false, lastError: null, lastRun: null, progress: null };
   const aliasesFile = path.join(paths.DATA_DIR, 'googlephotos-picker-seen.json');
   let vault = null, tokens = null, loaded = false, loading = null, refreshing = null, clientSecret = '', oauth = null, selection = null, controller = null, epoch = 0, disconnecting = false;
@@ -132,7 +132,10 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   async function recordFile(record, signal) {
     if (!record || !/^[a-f0-9]{64}$/.test(record.hash || '')) return null;
     const dirs = record.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : [cfg.IMAGES_DIR];
-    for (const directory of dirs.filter(Boolean)) { const file = path.join(directory, record.filename); try { if (await hashFile(file, signal) === record.hash) return file; } catch (_) { signal?.throwIfAborted(); } }
+    const candidates = dirs.filter(Boolean).map(dir => path.join(dir, record.filename));
+    for (const file of new Set([...candidates, ...cloudPathsFor(record)])) {
+      try { if (await hashFile(file, signal) === record.hash) return file; } catch (_) { signal?.throwIfAborted(); }
+    }
     return null;
   }
   async function download(item, signal) {
@@ -269,6 +272,6 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   return { setVault, setClientSecret, init, shutdown, getState: status, beginConnect, createSession, checkSession, importSelected, cancel, disconnect };
 }
 let instance;
-const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record) });
+const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
 module.exports = { createConnector, mediaUrl, validPickerUri, recordId };
 for (const method of ['setVault', 'setClientSecret', 'init', 'shutdown', 'getState', 'beginConnect', 'createSession', 'checkSession', 'importSelected', 'cancel', 'disconnect']) module.exports[method] = (...args) => current()[method](...args);

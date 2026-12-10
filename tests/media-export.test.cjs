@@ -41,8 +41,26 @@ test('selected exports deduplicate IDs and preserve colliding file names safely'
   assert.equal(entries.length, 5);
   assert.equal(new Set(entries.map(e => e.name.toLowerCase())).size, 5);
   assert.ok(entries.every(e => !/[\\/]/.test(e.name)));
-  assert.equal(entries[3].name, 'file');
+  assert.equal(entries[3].name, 'File.pdf');
   assert.equal(entries[4].name, '_CON.pdf');
+});
+
+test('ZIP entries use the same descriptive titles and safe extensions as individual downloads', async t => {
+  const f = fixture(t);
+  const photo = f.add('photo', 'IMG_1010.jpg');
+  fs.renameSync(path.join(f.root, photo.filename), path.join(f.root, 'IMG_1010.jpg'));
+  photo.filename = 'IMG_1010.jpg';
+  photo.kind = 'image';
+  const archived = f.add('safe', 'report.exe');
+  archived.kind = 'document';
+  fs.renameSync(path.join(f.root, archived.filename), path.join(f.root, 'report.exe.download'));
+  archived.filename = 'report.exe.download';
+  const part = f.add('part', 'records.tar.gz');
+  fs.renameSync(path.join(f.root, part.filename), path.join(f.root, 'records.tar.gz'));
+  part.filename = 'records.tar.gz';
+  const evidenceFor = file => ({ label: file === photo ? { caption: 'The mixer assembly' } : {} });
+  const entries = await planSelection(['photo', 'safe', 'part'], { ...f, evidenceFor });
+  assert.deepEqual(entries.map(e => e.name), ['The mixer assembly.jpg', 'report.download', 'records.tar.gz']);
 });
 
 test('unknown, quarantined and missing files reject the whole selection', async t => {
