@@ -11,7 +11,10 @@ window.ContentSearch = (() => {
   feedback.id = 'content-result-status';
   feedback.className = 'library-query-feedback';
   feedback.setAttribute('role', 'status');
-  $('media-toolbar').after(panel, feedback);
+  // The two disclosure toggles share one line; the result note and the
+  // active-filter chips sit below them.
+  $('media-toolbar').after(panel);
+  (document.querySelector('#view-media > .collection-browser') || panel).after(feedback);
   panel.querySelector('[data-settings-tab]').onclick = () => openSettingsTab('ai');
   const localButton = document.createElement('button'); localButton.className = 'btn'; localButton.textContent = 'Read document text locally'; localButton.title = 'No AI account or budget needed. Scanned pages can be added with AI later.'; $('content-index-run').after(localButton);
   localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); else lastRunning = true; refresh(); } catch (e) { Workspace.toast(e.message); } };

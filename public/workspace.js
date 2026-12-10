@@ -1,4 +1,11 @@
 'use strict';
+// The top bar shows a hairline only once the page has scrolled.
+(() => {
+  let queued = false;
+  const update = () => { queued = false; document.documentElement.classList.toggle('is-scrolled', window.scrollY > 4); };
+  window.addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive:true });
+  update();
+})();
 window.Workspace = (() => {
   const defaults = { uiTheme:'system', uiLayout:'grid', uiDensity:'comfortable', uiStartView:'overview', uiReduceMotion:false, uiVideoPreview:true, uiShowCaptions:true };
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
@@ -265,12 +272,16 @@ window.Workspace = (() => {
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>applyPreferences(preferences));
   node('workspace-date').textContent=new Date().toLocaleDateString([],{weekday:'short',day:'numeric',month:'long'});
   try{applyPreferences({...defaults,...JSON.parse(localStorage.getItem('whatsbackup-appearance')||'{}')});}catch(_){applyPreferences(defaults);}
+  // app.js has already opened the start view remembered on this PC.
+  const viewsAtStart = viewChanges;
+  onView(currentView);   // the title for that view, which app.js could not set before this module existed
   async function init(){
     try {
       const [settings,data]=await Promise.all([requestJson('/api/settings'),requestJson('/api/library')]);
       applyPreferences(settings.settings);setLibrary(data);ready=true;
-      // Home is already showing: opening it again would load its data twice.
-      if(currentView==='overview' && preferences.uiStartView!=='overview' && !window.DashboardResume?.restoring())setView(preferences.uiStartView);
+      // Only when the saved choice differs from what is already showing, and
+      // nobody has moved since: opening the same view again loads its data twice.
+      if(viewChanges===viewsAtStart && currentView!==preferences.uiStartView && !window.DashboardResume?.restoring())setView(preferences.uiStartView);
     }catch(error){toast('Some workspace preferences could not load: '+error.message);}
   }
   const whenReady = init();

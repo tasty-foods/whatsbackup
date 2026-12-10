@@ -192,7 +192,6 @@ const tileLabelSig = new WeakMap();   // tile -> signature of the AI label it wa
 let lbId = null;           // id of the item currently open in the lightbox
 const CHUNK = 72;
 
-function fmtTime(ms) { return ms === null ? '' : new Date(ms).toLocaleString([], { hour: '2-digit', minute: '2-digit' }); }
 function dayKey(ms) { return ms === null ? 'undated' : new Date(ms).toDateString(); }
 function dayLabel(ms) {
   if (ms === null) return 'Date unknown';
@@ -205,6 +204,27 @@ function dayLabel(ms) {
 }
 function escapeHtml(s) {
   return (s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+// One look for "nothing here" and "could not load" everywhere: a short title,
+// an optional plain sentence and optional buttons ({ text, attrs }).
+function emptyStateHtml(title, hint, buttons, opts = {}) {
+  const cls = 'empty-state' + (opts.error ? ' is-error' : '') + (opts.extra ? ' ' + opts.extra : '');
+  const actions = (buttons || []).map((b) => '<button class="btn small" type="button"' + (b.attrs ? ' ' + b.attrs : '') + '>' + escapeHtml(b.text) + '</button>').join('');
+  return '<div class="' + cls + '"' + (opts.error ? ' role="alert"' : '') + '><p class="empty-title">' + escapeHtml(title) + '</p>'
+    + (hint ? '<p class="empty-hint">' + escapeHtml(hint) + '</p>' : '')
+    + (actions ? '<div class="empty-actions">' + actions + '</div>' : '') + '</div>';
+}
+// A failed request, drawn where its answer would have gone, with a Try again
+// that repeats only that request. Never shown as "nothing here".
+function showLoadError(el, what, retry, extra) {
+  if (!el) return;
+  el.innerHTML = emptyStateHtml('Could not load ' + what, 'The app did not answer. Try again in a moment.', retry ? [{ text: 'Try again', attrs: 'data-retry' }] : [], { error: true, extra });
+  const button = el.querySelector('[data-retry]');
+  if (button) button.addEventListener('click', () => { button.disabled = true; button.textContent = 'Trying again…'; retry(); });
+}
+// Shown while a list loads for the first time, so a view never opens blank.
+function showLoading(el, what, extra) {
+  if (el) el.innerHTML = emptyStateHtml('Loading ' + what + '…', '', [], { extra });
 }
 // Stickers sit with images; voice notes, audio and documents are "files".
 const FILE_KINDS = new Set(['voice', 'audio', 'document']);
@@ -244,18 +264,11 @@ function tile(r) {
   const s = SOURCES.find((x) => x.id === srcOf(r)) || SOURCES[0];
   const badge = '<span class="badge ' + (r.dir === 'out' ? 'out' : 'in') + '" data-source="' + s.id + '">' + (r.dir === 'out' ? s.badgeOut : s.badgeIn) + '</span>';
   const lbl = typeof AI !== 'undefined' ? AI.labelFor(r.id) : null;
-  const albumTag = lbl && lbl.groupName
-    ? `<span class="albumtag">${escapeHtml(lbl.groupEmoji || '📁')} ${escapeHtml(lbl.groupName)}</span>` : '';
-  // Backed up is the norm and goes unmarked; only what is still on this PC
-  // alone gets a mark, and only when there is a cloud folder to be missing from.
-  const local = typeof Backup !== 'undefined' && Backup.configured() && Backup.onlyHere().has(r.id);
-  const bk = local ? '<span class="bk local" title="On this PC only — not yet in your cloud folder">⚠</span>' : '';
-  const cap = `<div class="cap"><span class="chat">${escapeHtml(r.chat)}</span>${bk}<span class="time">${fmtTime(LibraryOrder.time(r))}</span></div>${albumTag}`;
   // Kept as a final, or one of a set the AI has a suggestion about.
   const fin = typeof Finals !== 'undefined' ? (Finals.isKept(r.id) ? '<span class="fin" title="Kept as a final — a copy is in your Finals folder">★ Final</span>'
     : Finals.isSuggested(r.id) ? '<span class="fin sug" title="One of several versions — the AI has a suggestion. See Finals.">✦ versions</span>' : '') : '';
   if (r.kind === 'image' || r.kind === 'sticker') {
-    el.innerHTML = `<img loading="lazy" decoding="async" src="/api/thumbnail/${encodeURIComponent(r.id)}" alt="${escapeHtml(lbl?.label?.caption || r.caption || 'Saved photo')}" />${fin}${badge}${cap}`;
+    el.innerHTML = `<img loading="lazy" decoding="async" src="/api/thumbnail/${encodeURIComponent(r.id)}" alt="${escapeHtml(lbl?.label?.caption || r.caption || 'Saved photo')}" />${fin}${badge}`;
   } else if (r.kind === 'video') {
     // A real first frame as the still, made once by the engine; the clip
     // itself is only fetched when the pointer rests on it.
@@ -263,14 +276,14 @@ function tile(r) {
         <video class="tile-vid" muted playsinline loop preload="none" poster="/api/thumbnail/${encodeURIComponent(r.id)}" data-src="${r.serve}#t=${PREVIEW_AT}"></video>
         <div class="play">▶</div>
         <div class="mutehint" title="Muted while previewing — click to open it with sound">🔇</div>
-      </div>${fin}${badge}${cap}`;
+      </div>${fin}${badge}`;
   } else {
     const name = LibraryOrder.filename(r);
     const l = lbl && lbl.label;
     const title = l && (l.summary || (l.title && l.title !== name)) ? `<div class="filetitle">${escapeHtml((l.title && l.title !== name ? l.title : '') || String(l.summary || '').slice(0, 90))}</div>` : '';
     el.innerHTML = `<div class="filetile"><div class="fileicon">${KIND_ICON[r.kind] || '📎'}</div>
         <div class="filename">${escapeHtml(name)}</div>
-        <div class="filekind">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}${l && l.doc_type && l.doc_type !== 'other' ? ' · ' + escapeHtml(l.doc_type) : ''}</div>${title}</div>${fin}${badge}${cap}`;
+        <div class="filekind">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}${l && l.doc_type && l.doc_type !== 'other' ? ' · ' + escapeHtml(l.doc_type) : ''}</div>${title}</div>${fin}${badge}`;
     FilePreviews.decorateCard(el, r, l);
   }
   el.addEventListener('click', (event) => { if (event.target.closest('.tile-favorite,.tile-select')) return; event.preventDefault(); openLightbox(r); });
@@ -391,12 +404,15 @@ function render(all) {
   els.gallery.querySelectorAll('video').forEach(video => { video.pause(); video.removeAttribute('src'); video.load(); });
   els.gallery.innerHTML = '';
   renderedCount = 0; lastDayRendered = null; sentinel = null;
-  const none = filteredCache.length === 0;
-  els.empty.classList.toggle('hidden', !none);
+  // Until the library's first answer, an empty list means "not here yet":
+  // the loading line (or the could-not-load box) stays instead.
+  const none = filteredCache.length === 0 && listLoaded;
+  if (listLoaded) els.empty.classList.toggle('hidden', !none);
   if (none) {
     els.empty.innerHTML = allItems.length
-      ? 'Nothing matches. <button class="btn small" id="empty-clear">Clear all</button>'
-      : 'Your gallery is empty. <button class="btn small" data-source-action="connection">Connect a source</button> <button class="btn small" data-source-action="history">Import WhatsApp history</button>';
+      ? emptyStateHtml('Nothing matches', 'No saved file fits these filters.', [{ text: 'Clear all filters', attrs: 'id="empty-clear"' }])
+      : emptyStateHtml('Your library is empty', 'Photos, videos and files appear here as soon as a source saves them.',
+        [{ text: 'Connect a source', attrs: 'data-source-action="connection"' }, { text: 'Import WhatsApp history', attrs: 'data-source-action="history"' }]);
     const ec = document.getElementById('empty-clear'); if (ec) ec.addEventListener('click', clearAll);
   }
   if (io) io.disconnect();
@@ -839,7 +855,14 @@ async function readItems() {
       renderSourceBar();
       if (currentView === 'overview') Overview.renderRecent?.();
     }
-  } catch (e) { /* transient */ }
+  } catch (e) {
+    // Later polls fail quietly and try again; a first load that fails says so
+    // where the library would be, rather than leaving an empty page.
+    if (!listLoaded) {
+      els.empty.classList.remove('hidden');
+      showLoadError(els.empty, 'your library', () => { showLoading(els.empty, 'your library'); loadItems(true); });
+    }
+  }
 }
 // A whole new copy of the library has arrived. Tiles hold on to the record
 // they were drawn from, so records that are still there are updated in place,
@@ -1078,7 +1101,7 @@ const Cleanup = (function () {
   function renderGroups() {
     if (!data) return;
     if (!data.groups.length) {
-      groupsEl.innerHTML = "<p class=" + q("muted") + " style=" + q("padding:20px 0") + ">Nothing to suggest. The library is tidy.</p>";
+      groupsEl.innerHTML = emptyStateHtml("Nothing to suggest", "The library is tidy.");
       summary.textContent = data.library + " items looked at, nothing to suggest.";
       bQuar.disabled = true; return;
     }
@@ -1132,7 +1155,13 @@ const Cleanup = (function () {
     summary.textContent = "Checking your library…";
     // requestJson, so an error reply is an error here too, not a list with no groups.
     let fresh;
-    try { fresh = await requestJson("/api/cleanup/suggest"); } catch (e) { summary.textContent = "Couldn’t check the library — " + e.message; return; }
+    try { fresh = await requestJson("/api/cleanup/suggest"); }
+    catch (e) {
+      summary.textContent = "Could not check the library.";
+      // Suggestions already on screen stay; with none yet, say so where they would be.
+      if (!data) showLoadError(groupsEl, "suggestions", load);
+      return;
+    }
     data = fresh;
     // Drop ticks for things that are no longer suggested.
     const live = new Set(); for (const g of data.groups) for (const it of g.items) live.add(it.id);
@@ -1143,7 +1172,8 @@ const Cleanup = (function () {
 
   async function loadQuar() {
     let qd = null;
-    try { qd = await (await fetch("/api/cleanup/list")).json(); } catch (e) { return; }
+    try { qd = await requestJson("/api/cleanup/list"); }
+    catch (e) { if (!quarList.querySelector(".cl-item")) showLoadError(quarList, "what was set aside", loadQuar); return; }
     quarCount.textContent = qd.count ? qd.count + " item" + (qd.count === 1 ? "" : "s") + " · " + mb(qd.bytes) : "empty";
     quarList.innerHTML = qd.count ? "<div class=" + q("cl-grid") + ">" + qd.items.map((it) =>
         "<label class=" + q("cl-item" + (pickedQ.has(it.id) ? " on" : "")) + " data-qid=" + q(it.id) + ">"
@@ -1443,9 +1473,11 @@ const fmtBytes = (n) => {
 let settingsLoaded = false;
 async function loadSettings() {
   try {
-    const d = await (await fetch('/api/settings')).json();
+    const d = await requestJson('/api/settings');
     for (const [key, type] of Object.entries(FIELDS)) writeField(key, type, d.settings[key]);
     settingsLoaded = true;
+    $('settings-load-error')?.remove();
+    if (S.saveStatus.textContent === 'Could not load settings') S.saveStatus.textContent = '';
     window.AiModels?.setSaved({ provider: d.settings.aiProvider, model: d.settings.aiModel, modelMode: d.settings.aiOpenaiModelMode || 'manual', baseUrl: d.settings.aiBaseUrl, apiMode: d.settings.aiOpenaiApiMode || 'auto', effort: d.settings.aiOpenaiReasoningEffort || 'auto' });
     if (window.Workspace) window.Workspace.applyPreferences(d.settings);
     S.limit.value = d.settings.backfillLimit;
@@ -1491,7 +1523,15 @@ async function loadSettings() {
     }
     settingsDirty.clear();
     showDirty();
-  } catch (e) { S.saveStatus.textContent = 'Could not load settings'; }
+  } catch (e) {
+    S.saveStatus.textContent = 'Could not load settings';
+    // Said at the top of the dialog too, with a way to ask again, since the
+    // form below is not filled in and should not be trusted.
+    if (settingsLoaded) return;
+    let box = $('settings-load-error');
+    if (!box) { box = document.createElement('div'); box.id = 'settings-load-error'; S.modal.querySelector('.modal-body')?.prepend(box); }
+    showLoadError(box, 'your settings', loadSettings);
+  }
 }
 
 async function loadStorage() {
@@ -1779,6 +1819,8 @@ function storageLine(h) {
   return 'New files cannot be saved: ' + (h.storageError || h.lastStorageError || 'the media folder could not be written to.').replace(/\.?$/, '.')
     + ' Free up disk space or check the media folder in Settings.';
 }
+// Written only when the words change, so a screen reader announces the banner once.
+function setHealthText(text) { const el = $('health-text'); if (el.textContent !== text) el.textContent = text; }
 function updateConn(s) {
   if (S.conn) {
     if (s.status === 'ready') S.conn.innerHTML = `<span class="ok-text">● Linked${s.me ? ' as ' + escapeHtml(s.me) : ''}</span> · ${s.counts.images} images · ${s.counts.videos} videos saved`;
@@ -1803,12 +1845,12 @@ function updateConn(s) {
   if (h.ok) healthDismissed = false;
   const update = $('health-update');
   if (storageFailing && !storageDismissed) {
-    $('health-text').textContent = storageLine(h);
+    setHealthText(storageLine(h));
     if (update) update.classList.add('hidden');      // an update does not free disk space
     healthShowing = 'storage';
     healthBanner.classList.remove('hidden');
   } else if (!h.ok && !storageFailing && !healthDismissed) {
-    $('health-text').textContent = `Capture may be broken — ${h.consecutiveFailures} downloads failed in a row. WhatsApp may have changed something.`;
+    setHealthText(`Capture may be broken - ${h.consecutiveFailures} downloads failed in a row. WhatsApp may have changed something.`);
     if (update) update.classList.remove('hidden');
     healthShowing = 'downloads';
     healthBanner.classList.remove('hidden');
@@ -2132,12 +2174,16 @@ const Convo = (function () {
   }
 
   async function enter() { if (!entered) { entered = true; await loadChats(); } else if (!searchMode) loadChats(); }
+  let chatsLoaded = false;   // the list has been drawn from a real answer at least once
   async function loadChats() {
+    if (!chatsLoaded && !chatsEl.children.length) showLoading(chatsEl, 'conversations', 'convo-empty');
     try {
       const chats = await requestJson('/api/chats');
+      chatsLoaded = true;
       if (!searchEl.value.trim()) renderChats(chats);
     } catch (e) {
-      if (!searchEl.value.trim() && !chatsEl.children.length) chatsEl.textContent = 'Could not load conversations. Open Conversations again to retry.';
+      // A list already on screen stays; the next refresh tries again.
+      if (!searchEl.value.trim() && !chatsLoaded) showLoadError(chatsEl, 'your conversations', loadChats, 'convo-empty');
     }
   }
   function refreshChats() { if (!searchMode) loadChats(); }
@@ -2185,7 +2231,7 @@ const Convo = (function () {
     lastChats = chats;
     renderProjectChips();
     if (!chats.length) {
-      chatsEl.innerHTML = '<div class="convo-empty empty-state"><p>No chats saved yet.</p><button class="btn small" type="button">Open import settings</button></div>';
+      chatsEl.innerHTML = emptyStateHtml('No chats saved yet', 'Conversations appear here once WhatsApp is linked, or after importing your history.', [{ text: 'Open import settings' }], { extra: 'convo-empty' });
       chatsEl.querySelector('button').onclick = () => openSettingsTab('history');
       return;
     }
@@ -2205,7 +2251,7 @@ const Convo = (function () {
     } else {
       list.sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
     }
-    if (!list.length) { chatsEl.innerHTML = '<div class="convo-empty empty-state">No conversations in this project yet.</div>'; return; }
+    if (!list.length) { chatsEl.innerHTML = emptyStateHtml('No conversations in this project yet', 'Choose All to see every chat.', [], { extra: 'convo-empty' }); return; }
     let lastProject = null;
     for (const c of list) {
       if (grouped) {
@@ -2247,7 +2293,8 @@ const Convo = (function () {
       return Array.isArray(rows) ? rows : null;
     } catch (e) { return null; }
   }
-  const THREAD_FAILED = '<div class="convo-empty">Could not load this chat. Open it again in a moment.</div>';
+  // A thread that could not be read says so, with a Try again that repeats the same open.
+  function threadFailed(retry) { showLoadError(bodyEl, 'this conversation', retry, 'convo-empty'); }
 
   let chatRequest = 0;
   // The head of a thread: the name, a Sync button that pulls this chat's recent
@@ -2305,10 +2352,10 @@ const Convo = (function () {
     if (match) { latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat(c); }
     renderHead(c, latest);
     resetThread();
-    bodyEl.innerHTML = '<div class="convo-empty">Loading…</div>';
+    showLoading(bodyEl, 'messages', 'convo-empty');
     const rows = await fetchThread(c.chatId, match?.ts || null, match?.id);
     if (ticket !== chatRequest) return;
-    if (!rows) { bodyEl.innerHTML = THREAD_FAILED; return; }
+    if (!rows) { threadFailed(() => openChat(c, match)); return; }
     if (match) rows.push(match);
     if (!drawThread(rows)) return;
     bodyEl.scrollTop = bodyEl.scrollHeight;
@@ -2319,7 +2366,7 @@ const Convo = (function () {
   function drawThread(rows) {
     bodyEl.innerHTML = '';
     ready = true;
-    if (!rows.length) { bodyEl.innerHTML = '<div class="convo-empty">No messages stored for this chat yet. Press ↻ Sync to fetch what WhatsApp still has.</div>'; return false; }
+    if (!rows.length) { bodyEl.innerHTML = emptyStateHtml('No messages saved for this chat yet', 'Press Sync above to fetch what WhatsApp still has.', [], { extra: 'convo-empty' }); return false; }
     oldestTs = rows[0].ts; oldestId = rows[0].id; newestTs = rows[rows.length - 1].ts;
     for (const r of rows) seenIds.add(r.id);
     canLoadOlder = rows.length >= 200;
@@ -2337,14 +2384,14 @@ const Convo = (function () {
     const latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat({ chatId, chatName: name });
     renderHead({ chatId, chatName: name }, latest);
     resetThread();
-    bodyEl.innerHTML = '<div class="convo-empty">Loading…</div>';
+    showLoading(bodyEl, 'messages', 'convo-empty');
     const AFTER = 120;
     const [before, after] = await Promise.all([
       fetchThread(chatId, ts + 1000, '￿'),
       fetchRows('/api/thread?chat=' + encodeURIComponent(chatId) + '&after=' + ts + '&limit=' + AFTER),
     ]);
     if (ticket !== chatRequest) return;
-    if (!before && !after) { bodyEl.innerHTML = THREAD_FAILED; return; }
+    if (!before && !after) { threadFailed(() => openAt(chatId, ts, chatName, hitId)); return; }
     const ids = new Set((before || []).map((r) => r.id));
     const rows = (before || []).concat((after || []).filter((r) => !ids.has(r.id)));
     if (!drawThread(rows)) return;
@@ -2365,14 +2412,39 @@ const Convo = (function () {
     const rows = await fetchThread(activeChat.chatId, oldestTs, oldestId);
     loading = false;
     if (ticket !== chatRequest) return;
-    if (!rows) return;              // no answer: the next scroll to the top tries again
+    // No answer: say so at the top; the next scroll up tries again.
+    if (!rows) { olderFailed(true); return; }
+    olderFailed(false);
     if (!rows.length) { canLoadOlder = false; return; }
     canLoadOlder = rows.length >= 200;
     const prevH = bodyEl.scrollHeight, prevTop = bodyEl.scrollTop;
     oldestTs = rows[0].ts; oldestId = rows[0].id;
     for (const r of rows) seenIds.add(r.id);
     bodyEl.insertBefore(buildBubbles(rows), bodyEl.firstChild);
+    dedupeDays();
     bodyEl.scrollTop = prevTop + (bodyEl.scrollHeight - prevH);
+  }
+  function olderFailed(on) {
+    const row = bodyEl.querySelector(':scope > .older-failed');
+    if (!on) { if (row) row.remove(); return; }
+    if (row) return;
+    const el = document.createElement('div');
+    el.className = 'day-sep older-failed';
+    el.setAttribute('role', 'status');
+    el.textContent = 'Could not load earlier messages - scroll up to try again';
+    const prevH = bodyEl.scrollHeight, prevTop = bodyEl.scrollTop;
+    bodyEl.insertBefore(el, bodyEl.firstChild);
+    bodyEl.scrollTop = prevTop + (bodyEl.scrollHeight - prevH);
+  }
+  // Each batch starts with its own day line; where a live batch or an older
+  // page meets the thread on the same day, only the first line stays. The
+  // key is the date, not the words, so a 'Today' from before midnight stays apart.
+  function dedupeDays() {
+    let lastDay = null;
+    for (const el of [...bodyEl.children]) {
+      if (!el.classList.contains('day-sep') || !el.dataset.day) continue;
+      if (el.dataset.day === lastDay) el.remove(); else lastDay = el.dataset.day;
+    }
   }
 
   function buildBubbles(rows) {
@@ -2380,7 +2452,7 @@ const Convo = (function () {
     let lastDay = null;
     for (const m of rows) {
       const day = dayLabel(m.ts);
-      if (day !== lastDay) { const s = document.createElement('div'); s.className = 'day-sep'; s.textContent = day; frag.appendChild(s); lastDay = day; }
+      if (day !== lastDay) { const s = document.createElement('div'); s.className = 'day-sep'; s.dataset.day = new Date(m.ts).toDateString(); s.textContent = day; frag.appendChild(s); lastDay = day; }
       const b = document.createElement('div');
       b.className = 'bubble' + (m.fromMe ? ' out' : '');
       b.dataset.messageId = m.id;
@@ -2418,8 +2490,9 @@ const Convo = (function () {
     const fresh = rows.filter((r) => !seenIds.has(r.id));
     if (!fresh.length) return false;
     for (const r of fresh) seenIds.add(r.id);
-    const nearBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
+    const nearBottom = pinned || bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
     bodyEl.appendChild(buildBubbles(fresh));
+    dedupeDays();
     newestTs = fresh[fresh.length - 1].ts;
     if (nearBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
     return true;
@@ -2479,13 +2552,13 @@ const Convo = (function () {
       const matches = chats.filter(c => (c.chatName || c.chatId).toLowerCase().includes(ql) || AI.matchesChat(c.chatId, ql));
       renderSearch(msgs, q, matches);
     } catch (error) {
-      if (searchEl.value.trim() === q) chatsEl.textContent = 'Search could not finish. Try again in a moment.';
+      if (searchEl.value.trim() === q) showLoadError(chatsEl, 'search results', runSearch, 'convo-empty');
     }
   }
   function renderSearch(res, q, about) {
     about = about || [];
     if (!res.length && !about.length) {
-      chatsEl.innerHTML = '<div class="convo-empty" style="padding:24px">No matching chats or messages. Try a name or another word.</div>';
+      chatsEl.innerHTML = emptyStateHtml('No matching chats or messages', 'Try a name or another word.', [], { extra: 'convo-empty' });
       return;
     }
     chatsEl.innerHTML = '';
@@ -4193,16 +4266,33 @@ const StatusView = (function () {
     try { sum = await (await fetch('/api/status/summary')).json(); } catch (e) { return; }
     renderSummary(); renderSlots(); renderQueue(); renderHistory();
   }
+  // Where a failed first read is reported: neither the consent step nor the
+  // studio is shown then, since either would be a guess.
+  function loadErrorBox(show) {
+    let box = document.getElementById('st-load-error');
+    if (!show) { if (box) box.remove(); return null; }
+    if (!box) { box = document.createElement('div'); box.id = 'st-load-error'; els2.consent.before(box); }
+    return box;
+  }
   async function enter() {
     let consent = false;
-    try { consent = (await (await fetch('/api/status/summary')).json()).consent; } catch (e) {}
+    try { consent = !!(await requestJson('/api/status/summary')).consent; }
+    catch (e) {
+      els2.consent.classList.add('hidden');
+      els2.main.classList.add('hidden');
+      showLoadError(loadErrorBox(true), 'Status Studio', enter);
+      return;
+    }
+    loadErrorBox(false);
     els2.consent.classList.toggle('hidden', consent);
     els2.main.classList.toggle('hidden', !consent);
     if (consent) {
-      const s2 = await (await fetch('/api/settings')).json();
-      savedPrompt = s2.settings.statusAiPrompt || '';
-      if (document.activeElement !== els2.aiPrompt && !promptTimer) els2.aiPrompt.value = savedPrompt;
-      els2.chatAware.checked = !!s2.settings.statusAiChatAware;
+      try {
+        const s2 = await requestJson('/api/settings');
+        savedPrompt = s2.settings.statusAiPrompt || '';
+        if (document.activeElement !== els2.aiPrompt && !promptTimer) els2.aiPrompt.value = savedPrompt;
+        els2.chatAware.checked = !!s2.settings.statusAiChatAware;
+      } catch (_) { /* the studio still works; the saved prompt is filled in next time */ }
       renderTemplates();
       refresh();
     }
@@ -4548,8 +4638,11 @@ const Overview = (function () {
   let projects = [];
   let albums = [];
   let topicsList = [];
+  let topicsTotal = 0;      // all topics; only the newest few are fetched for Home
   let finalSets = [];
-  let entered = false;
+  let loading = null;       // the read in flight, shared by every caller
+  let loadedOnce = false;   // until then the counts show a placeholder, not zeroes
+  let failed = false;       // the last read missed something; what was there is kept
 
   // Sets with a suggestion, as cards that open the Finals view on that set.
   function renderFinals() {
@@ -4570,7 +4663,7 @@ const Overview = (function () {
     const el = $('ov-topics'), sec = $('ov-topics-sec'), count = $('ov-top-count');
     if (!el) return;
     if (sec) sec.classList.toggle('hidden', !topicsList.length);
-    if (count) count.textContent = topicsList.length ? topicsList.length + ' found' : '';
+    if (count) count.textContent = topicsTotal ? topicsTotal + ' found' : '';
     el.innerHTML = topicsList.slice(0, 8).map((t) => `<button class="ov-card" data-kind="topic" data-id="${escapeHtml(t.id)}"><div class="ov-emoji">${t.theme && t.theme.emoji ? escapeHtml(t.theme.emoji) : '💬'}</div><div class="ov-body"><div class="ov-name">${escapeHtml(t.title)}</div><div class="ov-desc">${escapeHtml(t.summary || '')}</div><div class="ov-foot">${escapeHtml(t.chatName || '')} · ${new Date(t.toTs).toLocaleDateString()}${t.decisions && t.decisions.length ? ' · ✓ ' + escapeHtml(t.decisions[0]) : ''}</div></div><div class="ov-count">${t.msgCount}</div></button>`).join('');
   }
 
@@ -4662,9 +4755,16 @@ const Overview = (function () {
     return '<div class="ov-stat"><div class="ov-n">' + n + '</div><div class="ov-l">' + escapeHtml(label) + '</div></div>';
   }
 
-  async function render() {
-    const labelled = (typeof AI !== 'undefined' && AI.labelCount) ? AI.labelCount() : 0;
+  // Shown in place of Home's counts when its data could not be read.
+  function renderLoadError() {
+    let box = $('ov-load-error');
+    if (!failed) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement('div'); box.id = 'ov-load-error'; statsEl.after(box); }
+    showLoadError(box, 'parts of Home', () => { enter(); });
+  }
 
+  async function render() {
+    renderLoadError();
     const shown = allItems.filter((r) => !F.source || srcOf(r) === F.source);
     const photos = shown.filter((r) => r.kind === 'image' || r.kind === 'sticker').length;
     const videos = shown.filter((r) => r.kind === 'video').length;
@@ -4675,6 +4775,15 @@ const Overview = (function () {
     const docs = shown.filter((r) => r.kind === 'document').length;
     const voice = shown.filter((r) => r.kind === 'voice' || r.kind === 'audio').length;
     const kept = typeof Finals !== 'undefined' ? Finals.keptCount() : 0;
+    // Before the library and Home's own data have arrived, a dash rather than
+    // a row of zeroes that reads as an empty archive.
+    if (!listLoaded || !loadedOnce) {
+      statsEl.innerHTML = ['photos', 'videos', 'WhatsApp conversations', 'projects', 'albums'].map((l) => stat('–', l)).join('');
+      renderRecent();
+      renderBackup();
+      renderUpkeep();
+      return;
+    }
     statsEl.innerHTML = stat(photos, photos === 1 ? 'photo' : 'photos')
       + stat(videos, videos === 1 ? 'video' : 'videos')
       + (docs ? stat(docs, docs === 1 ? 'document' : 'documents') : '')
@@ -4682,7 +4791,7 @@ const Overview = (function () {
       + stat(!F.source || F.source === 'whatsapp' ? chats.length : 0, 'WhatsApp conversations')
       + stat(shownProjects.length, 'projects')
       + stat(shownAlbums.length, 'albums')
-      + (topicsList.length ? stat(topicsList.length, 'topics') : '')
+      + (topicsTotal ? stat(topicsTotal, 'topics') : '')
       + (kept ? stat(kept, 'finals kept') : '');
     renderRecent();
     renderBackup();
@@ -4723,27 +4832,29 @@ const Overview = (function () {
       : '<p class="muted small">No albums for this source yet. Browse the Gallery, or set up AI sorting to group your pictures.</p>';
   }
 
-  const fetchGroups = async (kind) => {
-    try { return (await (await fetch('/api/ai/groups?kind=' + kind)).json()).groups || []; }
-    catch (e) { return []; }
-  };
-
-  async function enter() {
-    if (!entered) { entered = true; }
-    const [c, p, a, t, f] = await Promise.all([
-      requestJson('/api/chats').catch(() => []),
-      fetchGroups('chat'),
-      fetchGroups('media'),
-      requestJson('/api/topics').catch(() => ({ topics: [] })),
-      requestJson('/api/finals/sets').catch(() => ({ sets: [] })),
+  // Opening Home, the start-up and the window coming back can all ask at
+  // once; they share one read instead of fetching the same lists two or
+  // three times over.
+  function enter() { return loading ||= load().finally(() => { loading = null; }); }
+  async function load() {
+    let missed = false;
+    // A request that fails keeps what was there before rather than showing an empty Home.
+    const keep = (promise, before) => promise.catch(() => { missed = true; return before; });
+    const [c, p, t, f] = await Promise.all([
+      keep(requestJson('/api/chats'), null),
+      keep(requestJson('/api/ai/groups?kind=chat').then((r) => (r && r.groups) || []), null),
+      keep(requestJson('/api/topics?limit=8'), null),
+      keep(requestJson('/api/finals/sets'), null),
+      // Albums come with the labels, which start-up reads anyway.
+      typeof AI !== 'undefined' ? Promise.all([AI.ensureChatGroups().catch(() => {}), AI.loadLabels({ shared: true }).catch(() => {})]) : null,
     ]);
-    chats = Array.isArray(c) ? c : []; projects = p; albums = a;
-    topicsList = (t && t.topics) || [];
-    finalSets = (f && f.sets) || [];
-    if (typeof AI !== 'undefined') {
-      try { await AI.ensureChatGroups(); } catch (e) {}
-      try { await AI.loadLabels({ shared: true }); } catch (e) {}
-    }
+    if (Array.isArray(c)) chats = c;
+    if (p) projects = p;
+    if (t) { topicsList = t.topics || []; topicsTotal = Number.isInteger(t.total) ? t.total : topicsList.length; }
+    if (f) finalSets = f.sets || [];
+    if (typeof AI !== 'undefined') albums = AI.groups() || [];
+    failed = missed;
+    loadedOnce = true;
     render();
   }
 
@@ -4791,6 +4902,7 @@ const Finals = (function () {
   let suggested = new Set();        // ids in a set with a live suggestion
   let tab = 'suggested';
   let pendingShow = null;
+  let loaded = false, failed = false;   // a failed read keeps the sets already shown
 
   const isKept = (id) => marks.has(id);
   const isSuggested = (id) => suggested.has(id);
@@ -4805,7 +4917,8 @@ const Finals = (function () {
       for (const st of sets) if (st.status === 'suggested') for (const mm of st.members) suggested.add(mm.id);
       const nav = document.getElementById('nav-finals-count');
       if (nav) { const n = sets.filter((x) => x.status === 'suggested').length; nav.textContent = n ? String(n) : ''; }
-    } catch (_) {}
+      loaded = true; failed = false;
+    } catch (_) { failed = true; }
   }
 
   async function toggleKeep(id) {
@@ -4846,10 +4959,11 @@ const Finals = (function () {
     if (!list) return;
     if (sub && dirs) sub.innerHTML = `When several versions of one thing were sent — an advert, a quote, a retaken photo — the AI suggests which is the final. Keeping one copies it to <span class="kbd">${escapeHtml(dirs.local)}</span>${dirs.cloud ? ' and <span class="kbd">' + escapeHtml(dirs.cloud) + '</span>' : ''}; nothing is deleted.`;
     if (tabs) [...tabs.querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b.dataset.status === tab));
+    if (!loaded) { if (failed) showLoadError(list, 'your finals', enter); else showLoading(list, 'your finals'); return; }
     list.innerHTML = '';
     if (tab === 'marks') {
       const rows = [...marks.values()].sort((a, b) => b.at - a.at);
-      if (!rows.length) { list.innerHTML = '<p class="sv-empty">Nothing kept yet. Keep one from a set, or from any item\'s viewer (☆ Keep as final).</p>'; return; }
+      if (!rows.length) { list.innerHTML = emptyStateHtml('Nothing kept yet', 'Keep one from a set, or from any file\'s viewer with Keep as final.'); return; }
       for (const m of rows) {
         const r = allItems.find((x) => x.id === m.id);
         const el = document.createElement('div');
@@ -4864,7 +4978,9 @@ const Finals = (function () {
     }
     const want = tab === 'kept' ? sets.filter((s) => s.status === 'kept') : tab === 'dismissed' ? sets.filter((s) => s.status === 'dismissed') : sets.filter((s) => s.status === 'suggested' || s.status === 'pending');
     if (!want.length) {
-      list.innerHTML = `<p class="sv-empty">${tab === 'suggested' ? 'No sets waiting. Sets appear after the AI has read your photos and documents — run the sorting in Settings, or press “Look for new sets”.' : 'Nothing here yet.'}</p>`;
+      list.innerHTML = tab === 'suggested'
+        ? emptyStateHtml('No sets waiting', 'Sets appear after the AI has read your photos and documents. Run the sorting in Settings, or press Look for new sets.')
+        : emptyStateHtml(tab === 'kept' ? 'Nothing decided yet' : 'Nothing set aside', '');
       return;
     }
     for (const s of want) list.appendChild(setCard(s));
@@ -4875,7 +4991,10 @@ const Finals = (function () {
     }
   }
 
-  async function enter() { await refreshMarks(); render(); }
+  async function enter() {
+    if (!loaded) { failed = false; render(); }
+    await refreshMarks(); render();
+  }
   function showSet(id) {
     const s = sets.find((x) => x.id === id);
     tab = s && s.status === 'kept' ? 'kept' : s && s.status === 'dismissed' ? 'dismissed' : 'suggested';
@@ -4955,6 +5074,7 @@ const Finals = (function () {
 const Topics = (function () {
   const list = $('tp-list'), themes = $('tp-themes'), search = $('tp-search'), chatSel = $('tp-chat');
   let data = { topics: [], themes: [] };
+  let loaded = false, failed = false;   // a failed read keeps the topics already shown
   let theme = '', q = '', chat = '';
   const PAGE = 300;
   let shown = PAGE;                 // how many topics are drawn; more on request
@@ -4982,7 +5102,15 @@ const Topics = (function () {
         chatSel.value = names.has(chat) ? chat : '';
       }
     }
-    if (!rows.length) { list.innerHTML = `<p class="sv-empty">${data.topics.length ? 'No topics match.' : 'No topics yet. Topics are read from your conversations by the AI sorting — run it in Settings → AI & search.'}</p>`; return; }
+    if (!data.topics.length && failed) { showLoadError(list, 'topics', enter); return; }
+    if (!data.topics.length && !loaded) { showLoading(list, 'topics'); return; }
+    if (!rows.length) {
+      list.innerHTML = data.topics.length
+        ? emptyStateHtml('No topics match', 'Try another word, theme or chat.')
+        : emptyStateHtml('No topics yet', 'Topics are read from your conversations by the AI sorting. Turn it on in Settings, under AI & search.', [{ text: 'Open AI settings', attrs: 'data-topics-setup' }]);
+      list.querySelector('[data-topics-setup]')?.addEventListener('click', () => openSettingsTab('ai'));
+      return;
+    }
     list.innerHTML = rows.slice(0, shown).map((t) => `<button class="tp-card" data-id="${escapeHtml(t.id)}">
       <div class="t">${escapeHtml(t.title)}${t.theme ? `<span class="theme">${escapeHtml((t.theme.emoji ? t.theme.emoji + ' ' : '') + t.theme.name)}</span>` : ''}</div>
       <div class="m">${escapeHtml(t.chatName)} · ${new Date(t.fromTs).toLocaleDateString()}${t.toTs - t.fromTs > 86400000 ? ' – ' + new Date(t.toTs).toLocaleDateString() : ''} · ${t.msgCount} messages${t.people && t.people.length ? ' · ' + escapeHtml(t.people.slice(0, 3).join(', ')) : ''}</div>
@@ -5000,7 +5128,8 @@ const Topics = (function () {
   }
 
   async function enter() {
-    try { data = await requestJson('/api/topics'); } catch (_) { data = { topics: [], themes: [] }; }
+    if (!loaded) { failed = false; render(); }
+    try { data = await requestJson('/api/topics'); loaded = true; failed = false; } catch (_) { failed = true; }
     render();
   }
   if (themes) themes.addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (!b) return; theme = b.dataset.theme; shown = PAGE; render(); });
@@ -5049,14 +5178,14 @@ const Search = (function () {
     if (!results) return;
     if (filters) filters.innerHTML = chipsFor(r.filters || {}).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('') + (r.semantic ? '<span class="chip" title="Vectors were used: results can match by meaning, not only by the words">by meaning too</span>' : '');
     const total = (r.media || []).length + (r.messages || []).length + (r.chats || []).length + (r.topics || []).length + (r.contacts || []).length;
-    if (sub) sub.textContent = total ? `${total} ${total === 1 ? 'result' : 'results'} for “${r.query}”` : `No results for “${r.query}”. Try a name or fewer words.`;
+    if (sub) sub.textContent = total ? `${total} ${total === 1 ? 'result' : 'results'} for “${r.query}”` : `No results for “${r.query}”.`;
     const groups = [];
     if (r.topics && r.topics.length) groups.push(`<section class="sv-group"><h3>Topics<span class="n">${r.topics.length}</span></h3><div class="sv-rows">${r.topics.map((t) => `<button class="sv-row" data-topic="${escapeHtml(t.chatId)}" data-ts="${t.fromTs}" data-name="${escapeHtml(t.chatName || '')}"><span class="who">${escapeHtml(t.chatName || '')}</span><span class="what"><b>${escapeHtml(t.title)}</b> — ${hi(t.snippet || t.summary)}</span><span class="when">${when(t.toTs)}</span></button>`).join('')}</div></section>`);
     if (r.media && r.media.length) groups.push(`<section class="sv-group"><h3>Photos, videos, documents, voice notes<span class="n">${r.media.length}</span></h3><div class="sv-media">${r.media.map(mediaCard).join('')}</div></section>`);
     if (r.messages && r.messages.length) groups.push(`<section class="sv-group"><h3>Messages<span class="n">${r.messages.length}</span></h3><div class="sv-rows">${r.messages.map((m) => `<button class="sv-row" data-msg="${escapeHtml(m.chatId)}" data-id="${escapeHtml(m.id || '')}" data-ts="${m.ts}" data-name="${escapeHtml(m.chatName || '')}"><span class="who">${escapeHtml(m.chatName)}${m.author && m.author !== m.chatName ? ' · ' + escapeHtml(m.author) : m.fromMe ? ' · you' : ''}</span><span class="what">${hi(m.snippet)}</span><span class="when">${when(m.ts)}</span></button>`).join('')}</div></section>`);
     if (r.chats && r.chats.length) groups.push(`<section class="sv-group"><h3>Conversations<span class="n">${r.chats.length}</span></h3><div class="sv-rows">${r.chats.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.chatId)}" data-name="${escapeHtml(c.chatName || '')}"><span class="who">${escapeHtml(c.chatName)}</span><span class="what">${escapeHtml(c.summary || '')}${c.project ? ' · ' + escapeHtml(c.project) : ''}</span><span class="when">${escapeHtml(c.why || '')}</span></button>`).join('')}</div></section>`);
     if (r.contacts && r.contacts.length) groups.push(`<section class="sv-group"><h3>People<span class="n">${r.contacts.length}</span></h3><div class="sv-rows">${r.contacts.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || c.pushname || c.number)}"><span class="who">${escapeHtml(c.name || c.pushname || '')}</span><span class="what">${escapeHtml(c.number ? '+' + c.number : '')}${c.isGroup ? ' · group' : ''}</span><span class="when">open chat</span></button>`).join('')}</div></section>`);
-    results.innerHTML = groups.join('');
+    results.innerHTML = total ? groups.join('') : emptyStateHtml('Nothing found', 'Try a name, fewer words or another way of saying it.');
   }
 
   // navigate:false searches without switching to the Search view, for an
@@ -5078,9 +5207,9 @@ const Search = (function () {
     let r;
     try { r = await requestJson('/api/search/all?q=' + encodeURIComponent(q)); } catch (e) {
       if (my === seq) {
-        results.replaceChildren();
         filters.replaceChildren();
-        sub.textContent = 'Search could not finish. Choose Search to retry.';
+        sub.textContent = 'Search could not finish.';
+        showLoadError(results, 'search results', () => run(q, { navigate: false }));
       }
       return;
     }
@@ -5209,7 +5338,9 @@ const SourceOverview = (() => {
       const ready = wa && wa.status === 'ready';
       const broken = wa && wa.health && !wa.health.ok;
       update(root, card('WhatsApp', !wa ? 'Unavailable' : broken ? 'Needs attention' : ready ? 'Capturing' : wa.status === 'qr' ? 'Scan QR code' : 'Not connected',
-        !wa ? 'The capture engine is unavailable. Check the app or try again.' : broken ? 'Downloads are failing. Open Sources to check the connection.' : ready ? 'New messages and selected media are saved while this app runs.' : 'Link your phone to start saving WhatsApp messages and media.', !wa ? 'app' : ready || broken ? 'connection' : 'link', ready && !broken ? 'ok' : 'warn') + source('ChatGPT', cg) + source('Gemini', gm) + card('Google Photos',gp?.busy?'Importing':'Export import','Import a Google Takeout folder with original photos and videos. Browser connection remains experimental.','connection',gp?.busy?'warn':'') + card('Gmail',mail?.linked?'Connected':mail?.configured?'Connect account':'Setup needed',mail?.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail?.linked?'ok':'warn'));
+        !wa ? 'The capture engine is unavailable. Check the app or try again.' : broken ? 'Downloads are failing. Open Sources to check the connection.' : ready ? 'New messages and selected media are saved while this app runs.' : 'Link your phone to start saving WhatsApp messages and media.', !wa ? 'app' : ready || broken ? 'connection' : 'link', ready && !broken ? 'ok' : 'warn') + source('ChatGPT', cg) + source('Gemini', gm) + (gp ? card('Google Photos',gp.busy?'Importing':'Export import','Import a Google Takeout folder with original photos and videos. Browser connection remains experimental.','connection',gp.busy?'warn':'') : source('Google Photos', null))
+        // A source that did not answer is shown as unavailable, not as one still to set up.
+        + (mail ? card('Gmail',mail.linked?'Connected':mail.configured?'Connect account':'Setup needed',mail.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail.linked?'ok':'warn') : source('Gmail', null)));
     } finally { running = false; }
   }
   function noteState(wa) {
@@ -5241,6 +5372,8 @@ const SourceOverview = (() => {
 
 /* Start-up, last: every module above is defined by this point, and a const
    that has not been reached yet cannot be tested for with typeof. */
+// The library shows that it is loading rather than opening blank.
+if (!listLoaded) { els.empty.classList.remove('hidden'); showLoading(els.empty, 'your library'); }
 const dashboardLoaded = loadItems(true).then(async () => {
   if (typeof Finals !== 'undefined') await Finals.refreshMarks();
   await AI.loadLabels({ shared: true });
@@ -5253,10 +5386,17 @@ const dashboardLoaded = loadItems(true).then(async () => {
   // drawn once that exists rather than showing zeroes for a moment.
   if (currentView === 'overview') Overview.render();
 });
-// Start on the overview: the tab marked active in the markup and the view
-// actually shown have to be the same one, and this is also the first moment
-// every module above exists to be called.
-setView('overview');
+// Open on the view chosen under Appearance straight away. It is remembered on
+// this PC, so the first paint is already the right view rather than Home
+// followed by a switch once the settings have been read. This is also the
+// first moment every module above exists to be called.
+function savedStartView() {
+  try {
+    const v = JSON.parse(localStorage.getItem('whatsbackup-appearance') || '{}').uiStartView;
+    return ['overview', 'media', 'convo'].includes(v) ? v : 'overview';
+  } catch (_) { return 'overview'; }
+}
+setView(savedStartView());
 loadState();
 
 let readingArchiveLabels = false;
@@ -5308,6 +5448,8 @@ window.DashboardResume = (() => {
   async function restore(state) {
     if (!state || !views.has(state.view)) return;
     restoring = true;
+    // The view that was open is painted straight away; its data and place follow.
+    if (state.view !== currentView) setView(state.view);
     const start = viewChanges;
     try {
       await Promise.all([dashboardLoaded, window.Workspace?.whenReady]);
@@ -5322,7 +5464,8 @@ window.DashboardResume = (() => {
         else render(allItems);
       }
       if (start !== viewChanges) return;
-      setView(state.view);
+      // Opening the same view again would load its data a second time.
+      if (currentView !== state.view) setView(state.view);
       if (state.view === 'overview') $('home-connections').open = !!state.connectionsOpen;
       const resumed = viewChanges;
       const jump = state.view === 'media' && state.anchor ? filteredCache.findIndex(item => item.id === state.anchor.id) : -1;

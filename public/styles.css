@@ -46,26 +46,12 @@ body {
 }
 .hidden { display: none !important; }
 
-/* Top bar */
-.topbar {
-  position: sticky; top: 0; z-index: 20;
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 12px 20px;
-  background: rgba(11,15,20,.85);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
-  flex-wrap: wrap;
-}
-.brand { display: flex; align-items: center; gap: 12px; }
-.logo { font-size: 26px; }
-.title { font-weight: 700; font-size: 17px; letter-spacing: .2px; }
 .sub { color: var(--muted); font-size: 12.5px; }
 .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:middle; }
-.dot.ok { background: var(--accent); box-shadow: 0 0 0 3px rgba(37,211,102,.15); }
+.dot.ok { background: var(--accent); }
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--bad); }
 
-.controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 #search {
   background: var(--panel); border: 1px solid var(--line); color: var(--text);
   border-radius: 999px; padding: 8px 14px; width: 200px; outline: none;
@@ -100,7 +86,6 @@ body {
 
 /* Gallery — justified masonry via CSS columns */
 .gallery { columns: 220px; column-gap: 10px; padding: 14px; }
-.daygroup { break-inside: avoid; }
 .day-label {
   column-span: all; margin: 18px 6px 8px; color: var(--muted);
   font-size: 12px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase;
@@ -124,14 +109,6 @@ body {
   font-size: 44px; color: #fff; text-shadow: 0 2px 12px rgba(0,0,0,.6);
   background: linear-gradient(transparent, rgba(0,0,0,.35));
 }
-.tile .cap {
-  position: absolute; bottom: 0; left: 0; right: 0; padding: 18px 10px 8px;
-  background: linear-gradient(transparent, rgba(0,0,0,.72));
-  font-size: 12px; color: #eaf1f6;
-  display: flex; justify-content: space-between; gap: 8px;
-}
-.tile .cap .chat { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile .cap .time { color: #b9c6d2; white-space: nowrap; }
 .videotile { aspect-ratio: 1/1; position: relative; overflow: hidden;
   background: var(--panel2); }
 /* Square and cropped: the still and the preview are the same shape, so nothing
@@ -146,6 +123,7 @@ body {
 .tile.previewing .mutehint { opacity: 1; }
 
 .empty { text-align: center; color: var(--muted); padding: 80px 20px; }
+.empty:has(> .empty-state) { padding: 24px 0; }
 
 /* Lightbox */
 .lightbox {
@@ -172,9 +150,6 @@ body {
 .lb-meta a { color: var(--accent); text-decoration: none; font-weight: 600; }
 .lb-meta .m-chat { font-weight: 700; }
 .lb-meta .m-sub { color: var(--muted); font-size: 12.5px; }
-
-/* View toggle */
-.viewtoggle button { font-size: 13px; }
 
 /* Conversations view */
 .convo { display: flex; height: calc(100vh - 62px); overflow: hidden; }
@@ -274,10 +249,6 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 
 .ok-text { color: var(--accent); } .bad-text { color: var(--bad); }
 
-@media (max-width: 640px) {
-  .controls { width: 100%; }
-  #search { width: 100%; }
-}
 
 /* ===== Desktop app additions ===== */
 
@@ -371,12 +342,6 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .chip.active { background: var(--accent2); border-color: var(--accent2); color: #fff; }
 .chip .n { color: var(--muted); font-size: 11.5px; }
 .chip.active .n { color: inherit; }
-
-/* The album a tile belongs to. Top-right, opposite the sent/received badge, so
-   it never lands on the caption. */
-.albumtag { position: absolute; right: 8px; top: 8px; max-width: 62%;
-  background: rgba(8,12,16,.78); color: #dfe8f0; border-radius: 999px;
-  padding: 2px 9px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* What the AI saw, in the lightbox */
 .m-ai { display: block; color: var(--muted); font-size: 12.5px; margin-top: 4px; line-height: 1.6; }
@@ -502,7 +467,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
   vertical-align: middle;
 }
 .verbadge:hover { border-color: var(--accent2); color: var(--text); }
-.verbadge.update { background: rgba(37,211,102,.14); border-color: var(--accent); color: var(--accent); }
+.verbadge.update { background: var(--ok-soft); border-color: var(--accent); color: var(--accent); }
 .verbadge:empty { display: none; }
 
 
@@ -557,7 +522,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .st-hitem .what .l1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-hitem .when { color: var(--muted); font-size: 11.5px; }
 .st-hitem .tag { font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 2px 8px; }
-.st-hitem .tag.ok { background: rgba(37,211,102,.12); color: var(--accent); }
+.st-hitem .tag.ok { background: var(--ok-soft); color: var(--accent); }
 .st-hitem .tag.dry { background: var(--warn-soft); color: var(--warn); }
 .st-hitem .tag.fail { background: var(--bad-soft); color: var(--bad); }
 
@@ -569,10 +534,10 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .chain-row .who { font-weight: 600; min-width: 150px; }
 .chain-row .mdl { color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chain-row .st { font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
-.chain-row .st.ready { background: rgba(37,211,102,.12); color: var(--accent); }
+.chain-row .st.ready { background: var(--ok-soft); color: var(--accent); }
 .chain-row .st.nokey { background: var(--warn-soft); color: var(--warn); }
-.chain-row .st.resting { background: rgba(52,163,255,.12); color: var(--in); }
-.chain-row .st.blind { background: rgba(143,162,179,.14); color: var(--muted); }
+.chain-row .st.resting { background: var(--panel2); color: var(--in); }
+.chain-row .st.blind { background: var(--panel2); color: var(--muted); }
 .chain-row button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .chain-row button:hover { color: var(--bad); }
 
@@ -641,7 +606,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .btn.icon.danger:hover { color: var(--bad); border-color: var(--bad); }
 
 /* A picture that came from ChatGPT rather than a chat --------------------- */
-.badge.in.cg { background: rgba(155,120,255,.22); color: #d9ccff; }
+.badge.in.cg { background: #3b2f57e6; color: #ece4ff; }
 
 /* Clean up ---------------------------------------------------------------- */
 .cleanup { padding: 16px 20px 40px; max-width: 1280px; margin: 0 auto; }
@@ -654,14 +619,14 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .cl-group-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .cl-all { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .cl-sure { font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 9px; text-transform: uppercase; letter-spacing: .04em; }
-.cl-sure.certain { background: rgba(37,211,102,.14); color: var(--accent); }
+.cl-sure.certain { background: var(--ok-soft); color: var(--accent); }
 .cl-sure.likely { background: var(--warn-soft); color: var(--warn); }
-.cl-sure.optional { background: rgba(143,162,179,.16); color: var(--muted); }
+.cl-sure.optional { background: var(--panel2); color: var(--muted); }
 .cl-sure.exact { background: var(--ok-soft); color: var(--ok); }
 .cl-detail { margin: 6px 0 12px; }
 .cl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
 .cl-item { position: relative; display: block; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); cursor: pointer; }
-.cl-item.on { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,211,102,.25); }
+.cl-item.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .cl-item input { position: absolute; top: 8px; left: 8px; z-index: 2; width: 18px; height: 18px; }
 .cl-thumb { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--panel2); }
 .cl-thumb.vid { display: grid; place-items: center; font-size: 26px; color: var(--muted); }
@@ -673,7 +638,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .cl-quar { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 16px; }
 .cl-quar h3 { margin: 0 0 10px; font-size: 15px; }
 
-.badge.in.gm { background: rgba(66,133,244,.22); color: #cfe0ff; }
+.badge.in.gm { background: #22385ce6; color: #e3ecff; }
 
 /* ── Redesign components ─────────────────────────────────────────────────── */
 .warn-text { color: var(--warn); }
@@ -692,11 +657,6 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .seg button:hover { color: var(--text); }
 .seg button.active { background: var(--accent2); color: #fff; }
 .seg button .n { font-weight: 500; margin-left: 5px; }
-
-/* View tabs: flat text with an underline, so they never look like filters. */
-.tabs.viewtoggle { background: none; border: 0; padding: 0; gap: 2px; }
-.viewtoggle button { border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-md); border-bottom: 2px solid transparent; }
-.viewtoggle button.active { background: transparent; color: var(--text); border-bottom-color: var(--accent); }
 
 /* Toolbar inside a view. */
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px var(--pad-x) 0; }
@@ -735,9 +695,6 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .ov-sources { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
 .ov-upkeep { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
 
-/* Tiles: the exception is marked, not the norm. */
-.tile .cap .bk.local { color: var(--warn); font-size: 12px; margin-left: auto; margin-right: 6px; }
-
 /* Conversations head: chips and a sort. */
 /* One scrollable line: eighteen projects stacked one per line in a 300px pane
    pushed the conversations themselves below the fold. */
@@ -749,7 +706,17 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 
 /* Headings inside views. */
 .section-title { font-size: 15px; margin: 0 0 4px; }
-.empty-state { padding: 24px; color: var(--muted); }
+/* One shape for every empty and error state: centred, calm, one clear action. */
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  text-align: center; color: var(--muted); padding: 48px 24px; margin: 0 auto; max-width: 560px; font-size: 13px; line-height: 1.5; }
+.empty-state > p { margin: 0; }
+.empty-state .empty-title { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--text); }
+.empty-state .empty-hint { font-size: 13px; color: var(--muted); max-width: 52ch; }
+.empty-state .empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.empty-state.is-error .empty-title { color: var(--bad); }
+.empty-state.is-error { border: 1px solid var(--line); border-left: 3px solid var(--bad); border-radius: 9px; background: var(--panel); margin-block: 16px; }
+.gallery > .empty-state, .ov-grid > .empty-state, .cl-grid > .empty-state, .sv-media > .empty-state, .tp-list > .empty-state { grid-column: 1 / -1; }
+.chats > .empty-state { padding: 32px 16px; }
 .dim { opacity: .65; }
 
 /* First-use guidance and source activity stay above the archive collections. */
@@ -774,8 +741,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .ov-backup .side { align-items: flex-start; }
   .ov-backup .big { font-size: 20px; }
   .ov-backup .line { overflow-wrap: anywhere; }
-  .viewtoggle { max-width: 100%; overflow-x: auto; }
-  .controls { max-width: 100%; }
 }
 
 /* The update control in the header. */

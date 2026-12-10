@@ -41,7 +41,7 @@
 .ask-src img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; flex: none; }
 
 .sv-group { margin-bottom: 22px; }
-.sv-group h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; }
+.sv-group h3 { font-size: 14px; font-weight: 600; color: var(--text); margin: 0 0 10px; }
 .sv-group h3 .n { margin-left: 6px; font-weight: 500; letter-spacing: 0; text-transform: none; }
 .sv-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .sv-item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; text-align: left; color: var(--text); font: inherit; padding: 0; }
@@ -59,7 +59,7 @@
 .sv-row .who { font-weight: 600; font-size: 12.5px; flex: none; min-width: 120px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-row .what { flex: 1; min-width: 0; font-size: 13px; color: var(--text-dim); }
 .sv-row .when { color: var(--muted); font-size: 11.5px; flex: none; }
-mark, .hl { background: rgba(37,211,102,.22); color: inherit; border-radius: 3px; padding: 0 2px; }
+mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 .sv-empty { color: var(--muted); padding: 30px 0; text-align: center; }
 
 /* Topics */
@@ -99,13 +99,13 @@ mark, .hl { background: rgba(37,211,102,.22); color: inherit; border-radius: 3px
 .fn-set-head .conf { font-size: 11px; color: var(--muted); }
 .fn-members { display: flex; gap: 10px; flex-wrap: wrap; }
 .fn-member { width: 160px; border: 2px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); position: relative; }
-.fn-member.suggested { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,211,102,.18); }
-.fn-member.kept { border-color: #f5c518; }
+.fn-member.suggested { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.fn-member.kept { border-color: var(--warn); }
 .fn-member .th { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; cursor: zoom-in; background: var(--panel2); }
 .fn-member .th.file { display: grid; place-items: center; font-size: 36px; color: var(--muted); }
 .fn-member .star { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px; }
 .fn-member.suggested .star { background: var(--accent2); color: var(--on-accent, #fff); }
-.fn-member.kept .star { background: #8a6400; }
+.fn-member.kept .star { background: var(--warn-soft); color: var(--warn); }
 .fn-member .meta { padding: 6px 8px 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fn-member .act { padding: 4px 8px 8px; }
 .fn-member .act .btn { width: 100%; }
@@ -117,7 +117,7 @@ mark, .hl { background: rgba(37,211,102,.22); color: inherit; border-radius: 3px
 .fn-mark .body .p { color: var(--muted); font-size: 11px; word-break: break-all; }
 
 /* Gallery marks */
-.tile .fin { position: absolute; top: 8px; left: 44px; background: rgba(0,0,0,.62); color: #ffd966; font-size: 12px; border-radius: 999px; padding: 2px 7px; z-index: 2; }
+.tile .fin { position: absolute; top: 8px; left: 44px; background: rgba(0,0,0,.62); color: #ffd966; font-size: 12px; border-radius: 4px; padding: 2px 7px; z-index: 2; }
 .tile .fin.sug { color: #a8f0c6; }
 .tile .poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity .18s ease; z-index: 1; }
 .tile.previewing .poster, .tile .poster.gone { opacity: 0; pointer-events: none; }
@@ -125,7 +125,7 @@ mark, .hl { background: rgba(37,211,102,.22); color: inherit; border-radius: 3px
 .lb-meta .m-doc { display: block; font-size: 12.5px; color: var(--text-dim); max-width: 70ch; }
 .lb-meta .m-doc b { color: var(--text); }
 .lb-meta .m-transcript { display: block; font-size: 13px; color: var(--text-dim); max-width: 70ch; white-space: pre-wrap; border-left: 2px solid var(--accent2); padding-left: 10px; margin-top: 4px; max-height: 180px; overflow: auto; }
-.lb-meta .final.on { color: #ffd966; }
+.lb-meta .final.on { color: var(--warn); }
 .lb-meta .m-set { font-size: 12px; color: var(--muted); }
 .ov-card .ov-sug { color: var(--accent); font-size: 11px; }
 .ov-card .ov-thumbs { display: flex; gap: 4px; margin-top: 6px; }
