@@ -705,10 +705,51 @@ function readAiKeys() {
 
 const readAiKey = () => readAiKeys()[settings.read().aiProvider] || '';
 
+// This key is only for Yiddish Tools. Keep it out of the provider chain,
+// including any user-configured, OpenAI-compatible endpoint.
+function sendYiddishToolsKey(key) {
+  try { child?.postMessage({ type: 'yiddish-tools-key', key }); } catch (_) {}
+}
+
+let yiddishKeyChange = 0;
+async function saveYiddishToolsKey(value) {
+  if (typeof value !== 'string' || (value !== '' && !/^[!-~]{1,4096}$/.test(value.trim()))) {
+    return { ok: false, message: 'Paste the Yiddish Tools API key without spaces.' };
+  }
+  const key = value.trim();
+  const change = ++yiddishKeyChange;
+  try {
+    if (key) {
+      if (!safeStorage.isEncryptionAvailable()) return { ok: false, message: 'Windows secure storage is unavailable.' };
+      const { verifyYiddishTools } = require('../src/ai/yiddish-tools');
+      try {
+        // The engine starts with --use-system-ca, the desktop shell does
+        // not. Use Electron's Windows-aware HTTPS stack for the key check.
+        await verifyYiddishTools({ apiKey: key, signal: AbortSignal.timeout(15000) }, {
+          fetch: (url, options) => require('electron').net.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' }),
+        });
+      } catch (error) {
+        return { ok: false, message: [401, 403].includes(error?.status)
+          ? 'Yiddish Tools rejected this key. Check the key for your team.'
+          : 'Could not verify the key with Yiddish Tools. Check your connection and try again.' };
+      }
+      // A removal or a newer save during verification supersedes this request.
+      if (change !== yiddishKeyChange) return { ok: false, message: 'A newer key change replaced this request.' };
+    }
+    settings.write({ yiddishToolsKeyEnc: key ? safeStorage.encryptString(key).toString('base64') : '' });
+    sendYiddishToolsKey(key);
+    return { ok: true };
+  } catch (_) {
+    return { ok: false, message: 'Windows could not update the saved Yiddish Tools key. Try again.' };
+  }
+}
+
 function sendAiKey() {
   if (!child) return;
   try { child.postMessage({ type: 'ai-keys', keys: readAiKeys() }); } catch (_) {}
-  try { child.postMessage({ type:'gmail-secret',secret:decrypt(settings.read().gmailClientSecretEnc) }); } catch (_) {}
+  const s = settings.read();
+  sendYiddishToolsKey(decrypt(s.yiddishToolsKeyEnc));
+  try { child.postMessage({ type:'gmail-secret',secret:decrypt(s.gmailClientSecretEnc) }); } catch (_) {}
 }
 
 // ---------- helpers ----------
@@ -1093,6 +1134,11 @@ function registerIpc() {
       // Which providers in the chain actually have a working key behind them.
       providers: Object.keys(keys),
     };
+  });
+  handle('wb:setYiddishToolsKey', (_e, key) => saveYiddishToolsKey(key));
+  handle('wb:yiddishToolsKeyStatus', () => {
+    const enc = settings.read().yiddishToolsKeyEnc;
+    return { stored: !!enc, usable: !!decrypt(enc) };
   });
 
   handle('wb:copyDiagnostics', async () => {

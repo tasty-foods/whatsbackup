@@ -41,6 +41,11 @@ const MAX_ATTEMPTS = 3;
 // provider -> key. The shell decrypts and hands these over in memory; the
 // plaintext never lands in settings.json, a log, or this repo.
 let apiKeys = {};
+// This credential is for a single fixed service. Keep it out of the chat
+// provider map, test-connection configs, and provider error objects.
+let yiddishToolsKey = '';
+const setYiddishToolsKey = key => { yiddishToolsKey = typeof key === 'string' ? key.trim() : ''; };
+const hasYiddishToolsKey = () => !!yiddishToolsKey;
 let autoAvailability = { models: [], ready: false, checkedAt: 0, notice: 'Availability is checked when Auto starts working.' };
 let autoPreparing = null;
 let autoKeyVersion = 0;
@@ -507,7 +512,7 @@ const JOB_FOR_KIND = { image: 'label_image', video: 'label_video', document: 'la
 const MEDIA_JOBS = ['label_image', 'label_video', 'label_document', 'transcribe_audio'];
 const kindOn = (s, kind) => kind === 'image' ? s.aiAnalyseImages !== false : kind === 'video' ? s.aiAnalyseVideos !== false : kind === 'document' ? s.aiAnalyseDocuments !== false : kind === 'audio' ? !!s.aiTranscribeAudio : true;
 
-function queueBacklog(ids, { includeChats = true } = {}) {
+function queueBacklog(ids, { includeChats = true, yiddishId = null } = {}) {
   const s = settings.read();
   const jobs = [];
   // Same walk the estimate uses, so what gets queued is exactly what was priced.
@@ -515,7 +520,7 @@ function queueBacklog(ids, { includeChats = true } = {}) {
     if (reason) return;
     if (ids && !ids.has(rec.id)) return;
     if (!ids && !kindOn(s, kind)) return;
-    if (label.currentLabel(ai.labelMark(kind, rec.id), s)) return;
+    if (rec.id !== yiddishId && label.currentLabel(ai.labelMark(kind, rec.id), s)) return;
     jobs.push({ type: JOB_FOR_KIND[kind], refId: rec.id });
   });
   if (!ids && includeChats && (s.aiAnalyseChats !== false || s.aiTopics !== false)) {
@@ -611,7 +616,7 @@ const needsOf = (job) => {
 // the next if that one refuses for a reason another provider might not share.
 // Errors that are about the item rather than the provider (a corrupt file, a
 // reply that isn't JSON) are not worth walking the chain for, and are thrown.
-async function runJobOnChain(job) {
+async function runJobOnChain(job, forceYiddish = false) {
   await prepareAutoRouting();
   let needs = needsOf(job);
   const item = job.type + ':' + job.ref_id;
@@ -672,6 +677,19 @@ async function runJobOnChain(job) {
     // The summary was refused after a new transcript was kept: the job ends
     // well, so the chat model that said no is rested here, not in the catch.
     if (needs.needsAudio) {
+      if (yiddishToolsKey && cfg.provider !== 'demo' && !cfg.local) {
+        const apiKey = yiddishToolsKey;
+        jobCfg.forceYiddish = forceYiddish;
+        jobCfg.transcribeYiddish = options => require('./yiddish-tools').transcribeYiddish({
+          ...options, apiKey,
+          beforeSend() {
+            if (stopAsked() || apiKey !== yiddishToolsKey || (!settings.read().aiTranscribeAudio && !askedFor.has(job.ref_id))) {
+              throw new AiError('Yiddish transcription paused.', { kind: 'paused' });
+            }
+            beforeCall();
+          },
+        });
+      }
       jobCfg.onSummaryError = (e, sumCfg) => {
         if (!e || !sumCfg) return;
         try { limits.restAfter(e, { ...sumCfg, provider: e.askedProvider || sumCfg.provider, restModel: e.model || sumCfg.model, item }); } catch (_) {}
@@ -965,7 +983,7 @@ async function drainQueue(cfg, selection = {}) {
     let waitUntil = 0, waitWhy = '', overBudget = false;
     await Promise.all(batch.map(async (job) => {
       try {
-        const r = await runJobOnChain(job);
+        const r = await runJobOnChain(job, job.ref_id === selection.yiddishId);
         if (r.skipped) { ai.finishJob(job.id, 'skipped', r.skipped); state.skipped++; }
         else {
           ai.finishJob(job.id, 'done');
@@ -1166,7 +1184,7 @@ const countUnplaced = () => ai.db().prepare(`SELECT COUNT(*) c FROM ai_labels l
   LEFT JOIN ai_group_members m ON m.kind = l.kind AND m.ref_id = l.ref_id
   WHERE m.ref_id IS NULL`).get().c;
 
-async function run({ arrangeOnly = false, indexOnly = false, ids = null } = {}) {
+async function run({ arrangeOnly = false, indexOnly = false, ids = null, asYiddish = false } = {}) {
   requeueStranded();
   try { if (documents().status().running) return { ok: false, message: 'Local document indexing is finishing. Please try again when it completes.' }; } catch (_) {}
   if (state.running) return { ok: false, message: 'Already running.' };
@@ -1176,6 +1194,13 @@ async function run({ arrangeOnly = false, indexOnly = false, ids = null } = {}) 
   const cfg = config();
   if (cfg.keyRequired && !hasKey()) return { ok: false, message: 'No API key has been set.' };
   const selection = { ids: ids ? new Set(ids) : null, types: indexOnly || ids ? MEDIA_JOBS : null };
+  if (asYiddish) {
+    if (arrangeOnly || ids?.length !== 1 || recordById(ids[0])?.kind !== 'voice') return { ok: false, message: 'Choose one saved voice note.' };
+    if (!hasYiddishToolsKey()) return { ok: false, message: 'Add a Yiddish Tools key in AI settings first.' };
+    const cap = capabilities();
+    if (!cap.audio || cap.audioBy === 'demo') return { ok: false, message: 'Set up OpenAI or Groq for voice notes first.' };
+    selection.yiddishId = ids[0];
+  }
   askedFor = selection.ids || new Set();
 
   cancelRequested = false;
@@ -1199,7 +1224,7 @@ async function run({ arrangeOnly = false, indexOnly = false, ids = null } = {}) 
   (async () => {
     try {
       if (!arrangeOnly) {
-        const queued = queueBacklog(selection.ids, { includeChats: !indexOnly });
+        const queued = queueBacklog(selection.ids, { includeChats: !indexOnly, yiddishId: selection.yiddishId });
         state.total = ai.jobCounts().queued;
         console.log(`[ai] reading ${state.total} items (${queued} newly queued) with ${cfg.provider}/${cfg.model}`);
         let why = await drainQueue(cfg, selection);
@@ -1242,6 +1267,7 @@ async function run({ arrangeOnly = false, indexOnly = false, ids = null } = {}) 
       state.running = false;
       state.phase = 'idle';
       state.current = '';
+      askedFor = new Set();
       if (ids && s.aiPaused) settings.write({ aiPaused: true });
     }
   })();
@@ -1500,6 +1526,7 @@ function embedConfig() {
 }
 
 module.exports = {
+  setYiddishToolsKey, hasYiddishToolsKey,
   setKey, setKeys, forgetKey, hasKey, config, configFor, status, estimate, census, chainProviders, capabilities, embedConfig, pickProvider, prepareAutoRouting, autoRoutingStatus, remainingBudget,
   listModels: (options = {}) => {
     const who = options.provider || 'openai';

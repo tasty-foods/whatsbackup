@@ -1,5 +1,18 @@
 # WhatsBackUp
 
+Version 2.5.2 adds optional **Yiddish Tools** transcription. In **Settings →
+AI & search**, enable voice transcription with OpenAI or Groq and save your
+Yiddish Tools API key. New voice notes detected as Yiddish go to Yiddish
+Tools for a second pass. The result appears in Conversations, the player and
+search. Open a previously transcribed voice note and choose **Transcribe as
+Yiddish** to correct a missed detection. Existing notes are never bulk resent
+when you add a key. Removing the key disables new submissions.
+
+Your team’s plan or credits apply separately from the monthly AI budget.
+Recordings and transcripts are saved in your team’s Yiddish Tools library.
+Review [training preferences](https://yiddish.tools/privacy) before enabling
+this option. Training is on by default.
+
 Version 2.5.1 adds **What’s new** in the sidebar and puts **Documents & files**
 inside Library. Cloud copies can use subject folders and descriptive filenames
 drawn from saved descriptions, document text, captions and transcripts. Files

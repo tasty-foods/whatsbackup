@@ -69,6 +69,7 @@ const DEFAULTS = {
   aiOpenaiReasoningEffort: 'auto',
   aiKeyEnc: '',              // DPAPI ciphertext; the plaintext key is never stored
   aiKeysEnc: {},             // provider -> DPAPI ciphertext, for the fallback chain
+  yiddishToolsKeyEnc: '',    // separate, transcription-only credential
   aiChain: [],               // ordered provider names to fall through when one runs out
   aiChainModels: {},         // provider -> model name, for chained providers with no default
 

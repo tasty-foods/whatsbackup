@@ -437,50 +437,130 @@ async function labelDocument(cfg, rec, { localOnly = false, noScans = false } = 
 // The transcript is the part that costs: it is stored the moment it arrives,
 // under its own hash, so that a summary that fails afterwards never throws it
 // away and never makes the next run transcribe the recording again.
+// A forward can be claimed in the same batch as its original. Wait for its
+// durable result before looking in the cache or paying either service again.
+const audioInFlight = new Map();
 async function labelAudio(cfg, rec) {
   const file = fileFor(rec);
   if (!file) return { skipped: 'file is missing from disk' };
+  if (fs.statSync(file).size > MAX_AUDIO_BYTES) return { skipped: 'too large to transcribe' };
   const bytes = fs.readFileSync(file);
   if (bytes.length > MAX_AUDIO_BYTES) return { skipped: 'too large to transcribe' };
   if (!cfg.audioModel) return { skipped: 'this provider cannot transcribe audio' };
-  const s = require('../settings').read();
   const hash = ai.sha1(bytes) + ':a1';
-  const pendingHash = hash + ':pending';
-  const row = ai.getLabel('audio', rec.id);
-  if (row && row.content_hash === hash) return { cached: true };
-  // The same recording under another id (a forward, a copy).
-  const twin = ai.labelByHash('audio', hash);
-  if (twin && twin.label) { ai.putLabel({ kind: 'audio', refId: rec.id, contentHash: hash, label: twin.label, model: twin.model, provider: twin.provider, cost: 0 }); return { cached: true }; }
+  while (audioInFlight.has(hash)) await audioInFlight.get(hash);
+  let release;
+  audioInFlight.set(hash, new Promise(resolve => { release = resolve; }));
+  try { return await transcribeRecording(cfg, rec, bytes, hash); }
+  finally { audioInFlight.delete(hash); release(); }
+}
 
-  const held = row && row.content_hash === pendingHash && row.label && typeof row.label.transcript === 'string' ? row.label : null;
+async function transcribeRecording(cfg, rec, bytes, hash) {
+  const s = require('../settings').read();
+  const pendingHash = hash + ':pending';
+  const specialistHash = hash + ':yi';
+  const enabled = rec.kind === 'voice' && cfg.provider !== 'demo' && typeof cfg.transcribeYiddish === 'function';
+  const wantsYiddish = l => enabled && l?.transcriptionProvider !== 'yiddish-tools' &&
+    (cfg.forceYiddish || (!l?.yiddishFallback && require('./yiddish-detection').isYiddish({ text: l?.transcript, language: l?.language })));
+  const row = ai.getLabel('audio', rec.id);
+  if (row?.content_hash === specialistHash) return { cached: true };
+  const copy = (twin, contentHash) => {
+    ai.putLabel({ kind: 'audio', refId: rec.id, contentHash, label: twin.label, model: twin.model, provider: twin.provider, cost: 0 });
+    return { cached: true };
+  };
+  const specialist = ai.labelByHash('audio', specialistHash);
+  if (specialist?.label) return copy(specialist, specialistHash);
+  const previous = row?.content_hash === hash ? row : ai.labelByHash('audio', hash);
+  const pending = row?.content_hash === pendingHash ? row : ai.labelByHash('audio', pendingHash);
+  if (!pending?.label && previous?.label && !wantsYiddish(previous.label)) {
+    return previous === row ? { cached: true } : copy(previous, hash);
+  }
+  const held = pending?.label || previous?.label;
+  const ext = extOf(rec) || (rec.mimetype && rec.mimetype.includes('ogg') ? 'ogg' : 'mp3');
+  const audio = { bytes, mimetype: (rec.mimetype || 'audio/ogg').split(';')[0], filename: `voice.${ext}` };
   let t = null;
   if (!held) {
-    const ext = extOf(rec) || (rec.mimetype && rec.mimetype.includes('ogg') ? 'ogg' : 'mp3');
     t = await transcribe(cfg, {
-      bytes, mimetype: (rec.mimetype || 'audio/ogg').split(';')[0], filename: `voice.${ext}`,
-      prompt: rec.chat ? `WhatsApp voice message in a chat with ${rec.chat}.` : '',
+      ...audio,
+      // An English prompt can bias language detection on a short voice note.
+      prompt: !enabled && rec.chat ? `WhatsApp voice message in a chat with ${rec.chat}.` : '',
       seconds: Math.round(bytes.length / 2500),            // opus voice notes run about 2.5 KB a second
     });
   }
-  const transcript = held ? held.transcript : (t.text || '').trim();
-  const seconds = held ? held.seconds || 0 : t.seconds || 0;
+  let transcript = held ? held.transcript : (t.text || '').trim();
+  let seconds = held ? held.seconds || 0 : t.seconds || 0;
   const usage = { in: 0, out: 0 };
   let cost = t ? t.cost || 0 : 0, costCap = t ? t.costCap || 0 : 0;
-  let label = { transcript, seconds, language: held ? held.language || '' : t.language || '', summary: '', topics: [], action_items: [], category: 'other' };
+  let label = { summary: '', topics: [], action_items: [], category: 'other', ...held, transcript, seconds, language: held ? held.language || '' : t.language || '' };
+  delete label.summaryError;
+  delete label.summaryTries;
   const keep = (final, extra, model) => {
     const body = { ...label, ...extra };
     body.caption = body.summary;
     body.tags = body.topics;
     body.index_version = LABEL_VERSION;
     body.index_profile = final ? profile('audio', s) : 'audio:partial';
-    ai.putLabel({ kind: 'audio', refId: rec.id, contentHash: final ? hash : pendingHash, label: body, model, provider: cfg.provider, usage, cost });
+    const finalHash = body.transcriptionProvider === 'yiddish-tools' ? specialistHash : hash;
+    ai.putLabel({ kind: 'audio', refId: rec.id, contentHash: final ? finalHash : pendingHash, label: body, model, provider: cfg.provider, usage, cost });
   };
+  if (wantsYiddish(label) || (enabled && label.yiddishJobId && !label.yiddishFallback)) {
+    // Keep the first pass even across a crash or a refused request. Without
+    // a job ID an interrupted upload may have been billed, so only an explicit
+    // retry may submit the same recording again.
+    const resume = label.yiddishJobId;
+    if (!label.yiddishSubmitting || resume || cfg.forceYiddish) {
+      delete label.yiddishFallback;
+      if (!resume) label.yiddishSubmitting = true;
+      keep(false, {}, cfg.audioModel);
+      let result;
+      try {
+        result = await cfg.transcribeYiddish({
+          ...audio, jobId: resume,
+          onJob: id => {
+            delete label.yiddishSubmitting;
+            label.yiddishJobId = id;
+            keep(false, {}, cfg.audioModel);
+          },
+        });
+      } catch (error) {
+        delete label.yiddishSubmitting;
+        if (error.kind === 'budget' || error.kind === 'paused') {
+          keep(false, {}, cfg.audioModel);
+          if (error.kind === 'budget') throw error;
+          return { usage, cost, costCap, seconds, partial: true };
+        }
+        // Service errors must not disable the normal speech provider. Keep
+        // a resumable ID, never raw provider errors or credentials.
+        if (error.terminal) delete label.yiddishJobId;
+        label.yiddishFallback = true;
+      }
+      delete label.yiddishSubmitting;
+      if (result) delete label.yiddishJobId;
+      if (result?.text?.trim()) {
+        transcript = result.text.trim();
+        seconds = result.seconds || seconds;
+        label = { transcript, seconds, language: 'yi', transcriptionProvider: 'yiddish-tools', yiddishCredits: result.credits, summary: '', topics: [], action_items: [], category: 'other' };
+      } else label.yiddishFallback = true;
+    } else {
+      delete label.yiddishSubmitting;
+      label.yiddishFallback = true;
+    }
+  } else if (!enabled && (label.yiddishJobId || label.yiddishSubmitting)) {
+    delete label.yiddishSubmitting;
+    label.yiddishFallback = true;
+  }
+  // A failed correction leaves the existing summary, tags and language
+  // intact. There is no reason to pay to summarise the same text again.
+  if (label.yiddishFallback && held?.summary) {
+    keep(true, {}, previous?.model || cfg.audioModel);
+    return { usage, cost, costCap, seconds };
+  }
   if (transcript.length < 12) {
     label.summary = transcript ? transcript : 'No speech could be made out.';
     keep(true, {}, cfg.audioModel + '+' + cfg.model);
     return { usage, cost, costCap, seconds };
   }
-  if (t) keep(false, {}, cfg.audioModel);
+  if (t || label.transcriptionProvider !== held?.transcriptionProvider || label.yiddishFallback) keep(false, {}, cfg.audioModel);
 
   let sumCfg = cfg;
   if (typeof cfg.textCfg === 'function') {
@@ -498,7 +578,8 @@ async function labelAudio(cfg, rec) {
       schema: AUDIO_SCHEMA, schemaName: 'audio_label', maxTokens: 400,
     });
     const j = res.json || {};
-    label = { ...label, summary: String(j.summary || '').slice(0, 600), topics: tidyList(j.topics, 8).map((x) => x.toLowerCase()), action_items: tidyList(j.action_items, 6), category: String(j.category || 'other').slice(0, 20), language: String(j.language || label.language || '').slice(0, 8), transcript };
+    const language = label.transcriptionProvider === 'yiddish-tools' ? 'yi' : String(j.language || label.language || '').slice(0, 8);
+    label = { ...label, summary: String(j.summary || '').slice(0, 600), topics: tidyList(j.topics, 8).map((x) => x.toLowerCase()), action_items: tidyList(j.action_items, 6), category: String(j.category || 'other').slice(0, 20), language, transcript };
     usage.in += res.usage.in; usage.out += res.usage.out;
     cost = (cost == null || res.cost == null) ? null : cost + res.cost;
     costCap += res.costCap || 0;

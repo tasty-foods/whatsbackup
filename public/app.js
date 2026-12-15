@@ -1387,6 +1387,8 @@ function closeSettings(force) {
   }
   settingsDirty.clear();
   showDirty();
+  const yiddishKey = $('yiddish-tools-key');
+  if (yiddishKey) { yiddishKey.value = ''; $('btn-yiddish-tools-save').disabled = true; }
   S.modal.classList.add('hidden'); if (typeof SourceCards !== 'undefined') SourceCards.forEach((c) => c.stop()); const opener = settingsOpener; requestAnimationFrame(() => { if (opener?.isConnected && document.activeElement === document.body) opener.focus(); });
   return true;
 }
@@ -2201,7 +2203,7 @@ const Convo = (function () {
     return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
   }
 
-  async function enter() { if (!entered) { entered = true; await loadChats(); } else if (!searchMode) loadChats(); }
+  async function enter() { refreshTranscripts(); if (!entered) { entered = true; await loadChats(); } else if (!searchMode) loadChats(); }
   let chatsLoaded = false;   // the list has been drawn from a real answer at least once
   async function loadChats() {
     if (!chatsLoaded && !chatsEl.children.length) showLoading(chatsEl, 'conversations', 'convo-empty');
@@ -2475,6 +2477,25 @@ const Convo = (function () {
     }
   }
 
+  // Update only the recordings in the loaded thread. Rebuilding a whole chat
+  // when an index job finishes would lose the reader's place.
+  function showTranscript(bubble, label) {
+    const words = bubble.querySelector('.b-transcript');
+    const text = label?.transcript || '';
+    if (words.textContent !== text) words.textContent = text;
+    words.hidden = !text;
+    const source = bubble.querySelector('.b-source');
+    source.hidden = label?.transcriptionProvider !== 'yiddish-tools';
+  }
+  function refreshTranscripts() {
+    let changed = false;
+    for (const bubble of bodyEl.querySelectorAll('[data-recording]')) {
+      const label = AI.labelFor(bubble.dataset.recording)?.label;
+      if (bubble.querySelector('.b-transcript').textContent !== (label?.transcript || '')) changed = true;
+      showTranscript(bubble, label);
+    }
+    if (changed && pinned) bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
   function buildBubbles(rows) {
     const frag = document.createDocumentFragment();
     let lastDay = null;
@@ -2489,7 +2510,10 @@ const Convo = (function () {
       const mediaId = m.mediaId || m.id;
       if (m.mediaServe && m.mediaKind === 'image') media = `<div class="b-media"><img loading="lazy" src="/api/thumbnail/${encodeURIComponent(mediaId)}" data-full="${escapeHtml(m.mediaServe)}"></div>`;
       else if (m.mediaServe && m.mediaKind === 'video') media = `<div class="b-mediatag">▶ video</div>`;
-      else if (m.mediaServe && (m.mediaKind === 'voice' || m.mediaKind === 'audio')) media = `<div class="b-mediatag">${m.mediaKind === 'voice' ? '🎤 voice note' : '🎵 audio'}</div>`;
+      else if (m.mediaServe && (m.mediaKind === 'voice' || m.mediaKind === 'audio')) {
+        b.dataset.recording = mediaId;
+        media = `<button type="button" class="b-mediatag b-recording"><span aria-hidden="true">▶</span>${m.mediaKind === 'voice' ? 'Voice note' : 'Audio'}<span class="b-source" hidden>· Yiddish Tools</span></button>`;
+      }
       else if (m.mediaServe && m.mediaKind === 'document') media = `<div class="b-mediatag">📄 document</div>`;
       else if (m.mediaKind === 'image' || m.mediaKind === 'video') media = `<div class="b-mediatag">[${m.mediaKind} — not saved]</div>`;
       else if (m.type && m.type !== 'chat') media = `<div class="b-mediatag">${prettyType(m.type)}</div>`;
@@ -2497,13 +2521,14 @@ const Convo = (function () {
       const lab = (m.mediaServe && typeof AI !== 'undefined') ? AI.labelFor(mediaId) : null;
       const ll = lab && lab.label;
       let extra = '';
-      if (ll && ll.transcript) extra = `<div class="b-transcript">${escapeHtml(ll.transcript.slice(0, 400))}</div>`;
+      if (b.dataset.recording) extra = '<div class="b-transcript" dir="auto" hidden></div>';
       else if (ll && m.mediaKind === 'document' && (ll.summary || (ll.title && ll.title !== (ll.caption || '')))) extra = `<div class="b-transcript">${escapeHtml(ll.title || '')}${ll.title && ll.summary ? ' — ' : ''}${escapeHtml(String(ll.summary || '').slice(0, 200))}</div>`;
       const author = (!m.fromMe && m.author && m.author !== 'me') ? `<div class="b-author">${escapeHtml(m.author)}</div>` : '';
       const rawCard = m.type === 'vcard' || m.type === 'multi_vcard';
       const text = (m.body && !rawCard) ? `<div class="b-text">${escapeHtml(m.body)}</div>` : '';
       const flags = (m.revoked ? '<div class="b-deleted">deleted on WhatsApp — kept here</div>' : '') + (m.edited ? '<div class="b-deleted">edited</div>' : '');
       b.innerHTML = `${author}${media}${text}${extra}${flags}<div class="b-meta">${fmtT(m.ts)}</div>`;
+      if (b.dataset.recording) showTranscript(b, ll);
       if (m.mediaServe) {
         const mt = b.querySelector('.b-media, .b-mediatag');
         if (mt) mt.addEventListener('click', () => openSingleMedia(m.mediaServe, m.mediaKind));
@@ -2651,7 +2676,7 @@ const Convo = (function () {
     const message = !atBottom || activeChat.focused ? [...bodyEl.querySelectorAll('[data-ts]')].find(el => el.getBoundingClientRect().bottom > offset) : null;
     return { chatId: activeChat.chatId, chatName: activeChat.chatName, timestamp: Number(message?.dataset.ts) || null };
   }
-  return { enter, pollActive, refreshChats, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
+  return { enter, pollActive, refreshChats, refreshTranscripts, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
 })();
 
 
@@ -2694,6 +2719,7 @@ const AI = (function () {
     drawFromLabels();
   }
   function drawFromLabels() {
+    if (currentView === 'convo') Convo.refreshTranscripts();
     renderAlbumBar();
     // The menus are built from the labels, so they are rebuilt when the labels
     // change — a run that invents a new album or a new tag offers it straight
@@ -2871,6 +2897,7 @@ const AI = (function () {
 
   /* --- settings tab --- */
   async function loadSettingsTab() {
+    refreshYiddishKey();
     const [st, pre] = await Promise.all([
       fetch('/api/ai/status').then((r) => r.json()).catch(() => null),
       fetch('/api/ai/presets').then((r) => r.json()).catch(() => ({ presets: [] })),
@@ -2934,6 +2961,52 @@ const AI = (function () {
     const has = keyProviders ? keyProviders.includes(who) : !!anyStored;
     $$('ai-key').placeholder = has ? '•••••••• (saved on this PC)' : 'Paste your key';
   }
+
+  const yiddishInput = $$('yiddish-tools-key');
+  const yiddishSave = $$('btn-yiddish-tools-save');
+  const yiddishRemove = $$('btn-yiddish-tools-remove');
+  const yiddishStatus = $$('yiddish-tools-status');
+  const canManageYiddishKey = bridge?.setYiddishToolsKey && bridge?.yiddishToolsKeyStatus;
+  const yiddishKeyHint = 'In Yiddish Tools, select your team and open API & MCP to create a key.';
+  function showYiddishKey({ stored, usable }) {
+    yiddishInput.placeholder = stored ? '•••••••• (saved on this PC)' : 'Paste your key';
+    yiddishRemove.classList.toggle('hidden', !stored);
+    yiddishStatus.textContent = usable ? 'Key saved and encrypted with your Windows account.'
+      : stored ? 'Windows could not unlock this key. Paste a new one or remove it.' : yiddishKeyHint;
+  }
+  async function refreshYiddishKey() {
+    if (!canManageYiddishKey || yiddishInput.disabled) return;
+    $$('yiddish-tools-key-row').classList.remove('hidden');
+    try { showYiddishKey(await bridge.yiddishToolsKeyStatus()); }
+    catch (_) { yiddishStatus.textContent = 'Could not check the saved key. Reopen AI & search to try again.'; }
+  }
+  async function changeYiddishKey(remove) {
+    const key = remove ? '' : yiddishInput.value.trim();
+    if (yiddishInput.disabled || (!remove && !key)) return;
+    yiddishInput.value = '';
+    yiddishSave.disabled = yiddishRemove.disabled = yiddishInput.disabled = true;
+    yiddishStatus.textContent = remove ? 'Removing key…' : 'Checking key with Yiddish Tools…';
+    try {
+      const result = await bridge.setYiddishToolsKey(key);
+      if (result.ok) {
+        showYiddishKey({ stored: !remove, usable: !remove });
+        if (remove) yiddishStatus.textContent = 'Key removed. ' + yiddishKeyHint;
+      } else yiddishStatus.textContent = result.message;
+    } catch (_) {
+      yiddishStatus.textContent = 'Could not update the Yiddish Tools key. Please try again.';
+    } finally {
+      yiddishRemove.disabled = yiddishInput.disabled = false;
+      if (yiddishInput.offsetParent && document.activeElement === document.body) yiddishInput.focus();
+    }
+  }
+  if (canManageYiddishKey) {
+    yiddishInput.addEventListener('input', () => { yiddishSave.disabled = !yiddishInput.value.trim(); });
+    yiddishInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); changeYiddishKey(false); }
+    });
+    yiddishSave.addEventListener('click', () => changeYiddishKey(false));
+    yiddishRemove.addEventListener('click', () => changeYiddishKey(true));
+  }
   // Start buttons are off until the tab is filled in and while a run goes on;
   // Pause only does something while there is work running or waiting.
   let testing = false;
@@ -2971,8 +3044,8 @@ const AI = (function () {
     const chain = (st && st.chain) || [];
     const a = $$('ai-audio-note');
     if (a) a.textContent = cap.audio
-      ? `Voice notes are transcribed by ${cap.audioBy} (${(chain.find((c) => c.provider === cap.audioBy) || {}).audioModel || 'speech model'}), then summarised. Billed by the minute; free on Groq's daily allowance.`
-      : 'No provider in your chain can transcribe. Add Groq (free) or OpenAI to the chain and this starts working.';
+      ? `${cap.audioBy} (${(chain.find((c) => c.provider === cap.audioBy) || {}).audioModel || 'speech model'}) transcribes voice notes first so WhatsBackUp can detect the language. Your provider’s rates apply.`
+      : 'Add Groq or OpenAI to transcribe voice notes and detect the language first.';
     const e = $$('ai-embed-note');
     if (e) e.textContent = cap.embeddings
       ? `Vectors come from ${cap.embeddingsBy}. "broken machine" then finds the photo labelled "oven with a faulty thermostat". Costs next to nothing.`
@@ -2995,8 +3068,7 @@ const AI = (function () {
     if (!$$('set-aiModel').value && p.defaultModel) $$('set-aiModel').value = p.defaultModel;
     $$('ai-openai-options').classList.toggle('hidden', p.id !== 'openai');
     window.AiModels?.providerChanged({ provider: p.id, model: $$('set-aiModel').value, modelMode: $$('set-aiOpenaiModelMode').value, baseUrl: $$('set-aiBaseUrl').value, apiMode: $$('set-aiOpenaiApiMode').value, effort: $$('set-aiOpenaiReasoningEffort').value });
-    // With a model running on this machine nothing actually leaves it, and
-    // saying otherwise would be the wrong kind of scary.
+    // Additional online services can still receive data with a local model.
     const note = $$('ai-local-note');
     if (note) note.classList.toggle('hidden', !p.local);
     if (keyProviders) showKeyHint(false);

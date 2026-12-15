@@ -22,7 +22,7 @@ const load = (file, deps, extra = {}) => {
 const quiet = (t) => { const w = console.warn, l = console.log; console.warn = () => {}; console.log = () => {}; t.after(() => { console.warn = w; console.log = l; }); };
 
 // work(type, cfg, rec, opts) does the labelling; records are { id, kind }.
-function harness(t, work, { records = [], prefs: extraPrefs = {}, chain = [], deps: extraDeps = {}, appConfig = {}, clock = null } = {}) {
+function harness(t, work, { records = [], prefs: extraPrefs = {}, chain = [], deps: extraDeps = {}, appConfig = {}, clock = null, currentLabel = () => false } = {}) {
   quiet(t);
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const ledger = load('store.js', { crypto: require('node:crypto'), '../messages': { handle: () => db } });
@@ -34,7 +34,7 @@ function harness(t, work, { records = [], prefs: extraPrefs = {}, chain = [], de
     '../settings': { read: () => ({ ...prefs }), write: (patch) => Object.assign(prefs, patch) },
     '../store': { get: (id) => records.find((r) => r.id === id), listRecords: () => records },
     '../messages': { chatsWithText: () => new Set(), listChats: () => [] }, '../config': appConfig, './store': ledger,
-    './label': { eachCandidate: (fn) => records.forEach((r) => fn(r, r.kind, null)), currentLabel: () => false, census: () => ({}), skipReason: () => null, kindOf: (r) => r.kind,
+    './label': { eachCandidate: (fn) => records.forEach((r) => fn(r, r.kind === 'voice' ? 'audio' : r.kind, null)), currentLabel, census: () => ({}), skipReason: () => null, kindOf: (r) => r.kind,
       labelImage: labeller('image'), labelVideo: labeller('video'), labelDocument: labeller('document'), labelAudio: labeller('audio') },
     './arrange': {}, './probe': {}, './provider': { AiError },
     './auto-router': require('../src/ai/auto-router'), './models': {},
@@ -157,6 +157,98 @@ test('WEB -> AICORE: forgetKey drops one provider key from memory and leaves the
   assert.equal(h.runner.hasKey('custom'), false);
   assert.equal(h.runner.hasKey('test'), true, 'the other keys stay');
   assert.equal(h.runner.forgetKey('custom'), false, 'nothing left to forget');
+});
+
+// Use the real client up to its network boundary, with a synthetic recording.
+function yiddishClient(requests) {
+  const { transcribeYiddish } = require('../src/ai/yiddish-tools');
+  return { transcribeYiddish: options => transcribeYiddish(options, {
+    fetch: async (url, init) => {
+      requests.push({ url, authorization: init.headers.Authorization });
+      return Response.json({ data: { id: 'gen_1', status: 'completed', output: { text: 'אַ גוטן' } } }, { status: 201 });
+    },
+  }) };
+}
+
+test('asYiddish reopens only the chosen saved voice note, including an already indexed one', async (t) => {
+  const requests = [], forced = [];
+  const h = harness(t, async (type, cfg) => {
+    forced.push(cfg.forceYiddish);
+    return cfg.transcribeYiddish({ bytes: Buffer.from('OggS') });
+  }, {
+    records: [{ id: 'v1', kind: 'voice' }, { id: 'v2', kind: 'voice' }, { id: 'other', kind: 'image' }],
+    currentLabel: mark => !!mark, prefs: { aiTranscribeAudio: false, aiPaused: true, performanceMode: 'fast' },
+    deps: { './yiddish-tools': yiddishClient(requests) },
+  });
+  h.ledger.putLabel({ kind: 'audio', refId: 'v1', contentHash: 'fixture', label: { transcript: 'old' }, model: 'whisper', provider: 'test' });
+  h.ledger.enqueue('transcribe_audio', 'v2');
+  const request = { ids: ['v1'], asYiddish: true };
+  assert.equal((await h.runner.run(request)).ok, false, 'a dedicated key is required');
+  h.runner.setYiddishToolsKey(' fixture-yiddish-key ');
+  h.runner.setKeys({ test: 'fixture-speech-key' });
+  assert.equal(h.runner.hasYiddishToolsKey(), true);
+  assert.equal(h.runner.config().apiKey, 'fixture-speech-key');
+  assert.doesNotMatch(JSON.stringify([h.runner.status(), h.runner.config(), h.prefs]), /fixture-yiddish-key/);
+  for (const ids of [null, [], ['missing'], ['other'], ['v1', 'v2']]) {
+    assert.equal((await h.runner.run({ ids, asYiddish: true })).ok, false);
+  }
+  h.prefs.aiConsent = false;
+  assert.equal((await h.runner.run(request)).ok, false);
+  h.prefs.aiConsent = true;
+  assert.equal((await h.runner.run(request)).ok, true);
+  await idle(h.runner);
+  assert.deepEqual(forced, [true]);
+  assert.deepEqual(requests, [{ url: 'https://yiddish.tools/api/v1/transcriptions', authorization: 'Bearer fixture-yiddish-key' }]);
+  assert.equal(jobs(h.db).v1.state, 'done');
+  assert.equal(jobs(h.db).v2.state, 'queued');
+  assert.equal(h.prefs.aiPaused, true, 'the one-off request leaves the background queue paused');
+  assert.equal(h.prefs.aiTranscribeAudio, false);
+});
+
+test('automatic Yiddish routing rechecks consent, pause and the current key before sending', async (t) => {
+  const requests = [], stopped = [], available = [];
+  const h = harness(t, async (type, cfg) => {
+    available.push(typeof cfg.transcribeYiddish);
+    if (!cfg.transcribeYiddish) return {};
+    for (const setting of ['aiConsent', 'aiEnabled', 'aiPaused', 'aiTranscribeAudio']) {
+      h.prefs[setting] = !h.prefs[setting];
+      try { await cfg.transcribeYiddish({ bytes: Buffer.from('OggS') }); }
+      catch (err) { stopped.push([setting, err.kind]); }
+      h.prefs[setting] = !h.prefs[setting];
+    }
+    h.runner.setYiddishToolsKey('');
+    try { await cfg.transcribeYiddish({ bytes: Buffer.from('OggS') }); }
+    catch (err) { stopped.push(['removed', err.kind]); }
+    return {};
+  }, {
+    records: [{ id: 'v1', kind: 'voice' }, { id: 'v2', kind: 'voice' }],
+    deps: { './yiddish-tools': yiddishClient(requests) },
+  });
+  h.runner.setYiddishToolsKey('fixture-yiddish-key');
+  await h.runner.run({ indexOnly: true });
+  await idle(h.runner);
+  assert.deepEqual(stopped, ['aiConsent', 'aiEnabled', 'aiPaused', 'aiTranscribeAudio', 'removed'].map(key => [key, 'paused']));
+  assert.deepEqual(available, ['function', 'undefined']);
+  assert.equal(h.runner.hasYiddishToolsKey(), false);
+  assert.deepEqual(requests, []);
+});
+
+test('when speech detection reaches the monthly cap, the Yiddish upload waits in the queue', async (t) => {
+  const requests = [];
+  const h = harness(t, async (type, cfg) => {
+    cfg.onUsage({ cost: 0.01, costCap: 0.01 });
+    return cfg.transcribeYiddish({ bytes: Buffer.from('OggS') });
+  }, {
+    records: [{ id: 'v1', kind: 'voice' }], prefs: { aiMonthlyBudget: 0.01 },
+    deps: { './yiddish-tools': yiddishClient(requests) },
+  });
+  h.runner.setYiddishToolsKey('fixture-yiddish-key');
+  await h.runner.run({ indexOnly: true });
+  await idle(h.runner);
+  assert.deepEqual(requests, []);
+  assert.equal(h.runner.status().outcome, 'budget');
+  assert.equal(jobs(h.db).v1.state, 'queued');
+  assert.equal(jobs(h.db).v1.attempts, 0);
 });
 
 test('sec-05: Test connection with an old saved address for a keyed provider tests the address sorting uses, with its saved key', async (t) => {

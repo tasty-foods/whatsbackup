@@ -95,9 +95,10 @@ function loadSource(file, overrides = {}) {
   return context.module.exports;
 }
 
-test('HTTP settings and diagnostics redact Gmail and Photos ciphertext, reject credential injection and preserve the encrypted connections', async t => {
+test('HTTP settings and diagnostics redact Gmail, Photos and Yiddish Tools credentials and reject injection', async t => {
   const root = temporary(t), settings = loadSource('settings.js', { './paths': { DATA_DIR: root } });
   settings.write({ gmailTokensEnc: 'encrypted-token-sentinel', googlePhotosTokensEnc: 'encrypted-photo-token-sentinel', gmailClientSecretEnc: 'encrypted-secret-sentinel', gmailClientId: tokens.clientId, captureImages: false });
+  settings.write({ yiddishToolsKeyEnc: 'encrypted-yiddish-sentinel' });
   const cfg = { PUBLIC_DIR: path.resolve(__dirname, '../public'), DATA_DIR: root, IMAGES_DIR: root, VIDEO_DIR: root, FILES_DIR: root, CLOUD_ROOT: '', APP_HOME: root };
   const createApp = loadSource('web.js', { './config': cfg, './settings': settings, './paths': { DATA_DIR: root }, './store': { hiddenIds: () => new Set(), listRecords: () => [] }, './cleanup': { QUARANTINE_DIR: root }, './logger': { FILE: path.join(root, 'absent.log') }, './whatsapp': { getState: () => ({ status: 'off', health: {} }) }, './media-export': require('../src/media-export') });
   const server = await new Promise(resolve => { const value = createApp().listen(0, '127.0.0.1', () => resolve(value)); });
@@ -107,6 +108,8 @@ test('HTTP settings and diagnostics redact Gmail and Photos ciphertext, reject c
     const response = await fetch(base + endpoint); assert.equal(response.status, 200); const value = await response.json();
     assert.equal(value.settings.gmailTokensEnc, undefined); assert.equal(value.settings.gmailClientSecretEnc, undefined); assert.equal(value.settings.gmailSecretStored, true);
     assert.equal(value.settings.googlePhotosTokensEnc, undefined);
+    assert.equal(value.settings.yiddishToolsKeyEnc, undefined);
+    assert.ok(!JSON.stringify(value).includes('encrypted-yiddish-sentinel'));
     assert.ok(!JSON.stringify(value).includes('encrypted-token-sentinel')); assert.ok(!JSON.stringify(value).includes('encrypted-secret-sentinel'));
     assert.ok(!JSON.stringify(value).includes('encrypted-photo-token-sentinel'));
   }
@@ -114,6 +117,10 @@ test('HTTP settings and diagnostics redact Gmail and Photos ciphertext, reject c
   assert.deepEqual(changed.rejected.sort(), ['gmailClientId', 'gmailClientSecret', 'gmailClientSecretEnc', 'gmailTokensEnc', 'googlePhotosTokensEnc'].sort());
   assert.equal(settings.read().gmailTokensEnc, 'encrypted-token-sentinel'); assert.equal(settings.read().gmailClientSecretEnc, 'encrypted-secret-sentinel'); assert.equal(settings.read().captureImages, false);
   assert.equal(settings.read().googlePhotosTokensEnc, 'encrypted-photo-token-sentinel');
+  const rejected = await (await fetch(base + '/api/settings', { method: 'POST', headers: { 'content-type': 'application/json', Origin: base }, body: JSON.stringify({ yiddishToolsKey: 'plain', yiddishToolsKeyEnc: 'injected' }) })).json();
+  assert.deepEqual(rejected.rejected.sort(), ['yiddishToolsKey', 'yiddishToolsKeyEnc']);
+  assert.equal(rejected.settings.yiddishToolsKeyEnc, undefined);
+  assert.equal(settings.read().yiddishToolsKeyEnc, 'encrypted-yiddish-sentinel');
 });
 
 test('desktop Gmail configuration encrypts an optional secret and rejects invalid setup or unavailable native storage', async t => {
@@ -132,4 +139,73 @@ test('desktop Gmail configuration encrypts an optional secret and rejects invali
   f.setAvailable(false);
   assert.equal((await configure({ clientId: tokens.clientId, clientSecret: 'must-not-be-written' })).ok, false);
   assert.equal(f.settings.read().gmailClientSecretEnc, encrypted);
+});
+
+test('desktop verifies and encrypts the Yiddish Tools key outside the AI provider chain', async t => {
+  const root = temporary(t), f = secureFixture(), handlers = new Map(), messages = [], verified = [];
+  f.settings.write({ gmailClientSecretEnc: '' });
+  const electron = {
+    net: { fetch(url, options) {
+      assert.equal(url, 'https://yiddish.tools/api/v1/me');
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.Authorization, 'Bearer sample-key');
+    } },
+    app: { isPackaged: true, getVersion: () => '2.5.2', setPath() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => false, quit() {}, exit() {} },
+    ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
+    safeStorage: f.safeStorage,
+  };
+  let resume;
+  const verifyYiddishTools = async ({ apiKey, signal }, transport) => {
+    verified.push(apiKey);
+    assert.ok(signal instanceof AbortSignal);
+    if (apiKey === 'sample-key') await transport.fetch('https://yiddish.tools/api/v1/me', { redirect: 'error', headers: { Authorization: 'Bearer ' + apiKey } });
+    if (apiKey === 'rejected') throw Object.assign(Error('secret echoed from provider'), { status: 401 });
+    if (apiKey === 'waiting') await new Promise(resolve => { resume = resolve; });
+    return { team: 'Test team' };
+  };
+  const directory = path.resolve(__dirname, '../electron');
+  const context = vm.createContext({
+    module: { exports: {} }, __dirname: directory, console, process: { env: { LOCALAPPDATA: root }, resourcesPath: root, argv: [] },
+    setTimeout, clearTimeout, setInterval, setImmediate, Buffer, URL, AbortSignal, messages,
+    require: name => name === 'electron' ? electron : name === './migrate' ? {} : name === '../src/ai/yiddish-tools' ? { verifyYiddishTools }
+      : name.endsWith('src' + path.sep + 'settings.js') ? f.settings : name.startsWith('./') ? require(path.join(directory, name)) : require(name),
+  });
+  vm.runInContext(fs.readFileSync(path.join(directory, 'main.js'), 'utf8') + '\nregisterIpc(); child = { postMessage: m => messages.push(m) };', context);
+  let desktop;
+  vm.runInNewContext(fs.readFileSync(path.join(directory, 'preload.js'), 'utf8'), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_, value) => { desktop = value; } },
+      ipcRenderer: { invoke: (name, ...args) => handlers.get(name)({}, ...args) },
+    }),
+  });
+  assert.deepEqual({ ...await desktop.yiddishToolsKeyStatus() }, { stored: false, usable: false });
+  for (const invalid of [null, '  ', 'bad key', 'a\nb', 'x'.repeat(4097)]) assert.equal((await desktop.setYiddishToolsKey(invalid)).ok, false);
+  assert.deepEqual(verified, []);
+  assert.deepEqual({ ...await desktop.setYiddishToolsKey('  sample-key  ') }, { ok: true });
+  const enc = f.settings.read().yiddishToolsKeyEnc;
+  assert.equal(f.safeStorage.decryptString(Buffer.from(enc, 'base64')), 'sample-key');
+  assert.ok(!JSON.stringify(f.writes).includes('sample-key'));
+  assert.deepEqual({ ...await desktop.yiddishToolsKeyStatus() }, { stored: true, usable: true });
+  assert.deepEqual({ ...messages.pop() }, { type: 'yiddish-tools-key', key: 'sample-key' });
+  vm.runInContext('sendAiKey()', context);
+  assert.equal(messages.find(m => m.type === 'yiddish-tools-key').key, 'sample-key');
+  assert.deepEqual(Object.keys(messages.find(m => m.type === 'ai-keys').keys), []);
+  const rejected = await desktop.setYiddishToolsKey('rejected');
+  assert.equal(rejected.ok, false);
+  assert.ok(!JSON.stringify(rejected).includes('secret echoed'));
+  assert.equal(f.settings.read().yiddishToolsKeyEnc, enc);
+  const pending = desktop.setYiddishToolsKey('waiting');
+  f.setAvailable(false);
+  assert.equal((await desktop.setYiddishToolsKey('unavailable')).ok, false);
+  assert.equal(f.settings.read().yiddishToolsKeyEnc, enc);
+  f.safeStorage.decryptString = () => { throw Error('Different Windows profile'); };
+  assert.deepEqual({ ...await desktop.yiddishToolsKeyStatus() }, { stored: true, usable: false });
+  assert.equal((await desktop.setYiddishToolsKey('')).ok, true);
+  resume();
+  assert.equal((await pending).ok, false);
+  assert.deepEqual(verified, ['sample-key', 'rejected', 'waiting']);
+  assert.equal(f.settings.read().yiddishToolsKeyEnc, '');
+  assert.deepEqual({ ...messages.pop() }, { type: 'yiddish-tools-key', key: '' });
 });

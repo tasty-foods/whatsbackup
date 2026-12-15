@@ -2,6 +2,7 @@
 window.ContentSearch = (() => {
   const $ = id => document.getElementById(id);
   let term = '', hits = new Map(), sequence = 0, searching = false, lastRunning = false, statusBusy = false;
+  let indexingRecording = null;
   const panel = document.createElement('details');
   panel.className = 'library-search-options';
   panel.innerHTML = `<summary>Search options &amp; indexing</summary>
@@ -69,7 +70,9 @@ window.ContentSearch = (() => {
       $('content-index-run').textContent = s.paused ? 'Resume indexing' : 'Build content index';
       $('content-index-pause').disabled = !s.running && !s.jobs.queued;
       if (lastRunning && !working) {
-        await AI.loadLabels({ shared: true });
+        const updatedRecording = indexingRecording;
+        indexingRecording = null;
+        await AI.loadLabels({ shared: !updatedRecording });
         labelsChanged();
       }
       lastRunning = working;
@@ -84,14 +87,15 @@ window.ContentSearch = (() => {
     }
     if (term && currentView === 'media') query(term);
   }
-  async function index(ids) {
+  async function index(ids, asYiddish = false) {
     try {
-      const r = await request('/api/ai/run', { indexOnly: true, ...(ids ? { ids } : {}) });
-      if (!r.ok) { Workspace.toast(r.message); return; }
+      const r = await request('/api/ai/run', { indexOnly: true, ...(ids ? { ids } : {}), asYiddish });
+      if (!r.ok) { Workspace.toast(r.message); return false; }
       lastRunning = true;
       panel.querySelector('details').open = true;
       await refresh();
-    } catch (e) { Workspace.toast('Could not start indexing: ' + e.message); }
+      return true;
+    } catch (e) { Workspace.toast('Could not start indexing: ' + e.message); return false; }
   }
   $('content-index-run').onclick = () => index();
   $('content-index-pause').onclick = async () => { try { await request('/api/ai/cancel', {}); refresh(); } catch (e) { Workspace.toast(e.message); } };
@@ -123,12 +127,38 @@ window.ContentSearch = (() => {
       const label = data.label;
       if (data.current) { button.textContent = 'Indexed · up to date'; button.disabled = true; }
       if (spoken) {
-        FilePreviews.setTranscript(els.lbStage, label?.transcript);
-        if (!data.current && !label?.transcript && els.lbStage.querySelector('.recording-reader')) {
-          els.lbStage.querySelector('.recording-action')?.remove();
-          button.classList.add('recording-action');
-          els.lbStage.querySelector('.recording-reader').append(button);
-        } else els.lbStage.querySelector('.recording-action')?.remove();
+        FilePreviews.setTranscript(els.lbStage, label?.transcript, label);
+        const reader = els.lbStage.querySelector('.recording-reader');
+        const existing = reader?.querySelector('.recording-action');
+        reader?.querySelector('.recording-note')?.remove();
+        if (reader && label?.yiddishFallback) {
+          const note = document.createElement('div');
+          note.className = 'muted small recording-note';
+          note.textContent = 'Yiddish Tools did not return a transcript.' + (label.transcript ? ' The original transcript is shown.' : '');
+          reader.append(note);
+        }
+        const asYiddish = !!(data.canUseYiddish && label && label.transcriptionProvider !== 'yiddish-tools');
+        if (reader && (asYiddish || (!data.current && !label?.transcript && !label?.yiddishFallback))) {
+          // Keep the same button (and keyboard focus) when the index refreshes.
+          const action = existing || document.createElement('button');
+          action.className = 'btn small recording-action';
+          const caption = !asYiddish ? 'Transcribe this recording' : data.canResumeYiddish ? 'Check Yiddish Tools transcript' : 'Transcribe as Yiddish';
+          action.disabled = indexingRecording === rec.id;
+          action.textContent = action.disabled ? 'Transcribing…' : caption;
+          action.title = !asYiddish ? caption : data.canResumeYiddish ? 'Check the saved job without uploading again' : 'Send this voice note to Yiddish Tools using your team’s credits';
+          action.onclick = async () => {
+            indexingRecording = rec.id;
+            action.disabled = true;
+            action.textContent = 'Transcribing…';
+            if (!await index([rec.id], asYiddish)) {
+              indexingRecording = null;
+              action.disabled = false;
+              action.textContent = caption;
+            }
+          };
+          if (!existing) reader.append(action);
+          if (!asYiddish) button.remove();
+        } else existing?.remove();
       }
       if (label && rec.kind !== 'document') {
         els.lbMeta.querySelector('.m-ai')?.remove();

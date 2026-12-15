@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('desktop', {
   findOldInstall: () => ipcRenderer.invoke('wb:findOldInstall'),
   setAiKey: (key, provider) => ipcRenderer.invoke('wb:setAiKey', key, provider),
   hasAiKey: () => ipcRenderer.invoke('wb:hasAiKey'),
+  setYiddishToolsKey: key => ipcRenderer.invoke('wb:setYiddishToolsKey', key),
+  yiddishToolsKeyStatus: () => ipcRenderer.invoke('wb:yiddishToolsKeyStatus'),
   copyDiagnostics: () => ipcRenderer.invoke('wb:copyDiagnostics'),
   onMigrateProgress: (fn) => {
     const handler = (_e, m) => fn(m);

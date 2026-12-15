@@ -23,7 +23,7 @@ function world(t, { settings = {} } = {}) {
   const calls = { complete: [], transcribe: 0 };
   const provider = {
     complete: async (cfg, req) => { calls.complete.push(req); if (provider.onComplete) return provider.onComplete(cfg, req); return { json: {}, usage: { in: 1, out: 1 }, cost: 0 }; },
-    transcribe: async () => { calls.transcribe++; return { text: 'Hello, the delivery is on Thursday morning at nine.', seconds: 4, language: 'en', cost: 0.01 }; },
+    transcribe: async (cfg, req) => { calls.transcribe++; if (provider.onTranscribe) return provider.onTranscribe(cfg, req); return { text: 'Hello, the delivery is on Thursday morning at nine.', seconds: 4, language: 'en', cost: 0.01 }; },
   };
   const files = { extract: async () => { throw new Error('no extract stub'); } };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aifeat-'));
@@ -34,6 +34,7 @@ function world(t, { settings = {} } = {}) {
     '../store': { get: (id) => records.find((r) => r.id === id), listRecords: () => records, hiddenIds: () => new Set() },
     '../messages': { chatFingerprint: () => ({ count: chat.count }), digest: () => 'me: hello\nthem: the oven is fixed', listChats: () => [], chatsWithText: () => new Set() },
     './store': ledger, './provider': provider, '../content/files': files,
+    './yiddish-detection': require('../src/ai/yiddish-detection'),
     '../content/label-data': require('../src/content/label-data'),
     '../backup': { pathsFor: (rec) => [path.join(root, rec.filename || 'x')] },
   };
@@ -103,6 +104,207 @@ test('aicore-04 / aifeat-04: a transcript survives a refused summary and is not 
   w.provider.onComplete = (c) => { used = c.model; return { json: { summary: 'ok', topics: [], action_items: [], category: 'update' }, usage: { in: 1, out: 1 }, cost: 0 }; };
   await w.label.labelAudio({ ...cfg, textCfg: () => ({ provider: 'q', model: 'other-chat' }) }, rec2);
   assert.equal(used, 'other-chat');
+});
+
+// Exercise the real language detector, audio cache and SQLite checkpoints.
+// The two speech providers receive only synthetic bytes.
+function voiceNote(t, language = 'yi', text = 'First pass transcript.') {
+  const w = world(t);
+  const rec = { id: 'voice1', kind: 'voice', filename: 'private-name.ogg', chat: 'Supplier', ts: Date.UTC(2026, 9, 1), dir: 'in', mimetype: 'audio/ogg; codecs=opus' };
+  const bytes = Buffer.alloc(4000, 7);
+  fs.writeFileSync(path.join(w.root, rec.filename), bytes);
+  w.records.push(rec);
+  const read = () => w.ledger.getLabel('audio', rec.id);
+  const specialist = { text: 'איך וועל דיר שיקן די פרייז מארגן.', seconds: 5, credits: 3 };
+  w.provider.onTranscribe = (_, req) => {
+    w.calls.primary = req;
+    return { language, text, seconds: 4, cost: 0.01 };
+  };
+  w.calls.yiddish = [];
+  const cfg = {
+    provider: 'p', model: 'chat', audioModel: 'whisper',
+    transcribeYiddish: async req => {
+      w.calls.yiddish.push(req);
+      return w.provider.onYiddish ? w.provider.onYiddish(req) : specialist;
+    },
+  };
+  return { ...w, rec, bytes, cfg, read, specialist, text };
+}
+
+test('Yiddish voice notes and their concurrent forwards use each speech provider once', async t => {
+  const w = voiceNote(t, 'Yiddish');
+  const forward = { ...w.rec, id: 'forward', filename: 'copy.ogg' };
+  fs.writeFileSync(path.join(w.root, forward.filename), w.bytes);
+  w.records.push(forward);
+  await Promise.all(w.records.map(rec => w.label.labelAudio(w.cfg, rec)));
+  assert.equal(w.calls.transcribe, 1);
+  assert.equal(w.calls.primary.prompt, '');
+  assert.equal(w.calls.yiddish.length, 1);
+  const req = w.calls.yiddish[0];
+  assert.deepEqual(req.bytes, w.bytes);
+  assert.equal(req.filename, 'voice.ogg');
+  assert.equal(req.mimetype, 'audio/ogg');
+  assert.equal(req.chat, undefined);
+  assert.equal(w.calls.complete.length, 1);
+  assert.ok(w.calls.complete[0].user.includes(w.specialist.text));
+  for (const rec of w.records) {
+    const { label } = w.ledger.getLabel('audio', rec.id);
+    assert.equal(label.transcript, w.specialist.text);
+    assert.equal(label.language, 'yi');
+    assert.equal(label.transcriptionProvider, 'yiddish-tools');
+    assert.equal(label.yiddishCredits, w.specialist.credits);
+    assert.equal(label.seconds, w.specialist.seconds);
+  }
+});
+
+test('a Hebrew language guess is corrected when the transcript has clear Yiddish wording', async t => {
+  const w = voiceNote(t, 'he', 'וואס ווילסטו איך זאל טון היינט?');
+  await w.label.labelAudio(w.cfg, w.rec);
+  assert.equal(w.calls.yiddish.length, 1);
+  assert.equal(w.read().label.transcript, w.specialist.text);
+});
+
+test('ordinary audio, demo mode, disabled integration and non-Yiddish notes stay with the primary provider', async t => {
+  for (const [name, language, text, change] of [
+    ['ordinary audio', 'yi', undefined, w => { w.rec.kind = 'audio'; w.cfg.forceYiddish = true; }],
+    ['demo', 'yi', undefined, w => { w.cfg.provider = 'demo'; w.cfg.forceYiddish = true; }],
+    ['disabled', 'yi', undefined, w => { delete w.cfg.transcribeYiddish; }],
+    ['English', 'en', 'Please call tomorrow.'],
+    ['Hebrew', 'he', 'איך אני יכול לשלם על זה?'],
+  ]) {
+    const w = voiceNote(t, language, text);
+    if (change) change(w);
+    await w.label.labelAudio(w.cfg, w.rec);
+    assert.equal(w.calls.yiddish.length, 0, name);
+    assert.equal(w.read().label.transcript, w.text, name);
+  }
+});
+
+test('a pause before upload preserves the first pass and retries only the Yiddish step', async t => {
+  const w = voiceNote(t);
+  w.provider.onYiddish = () => { throw new AiError('paused', { kind: 'paused' }); };
+  assert.equal((await w.label.labelAudio(w.cfg, w.rec)).partial, true);
+  assert.equal(w.read().label.transcript, w.text);
+  assert.equal(w.label.currentLabel(w.read(), w.prefs), false);
+  assert.equal(w.calls.complete.length, 0);
+  w.provider.onYiddish = null;
+  await load('label.js', w.deps).labelAudio(w.cfg, w.rec);
+  assert.equal(w.calls.transcribe, 1);
+  assert.equal(w.calls.yiddish.length, 2);
+  assert.equal(w.read().label.transcript, w.specialist.text);
+  assert.equal(w.label.currentLabel(w.read(), w.prefs), true);
+});
+
+test('a saved Yiddish job resumes after restart, with explicit retry required after a service failure', async t => {
+  for (const kind of ['paused', 'network']) {
+    const w = voiceNote(t);
+    w.provider.onYiddish = async req => {
+      await req.onJob('job-42');
+      throw new AiError('private service details', { kind });
+    };
+    await w.label.labelAudio(w.cfg, w.rec);
+    assert.equal(w.read().label.transcript, w.text);
+    assert.equal(w.read().label.yiddishJobId, 'job-42');
+    assert.doesNotMatch(JSON.stringify(w.read()), /private service details/);
+    w.provider.onYiddish = null;
+    const restarted = load('label.js', w.deps);
+    if (kind === 'network') {
+      assert.equal(w.read().label.yiddishFallback, true);
+      assert.equal((await restarted.labelAudio(w.cfg, w.rec)).cached, true);
+      w.cfg.forceYiddish = true;
+    }
+    await restarted.labelAudio(w.cfg, w.rec);
+    assert.equal(w.calls.transcribe, 1);
+    assert.deepEqual(w.calls.yiddish.map(req => req.jobId), [undefined, 'job-42']);
+    assert.equal(w.read().label.transcript, w.specialist.text);
+    assert.equal(w.read().label.yiddishJobId, undefined);
+    assert.equal(w.read().label.yiddishFallback, undefined);
+  }
+});
+
+test('manual Yiddish correction reuses an old completed label and replaces its summary only once', async t => {
+  const w = voiceNote(t, 'en');
+  await w.label.labelAudio(w.cfg, w.rec);
+  assert.equal(w.label.currentLabel(w.read(), w.prefs), true);
+  assert.equal(w.calls.yiddish.length, 0);
+  w.cfg.forceYiddish = true;
+  await w.label.labelAudio(w.cfg, w.rec);
+  assert.equal((await w.label.labelAudio(w.cfg, w.rec)).cached, true);
+  assert.equal(w.calls.transcribe, 1);
+  assert.equal(w.calls.yiddish.length, 1);
+  assert.equal(w.calls.complete.length, 2);
+  assert.ok(w.calls.complete[1].user.includes(w.specialist.text));
+  assert.equal(w.read().label.transcript, w.specialist.text);
+});
+
+test('a failed manual correction preserves the existing summary without a second charge', async t => {
+  const w = voiceNote(t, 'en');
+  w.provider.onComplete = () => ({ json: { summary: 'Confirm delivery.', topics: ['orders'] }, usage: { in: 4, out: 2 }, cost: 0.01 });
+  await w.label.labelAudio(w.cfg, w.rec);
+  w.cfg.forceYiddish = true;
+  w.provider.onYiddish = async req => {
+    await req.onJob('empty-voice');
+    return { text: '', credits: 0 };
+  };
+  await w.label.labelAudio(w.cfg, w.rec);
+  const { label } = w.read();
+  assert.equal(w.calls.transcribe, 1);
+  assert.equal(w.calls.complete.length, 1);
+  assert.equal(label.summary, 'Confirm delivery.');
+  assert.equal(label.transcript, w.text);
+  assert.equal(label.yiddishJobId, undefined);
+  assert.equal(label.yiddishFallback, true);
+});
+
+test('a summary retry never replays an uncertain Yiddish Tools upload or a timed-out poll', async t => {
+  for (const hasId of [true, false]) {
+    const w = voiceNote(t);
+    w.provider.onYiddish = async req => {
+      if (hasId) await req.onJob('timed-out');
+      throw new AiError('lost the response', { kind: 'timeout' });
+    };
+    w.provider.onComplete = () => { throw new AiError('busy', { kind: 'rate' }); };
+    assert.equal((await w.label.labelAudio(w.cfg, w.rec)).partial, true);
+    w.provider.onComplete = null;
+    await load('label.js', w.deps).labelAudio(w.cfg, w.rec);
+    assert.equal(w.calls.yiddish.length, 1);
+    assert.equal(w.calls.transcribe, 1);
+    assert.equal(w.read().label.transcript, w.text);
+    assert.equal(w.read().label.yiddishFallback, true);
+    assert.equal(w.read().label.yiddishJobId, hasId ? 'timed-out' : undefined);
+  }
+});
+
+test('a Yiddish transcript survives summary retries and keeps its language when the summary is English', async t => {
+  const w = voiceNote(t);
+  w.provider.onComplete = () => { throw new AiError('busy', { kind: 'rate', status: 429 }); };
+  assert.equal((await w.label.labelAudio(w.cfg, w.rec)).partial, true);
+  assert.equal(w.read().label.transcript, w.specialist.text);
+  assert.equal(w.label.currentLabel(w.read(), w.prefs), false);
+  w.provider.onComplete = () => ({ json: { language: 'en', summary: 'Price tomorrow.' }, usage: { in: 4, out: 2 }, cost: 0 });
+  await load('label.js', w.deps).labelAudio(w.cfg, w.rec);
+  assert.equal(w.calls.transcribe, 1);
+  assert.equal(w.calls.yiddish.length, 1);
+  assert.equal(w.read().label.summary, 'Price tomorrow.');
+  assert.equal(w.read().label.language, 'yi');
+  assert.equal(w.read().label.transcript, w.specialist.text);
+  assert.equal(w.label.currentLabel(w.read(), w.prefs), true);
+});
+
+test('a terminal Yiddish job failure keeps the primary transcript and never retries automatically', async t => {
+  const w = voiceNote(t);
+  w.provider.onYiddish = async req => {
+    await req.onJob('failed-job');
+    throw Object.assign(new Error('private service details'), { terminal: true });
+  };
+  await w.label.labelAudio(w.cfg, w.rec);
+  assert.equal(w.read().label.yiddishJobId, undefined);
+  assert.equal(w.read().label.yiddishFallback, true);
+  assert.equal(w.read().label.transcript, w.text);
+  assert.doesNotMatch(JSON.stringify(w.read()), /private service details/);
+  assert.ok(w.calls.complete[0].user.includes(w.text));
+  assert.equal((await w.label.labelAudio(w.cfg, w.rec)).cached, true);
+  assert.equal(w.calls.yiddish.length, 1);
 });
 
 test('aifeat-13: a changed page limit leaves a short document current, a chat is not re-summarised within a week', async (t) => {

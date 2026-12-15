@@ -115,10 +115,11 @@ const FilePreviews = (() => {
     event.currentTarget.setAttribute('aria-expanded', String(open));
   });
 
-  function setTranscript(panel, text) {
+  function setTranscript(panel, text, label) {
     const section = panel?.querySelector('.reader-transcript');
     if (!section) return;
     section.hidden = !text?.trim();
+    section.querySelector('h2').textContent = label?.transcriptionProvider === 'yiddish-tools' ? 'Transcript · Yiddish Tools' : 'Transcript';
     section.querySelector('p').textContent = text || '';
   }
   function recording(record, label) {
@@ -131,7 +132,7 @@ const FilePreviews = (() => {
     const words = element('p'); words.dir = 'auto';
     section.append(element('h2', '', 'Transcript'), words);
     panel.append(audio, status, section);
-    setTranscript(panel, label?.transcript);
+    setTranscript(panel, label?.transcript, label);
     return panel;
   }
   function unavailable(panel, record, message) {

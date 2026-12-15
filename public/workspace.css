@@ -201,6 +201,10 @@ html[data-captions="false"]:not([data-layout="list"]) .tile-info { display:none;
 .thread-head { background:var(--panel); padding:20px; }
 .thread-body { padding:22px 28px; }
 .bubble { background:var(--panel); box-shadow:none; border:1px solid var(--line); }
+.bubble .b-recording { cursor:pointer; background:transparent; color:var(--accent); border:0; padding:4px 2px; font:600 13px/1.5 "Segoe UI",sans-serif; }
+.bubble .b-recording:hover { text-decoration:underline; }
+.bubble .b-source { color:var(--muted); font-weight:400; }
+.bubble[data-recording] .b-transcript { color:var(--text); font-size:15px; line-height:1.55; font-style:normal; overflow-wrap:anywhere; }
 .bubble.out { background:var(--ok-soft); }
 .bubble.out .b-meta { color:var(--muted); }
 .cleanup,.statusview { padding:28px var(--ui-space) 45px; max-width:1500px; margin:auto; }
@@ -589,6 +593,8 @@ html[data-layout="list"] .tile-open { border-radius:4px; }
 .source-shortcuts { top:-8px; padding:10px 0; gap:6px; }
 .source-shortcuts .btn { min-height:var(--control-h-sm); padding:3px 10px; font-size:12px; box-shadow:none; }
 .sec > p.muted,.sec p.muted.small { line-height:1.55; }
+#yiddish-tools-notice a { color:var(--accent); text-underline-offset:2px; }
+#yiddish-tools-key { flex:1 1 9rem; }
 .row.toggle { gap:12px; }
 .switch { width:40px; height:20px; border:1px solid var(--stroke-control); background:transparent; }
 .switch::after { top:3px; left:3px; width:12px; height:12px; background:var(--text-dim); transition:transform .15s,width .15s; }

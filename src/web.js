@@ -492,6 +492,7 @@ function createApp() {
     s.aiKeyStored = !!s.aiKeyEnc;
     delete s.aiKeyEnc;
     delete s.aiKeysEnc;
+    delete s.yiddishToolsKeyEnc;
     s.gmailSecretStored = !!s.gmailClientSecretEnc;
     delete s.gmailClientSecretEnc;
     delete s.gmailTokensEnc;
@@ -1006,7 +1007,7 @@ function createApp() {
   });
   app.post('/api/ai/run', sameOrigin, async (req, res) => {
     const body = req.body || {};
-    res.json(await ai.run({ arrangeOnly: !!body.arrangeOnly, indexOnly: !!body.indexOnly, ids: Array.isArray(body.ids) ? body.ids.filter(x => typeof x === 'string').slice(0, 10000) : null }));
+    res.json(await ai.run({ arrangeOnly: !!body.arrangeOnly, indexOnly: !!body.indexOnly, asYiddish: body.asYiddish === true, ids: Array.isArray(body.ids) ? body.ids.filter(x => typeof x === 'string').slice(0, 10000) : null }));
   });
   app.post('/api/content/search', sameOrigin, async (req, res) => {
     try { res.json(await require('./content/search').search({ query: req.body?.query, understand: req.body?.understand === true, scope: ['content', 'names'].includes(req.body?.scope) ? req.body.scope : 'all' })); }
@@ -1018,7 +1019,9 @@ function createApp() {
     if (!rec) return res.status(404).json({ error: 'File not found.' });
     // A voice note's label is filed under "audio"; looked up as an image it was never found.
     const row = ai.store.getLabel(require('./ai/label').kindOf(rec), rec.id);
-    res.json({ label: row?.label || null, current: require('./ai/label').currentLabel(row) });
+    const label = row?.label ? { ...row.label, yiddishJobId: undefined } : null;
+    res.json({ label, current: require('./ai/label').currentLabel(row),
+      canUseYiddish: rec.kind === 'voice' && ai.hasYiddishToolsKey(), canResumeYiddish: !!row?.label?.yiddishJobId });
   });
   app.get('/api/content/issues', (req, res) => res.json([...require('./content/documents').status().issues, ...ai.store.db().prepare("SELECT type,ref_id,state,error FROM ai_jobs WHERE state IN ('error','skipped') ORDER BY updated_at DESC LIMIT 25").all().map(row => ({ ...row, name: store.get(row.ref_id)?.docName || store.get(row.ref_id)?.chat || 'Archived item' }))].slice(0, 25)));
   app.post('/api/ai/cancel', sameOrigin, (req, res) => res.json(ai.cancel()));
@@ -1141,6 +1144,7 @@ function createApp() {
     // short facts. The lightbox asks for one item in full.
     for (const r of rows) {
       if (r.label && r.kind === 'document') r.label = { ...r.label, chunks: undefined, text_excerpt: undefined };
+      if (r.label?.yiddishJobId) r.label = { ...r.label, yiddishJobId: undefined };
       if (r.label && r.label.transcript && r.label.transcript.length > 200) r.label = { ...r.label, transcript: r.label.transcript.slice(0, 200) + '…', transcriptLong: true };
       if (names) r.chatName = names.get(r.refId) || null;
     }
@@ -1326,7 +1330,7 @@ function createApp() {
     const g = m && ai.store.listGroups('media').find((x) => x.id === m.group_id);
     const mark = ai.store.finalMark(rec.id);
     const set = ai.store.listFinalSets().find((s) => s.members.includes(rec.id) && s.status !== 'not_versions');
-    const label = row && row.label ? { ...row.label, chunks: undefined } : null;
+    const label = row && row.label ? { ...row.label, chunks: undefined, yiddishJobId: undefined } : null;
     res.json({ id: rec.id, kind, label, model: row && row.model, groupId: g ? g.id : null, groupName: g ? g.name : null,
       final: mark ? { localPath: mark.local_path, cloudPath: mark.cloud_path, markedAt: mark.marked_at } : null,
       set: set ? { id: set.id, status: set.status, suggestedId: set.suggestedId, members: set.members.length, reason: set.reason } : null });

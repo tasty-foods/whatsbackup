@@ -421,6 +421,15 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.5.2</p>
+      <div><h2>Read Yiddish voice notes in Conversations</h2>
+        <ul>
+          <li>Save a Yiddish Tools API key in <b>Settings → AI &amp; search</b>. When your usual speech provider detects Yiddish, WhatsBackUp sends that voice note to Yiddish Tools for a second transcript. Your team’s plan or credits apply.</li>
+          <li>Read the transcript under the voice note or open it for the full text. If an older note was misidentified, open it and choose <b>Transcribe as Yiddish</b>.</li>
+        </ul>
+      </div>
+    </article>
+    <article>
       <p class="release-version">Version 2.5.1</p>
       <div><h2>Find files by what they contain</h2>
         <ul>
@@ -820,9 +829,9 @@
               <button class="btn" id="btn-ai-preview">Preview what AI receives</button>
             </div>
             <pre id="ai-preview" class="payload hidden"></pre>
-            <p class="muted small hidden" id="ai-local-note"><b>This one runs on your own PC.</b> With a local model the data below is handed to a program on this machine — nothing goes over the internet, and it costs nothing.</p>
+            <p class="muted small hidden" id="ai-local-note"><b>This model runs on your PC.</b> Any online services you enable separately, including voice transcription, still receive the data they process.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiConsent" /><span class="switch"></span>
-              <span>I understand photos, sampled video frames, scanned pages, search queries, matching excerpts and selected message text are sent to my chosen AI service - and document text too, if I switch that on</span></label>
+              <span>I understand my chosen services receive photos, sampled video frames, scanned pages, search queries, matching excerpts, selected messages and recordings I transcribe. They also receive document text if I switch that on.</span></label>
           </div>
 
           <div class="sec">
@@ -885,6 +894,14 @@
             <p class="muted small" id="ai-send-document-text-note">When this is on, up to 9,000 characters of each document go to your AI service, so it can give the document a title, a summary and a type. When it is off, documents are still read and searchable on this PC.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiTranscribeAudio" /><span class="switch"></span><span>Voice notes and audio → transcripts you can read and search</span></label>
             <p class="muted small" id="ai-audio-note"></p>
+            <p class="muted small" id="yiddish-tools-notice">With a saved key, WhatsBackUp sends voice notes to <a href="https://yiddish.tools/" target="_blank" rel="noopener noreferrer">Yiddish Tools</a> when it detects Yiddish or you choose it manually. The service saves audio and transcripts in your team’s library and uses your team’s plan or credits, separate from the monthly limit below. <a href="https://yiddish.tools/privacy" target="_blank" rel="noopener noreferrer">Training is on by default</a>. Your team admin can turn it off before you start.</p>
+            <div class="row wrap hidden" id="yiddish-tools-key-row">
+              <label class="lbl" for="yiddish-tools-key">Yiddish Tools API key</label>
+              <input id="yiddish-tools-key" type="password" class="txt" autocomplete="off" spellcheck="false" maxlength="4096" placeholder="Paste your key" aria-describedby="yiddish-tools-notice yiddish-tools-status" />
+              <button type="button" class="btn" id="btn-yiddish-tools-save" aria-label="Save key for Yiddish Tools" disabled>Save key</button>
+              <button type="button" class="btn ghost hidden" id="btn-yiddish-tools-remove" aria-label="Remove Yiddish Tools key">Remove</button>
+            </div>
+            <p id="yiddish-tools-status" class="muted small" role="status">Manage the Yiddish Tools key in the WhatsBackUp desktop app.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseChats" /><span class="switch"></span><span>Conversations → what each chat is for, projects</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiTopics" /><span class="switch"></span><span>Conversations → topics: every matter discussed, with where it was said</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiEmbeddings" /><span class="switch"></span><span>Search by meaning, not only by words</span></label>

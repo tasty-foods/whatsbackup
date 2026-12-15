@@ -68,6 +68,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
       if (require('./shell').accept(msg)) return;
       if(msg?.type==='prepare-stop'){prepareStop().then(()=>{try{process.parentPort.postMessage({type:'prepared-stop'});}catch(_){}});return;}
       if(msg?.type==='gmail-secret'){gmail.setClientSecret(msg.secret||'');photosPicker.setClientSecret(msg.secret||'');}
+      if (msg?.type === 'yiddish-tools-key') require('./ai').setYiddishToolsKey(msg.key || '');
       if (msg && msg.type === 'ai-keys') {
         const keys = msg.keys || {};
         require('./ai').setKeys(keys);
