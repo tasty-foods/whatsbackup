@@ -1,5 +1,18 @@
 # WhatsBackUp
 
+Version 2.6.0 opens on **Ask anything**, which replaces Search & ask. One box
+searches file names, captions, messages, photo and video descriptions, document
+text, voice-note transcripts, topics, chats, albums and people together, and
+shows results while you type. Requests can be typed in any language. With AI
+enabled, press Enter to have the request understood (people, dates, kinds,
+exclusions and the same idea in other languages), the best findings checked and
+a question answered with numbered sources. A provider that offers speech also
+takes spoken requests through the microphone button. Reading files the AI has
+not read yet and building the index for search by meaning both show their price
+and start only when you choose them. Choose another opening screen in
+**Settings → Appearance**. The engine is in `src/find/`, the screen in
+`public/find.js`.
+
 Version 2.5.2 adds optional **Yiddish Tools** transcription. In **Settings →
 AI & search**, enable voice transcription with OpenAI or Groq and save your
 Yiddish Tools API key. New voice notes detected as Yiddish go to Yiddish

@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.5.2
+- Version covered here: 2.6.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -19,6 +19,7 @@
 
 ## Find and reuse files
 
+- Ask anything is the opening screen: one search box over file names, captions, messages, photo and video descriptions, document text, voice-note transcripts, topics, chats, albums and contacts. Without AI it matches words on the PC as the user types and understands kinds, dates and chat names in several languages. With optional AI it interprets a request in any language, checks the best results, answers questions with numbered sources and accepts spoken requests.
 - The Library’s Documents & files filter includes file types such as PDF, spreadsheet and audio. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
 - Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
 - Keep as final copies the chosen version. Full-file duplicate checks and reversible quarantine help manage extra copies.

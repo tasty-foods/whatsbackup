@@ -13,7 +13,7 @@ const DEFAULTS = {
   uiTheme: 'system',
   uiLayout: 'grid',
   uiDensity: 'comfortable',
-  uiStartView: 'overview',
+  uiStartView: 'search',     // Ask anything; 'overview' is Home
   uiReduceMotion: false,
   uiVideoPreview: true,
   uiShowCaptions: true,
@@ -221,6 +221,9 @@ function finish(stored, existed) {
   // Older versions persisted every default with every unrelated settings
   // edit. Adopt the new default once and retain subsequent layout choices.
   if (s.cloudLayout === 'source-date' && !s.cloudLayoutChosen) s.cloudLayout = 'content';
+  // The app now opens on Ask anything. Home was the default every install
+  // saved, so it is replaced once; a start view chosen since then is kept.
+  if (s.uiStartView === 'overview' && !s.uiStartViewChosen) s.uiStartView = 'search';
   // Someone already running the pre-desktop version has a settings file but no
   // setupComplete flag - they've long since linked, so don't send them through
   // the first-run wizard.
@@ -277,6 +280,7 @@ function write(patch) {
   }
   const next = { ...base, ...patch };
   if (Object.hasOwn(patch, 'cloudLayout')) next.cloudLayoutChosen = true;
+  if (Object.hasOwn(patch, 'uiStartView')) next.uiStartViewChosen = true;
   atomicWrite(next);
   lastGood = next;
   unreadableNow = false;

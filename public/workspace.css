@@ -451,9 +451,6 @@ html select { cursor:pointer; padding-right:6px; }
 .chatlist-head input { border-radius:var(--r-control); background:var(--panel); }
 html .chain-key-row input { border-color:var(--warn); }
 html .file-location-row input { font-size:12px; }
-/* The big search field on Search & ask stays big. */
-html .gsearch input { min-height:40px; padding:8px 14px; font-size:15px; border-radius:var(--r-control); }
-.gsearch .btn { min-height:40px; padding-inline:18px; }
 .sv-ask-row input { background:var(--panel); }
 .workspace-search #search { min-height:0; padding:0; border:0; box-shadow:none; background:none; }
 .workspace-search #search:focus,.workspace-search #search:focus-visible { outline:0; box-shadow:none; }
@@ -470,9 +467,9 @@ html .gsearch input { min-height:40px; padding:8px 14px; font-size:15px; border-
 .tag,.pill { border-radius:var(--r-control); }
 
 /* Cards share one corner, one border and one quiet shadow. */
-.tile,.source-card,.next-step,.ov-backup,.ov-card,.ov-stats,.st-card,.cl-group,.tp-card,.fn-set,.fn-mark,.sv-item,.sv-row,.sv-ask,.ov-ask,.archive-tool-card,.filterbar,.home-file,.probe,.payload,.cl-item,.ask-src,.ai-model-picker { border-radius:var(--r-card); }
-.source-card,.next-step,.ov-backup,.ov-card,.st-card,.cl-group,.tp-card,.fn-set,.sv-ask,.ov-ask,.archive-tool-card,.home-file,.link-card { box-shadow:var(--elev-card); }
-.ov-card:hover,.tp-card:hover,.sv-item:hover,.sv-row:hover,.home-file:hover { border-color:var(--stroke-control); }
+.tile,.source-card,.next-step,.ov-backup,.ov-card,.ov-stats,.st-card,.cl-group,.tp-card,.fn-set,.fn-mark,.ov-ask,.archive-tool-card,.filterbar,.home-file,.probe,.payload,.cl-item,.ai-model-picker { border-radius:var(--r-card); }
+.source-card,.next-step,.ov-backup,.ov-card,.st-card,.cl-group,.tp-card,.fn-set,.ov-ask,.archive-tool-card,.home-file,.link-card { box-shadow:var(--elev-card); }
+.ov-card:hover,.tp-card:hover,.home-file:hover { border-color:var(--stroke-control); }
 .link-card,.wizard-card { border-radius:var(--r-dialog); }
 .modal-card { border-radius:var(--r-dialog); box-shadow:var(--elev-dialog); }
 .modal-head { border-radius:var(--r-dialog) var(--r-dialog) 0 0; }

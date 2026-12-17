@@ -435,6 +435,48 @@ function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
     ORDER BY ts DESC LIMIT ?`).all('%' + q + '%', ...f.args, lim)).filter((row) => row.body);
 }
 
+// The same search for a caller that has built the FTS5 expression itself:
+// src/find writes one from groups of interchangeable words, "(a* OR b*) AND
+// (c* OR d*)". Without an expression it lists the newest messages inside the
+// filters. `like` is the word to fall back on when the full-text index is
+// missing or refuses the expression.
+function find({ expr, like, chatIds, from, to, fromMe, limit = 80 } = {}) {
+  init();
+  const lim = Math.max(1, Math.min(1000, Number(limit) || 80));
+  const narrow = (col) => {
+    const sql = [], args = [];
+    if (Array.isArray(chatIds) && chatIds.length) { sql.push(`AND ${col}chat_id IN (${chatIds.map(() => '?').join(',')})`); args.push(...chatIds); }
+    if (Number(from) > 0) { sql.push(`AND ${col}ts >= ?`); args.push(Number(from)); }
+    if (Number(to) > 0) { sql.push(`AND ${col}ts < ?`); args.push(Number(to)); }
+    if (fromMe === true || fromMe === false) { sql.push(`AND ${col}from_me = ?`); args.push(fromMe ? 1 : 0); }
+    return { sql: sql.join(' '), args };
+  };
+  if (expr && ftsOk) {
+    try {
+      const f = narrow('m.');
+      return readableRows(db.prepare(`
+        SELECT m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
+               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe,
+               bm25(messages_fts) AS rank
+        FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+        WHERE messages_fts MATCH ? ${f.sql}
+        ORDER BY rank LIMIT ?`).all(expr, ...f.args, lim)).filter((row) => row.body);
+    } catch (e) {
+      // An expression the tokenizer cannot parse falls through to the plain search.
+    }
+  }
+  const f = narrow('');
+  const cols = `id, chat_id AS chatId, chat_name AS chatName, ts, from_me AS fromMe,
+           author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe`;
+  if (expr) {
+    if (!like) return [];
+    return readableRows(db.prepare(`SELECT ${cols} FROM messages WHERE body LIKE ? ESCAPE '\\' AND body != '' ${f.sql}
+      ORDER BY ts DESC LIMIT ?`).all('%' + String(like).replace(/[\\%_]/g, '\\$&') + '%', ...f.args, lim)).filter((row) => row.body);
+  }
+  return readableRows(db.prepare(`SELECT ${cols} FROM messages WHERE COALESCE(body,'') != '' ${f.sql}
+    ORDER BY ts DESC LIMIT ?`).all(...f.args, lim)).filter((row) => row.body);
+}
+
 // Asked for with every state poll, so it shares the chat list's cache rules.
 function counts() {
   init();
@@ -739,7 +781,7 @@ function chatsNeedingSync(limit = 60) {
 module.exports = { unknownChatIds, renameChat, retitleChat, retitleChats, renameChats: retitleChats, refileSentMessages, bestNameFor, selfHealNames,
   init, close, health, addMessage, addMany, addManyDetailed, updateBody, markRevoked, linkMedia, relinkMedia,
   listChats, getThread, getNewer, around, windowFrom, getById,
-  search, ftsQuery, counts, allForExport,
+  search, find, ftsQuery, counts, allForExport,
   handle, digest, recentDigest, chatFingerprint, chatsWithText,
   upsertContacts, upsertLidMappings, allContacts, getContact, contactCount, searchContacts, fillAuthorNames,
   upsertChats, getChat, allChats, noteSynced, chatsNeedingSync,

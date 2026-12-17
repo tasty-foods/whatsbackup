@@ -173,6 +173,21 @@ async function complete(cfg, req) {
       let ids = [];
       try { ids = (JSON.parse(req.user || '{}').candidates || []).map((c) => String(c.id)); } catch (_) { ids = []; }
       json = { matches: ids.slice(0, 10).map((id) => ({ id, reason: 'Demo check: the description mentions what was asked for.' })) };
+    } else if (req.schemaName === 'find_plan') {
+      // Ask anything, step one: the request read by the app's own word lists,
+      // standing in for a model that would also translate it.
+      let asked = '';
+      try { asked = String(JSON.parse(req.user || '{}').request || ''); } catch (_) { asked = ''; }
+      const p = require('../find/plan').localPlan(asked, Date.now(), { isChat: require('../find/retrieve').isChat });
+      const day = (ms) => { const d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+      json = { intent: p.intent, language: 'en', concepts: p.groups, exclude: p.exclude, exact: p.exact, kinds: p.kinds, doc_type: p.docType, person: p.person, person_spellings: [],
+        direction: p.dir, date_from: p.from ? day(p.from) : '', date_to: p.to ? day(p.to - 1) : '', sort: p.sort, meaning: asked };
+    } else if (req.schemaName === 'find_judge') {
+      // Step three: the first few candidates kept, as a plain check would.
+      const count = ((req.user || '').match(/^\d+\. \[/gm) || []).length;
+      const question = /^Request \(a question/.test(req.user || '');
+      json = { matches: Array.from({ length: Math.min(count, 5) }, (_, i) => ({ n: i + 1, why: 'Demo check: the evidence mentions what was asked for.' })),
+        answer: question && count ? 'Demo mode: the sources below come closest. Add a real provider for a written answer.' : '', sources: question && count ? [1, 2].filter((n) => n <= count) : [] };
     } else if (props.groups) json = arrange(req.user || '');
     else if (props.topics && props.topics.items && props.topics.items.properties && props.topics.items.properties.first_index) json = topics(req.user || '');
     else if (props.best_index) json = finalPick(req.user || '');
@@ -194,6 +209,8 @@ async function complete(cfg, req) {
 // so it reads plausibly.
 async function transcribe(cfg, req) {
   await new Promise((r) => setTimeout(r, 40));
+  // A spoken request to Ask anything, not a voice note from a chat.
+  if (/^request\./.test(String(req.filename || ''))) return { text: 'invoices from last month', language: 'en', seconds: 3 };
   const who = (String(req.prompt || '').match(/with (.+?)\.?$/) || [, 'the contact'])[1];
   const text = `Hi, this is a demo transcript of a voice note from ${who}. The delivery is confirmed for Thursday morning, please can you confirm the invoice has been paid. Thanks, speak soon.`;
   return { text, language: 'en', seconds: Math.max(3, Math.round((req.bytes ? req.bytes.length : 8000) / 2500)) };

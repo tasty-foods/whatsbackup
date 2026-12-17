@@ -114,7 +114,7 @@ const SETTING_SPEC = {
   uiTheme: { type: 'enum', values: ['system', 'light', 'dark'] },
   uiLayout: { type: 'enum', values: ['grid', 'masonry', 'list'] },
   uiDensity: { type: 'enum', values: ['comfortable', 'compact'] },
-  uiStartView: { type: 'enum', values: ['overview', 'media', 'convo'] },
+  uiStartView: { type: 'enum', values: ['search', 'overview', 'media', 'convo'] },
   uiReduceMotion: { type: 'bool' },
   uiVideoPreview: { type: 'bool' },
   uiShowCaptions: { type: 'bool' },
@@ -1007,7 +1007,7 @@ function createApp() {
   });
   app.post('/api/ai/run', sameOrigin, async (req, res) => {
     const body = req.body || {};
-    res.json(await ai.run({ arrangeOnly: !!body.arrangeOnly, indexOnly: !!body.indexOnly, asYiddish: body.asYiddish === true, ids: Array.isArray(body.ids) ? body.ids.filter(x => typeof x === 'string').slice(0, 10000) : null }));
+    res.json(await ai.run({ arrangeOnly: !!body.arrangeOnly, indexOnly: !!body.indexOnly, vectorsOnly: body.vectorsOnly === true, asYiddish: body.asYiddish === true, ids: Array.isArray(body.ids) ? body.ids.filter(x => typeof x === 'string').slice(0, 10000) : null }));
   });
   app.post('/api/content/search', sameOrigin, async (req, res) => {
     try { res.json(await require('./content/search').search({ query: req.body?.query, understand: req.body?.understand === true, scope: ['content', 'names'].includes(req.body?.scope) ? req.body.scope : 'all' })); }
@@ -1254,6 +1254,43 @@ function createApp() {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.get('/api/search/parse', (req, res) => res.json(require('./search').parseQuery(String(req.query.q || ''))));
+
+  // ---- Ask anything: one search over everything the app knows ----
+  // The request is searched with its own words on this PC first. With AI on
+  // and its notice accepted it is then read by the AI in whatever language it
+  // is in, searched by meaning, and the best findings checked (src/find).
+  // `stream: true` sends each step as a line of JSON as soon as it is ready;
+  // closing the connection stops the steps that have not been sent yet.
+  const find = require('./find');
+  app.get('/api/find/start', (req, res) => {
+    try { res.json(find.start()); } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  app.post('/api/find', sameOrigin, async (req, res) => {
+    const body = req.body || {};
+    const q = String(body.q || '').trim();
+    if (q.length > 500) return res.status(400).json({ error: 'That request is too long.' });
+    const stop = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) stop.abort(); });
+    const options = { ai: body.ai !== false, check: body.check !== false, expand: typeof body.expand === 'string' ? body.expand.slice(0, 12) : '', sort: typeof body.sort === 'string' ? body.sort.slice(0, 12) : '', signal: stop.signal };
+    try {
+      if (body.stream !== true) return res.json(await find.find(q, options));
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+      await find.find(q, { ...options, emit: (event) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n'); } });
+      res.end();
+    } catch (e) {
+      if (!res.headersSent) return res.status(500).json({ error: e.message });
+      try { res.write(JSON.stringify({ type: 'error', text: e.message }) + '\n'); } catch (_) {}
+      res.end();
+    }
+  });
+  // A spoken request. The recording is the body of the request; the speech
+  // model writes it out and it is kept nowhere.
+  app.post('/api/find/voice', sameOrigin, express.raw({ type: () => true, limit: find.MAX_SPOKEN_BYTES }), async (req, res) => {
+    try { res.json(await find.hear({ bytes: Buffer.isBuffer(req.body) ? req.body : null, mimetype: req.headers['content-type'] })); }
+    catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
 
   // A question answered from what the search finds, with the sources named.
   app.post('/api/ai/ask', sameOrigin, async (req, res) => {

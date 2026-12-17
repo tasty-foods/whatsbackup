@@ -7,11 +7,11 @@
   update();
 })();
 window.Workspace = (() => {
-  const defaults = { uiTheme:'system', uiLayout:'grid', uiDensity:'comfortable', uiStartView:'overview', uiReduceMotion:false, uiVideoPreview:true, uiShowCaptions:true };
+  const defaults = { uiTheme:'system', uiLayout:'grid', uiDensity:'comfortable', uiStartView:'search', uiReduceMotion:false, uiVideoPreview:true, uiShowCaptions:true };
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
-  const title = { overview:'Home', media:'Library', convo:'Conversations', search:'Search & ask', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
+  const title = { overview:'Home', media:'Library', convo:'Conversations', search:'Ask anything', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
   function toast(message) {
     const box = node('workspace-toast'); box.textContent = message; box.classList.remove('hidden');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.add('hidden'), 5500);
@@ -210,9 +210,12 @@ window.Workspace = (() => {
   });
   document.querySelectorAll('.layout-switch [data-layout]').forEach(button=>button.addEventListener('click',()=>savePreferences({uiLayout:button.dataset.layout})));
   els.search.addEventListener('input',()=>{if(currentView!=='media')setView('media');});
+  // The Library's field filters the Library. On every other screen its place
+  // in the top bar is a way in to Ask anything.
+  node('ask-door')?.addEventListener('click',()=>{setView('search');if(window.Find)window.Find.focus(true);});
   document.addEventListener('keydown',event=>{
     if(!node('wizard').classList.contains('hidden') || !node('reels').classList.contains('hidden'))return;
-    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();closeSaveView();if(closeSettings()===false)return;if(!els.lightbox.classList.contains('hidden'))closeLightbox();queueMicrotask(()=>{els.search.focus();els.search.select();});}
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();closeSaveView();if(closeSettings()===false)return;if(!els.lightbox.classList.contains('hidden'))closeLightbox();queueMicrotask(()=>{if(currentView!=='search')setView('search');if(window.Find)window.Find.focus(true);});}
     if((event.ctrlKey||event.metaKey)&&event.key===','){event.preventDefault();closeSaveView();if(!els.lightbox.classList.contains('hidden'))closeLightbox();openSettingsTab('appearance');}
   });
   // Settings tabs: screen readers hear which tab is open, and the arrow keys

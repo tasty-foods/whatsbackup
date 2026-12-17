@@ -1183,6 +1183,19 @@ function watchSessionEnd() {
   } catch (error) { sessionWatcher = null; shellLog('warn', 'cannot watch for Windows shutting down: ' + error.message); }
 }
 
+// The dashboard needs the clipboard, full-screen video and, for a spoken
+// request in Ask anything, the microphone: sound alone, and only for the
+// dashboard's own page in its own window. Nothing in it asks for the camera
+// or the location, so nothing gets them.
+function permissionAllowed(contents, permission, details) {
+  if (permission === 'clipboard-sanitized-write' || permission === 'fullscreen') return true;
+  if (permission !== 'media') return false;
+  const kinds = (details && details.mediaTypes) || [];
+  const from = originOf((details && (details.securityOrigin || details.requestingUrl)) || '');
+  const ownPage = !!dashboardOrigin && from === dashboardOrigin && !!win && !win.isDestroyed() && contents === win.webContents && (!details || details.isMainFrame !== false);
+  return ownPage && kinds.length > 0 && kinds.every((kind) => kind === 'audio');
+}
+
 // ---------- lifecycle ----------
 if (!ownsInstance) {
   app.quit();
@@ -1203,12 +1216,8 @@ if (!ownsInstance) {
     const s = settings.read();
     if (!settings.unreadable?.() && s.startWithWindows !== startupEnabled()) setStartup(s.startWithWindows);
 
-    // The dashboard needs the clipboard and full-screen video. Nothing in it
-    // asks for the camera, the microphone or the location, so nothing gets them.
     try {
-      session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => {
-        callback(permission === 'clipboard-sanitized-write' || permission === 'fullscreen');
-      });
+      session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(permissionAllowed(contents, permission, details)));
     } catch (error) { shellLog('warn', 'permission handler not set: ' + error.message); }
 
     // Media inside the program folder would be deleted by the next update.

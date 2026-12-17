@@ -1184,7 +1184,10 @@ const countUnplaced = () => ai.db().prepare(`SELECT COUNT(*) c FROM ai_labels l
   LEFT JOIN ai_group_members m ON m.kind = l.kind AND m.ref_id = l.ref_id
   WHERE m.ref_id IS NULL`).get().c;
 
-async function run({ arrangeOnly = false, indexOnly = false, ids = null, asYiddish = false } = {}) {
+// vectorsOnly: make the vectors for search by meaning and nothing else. No
+// file is read again and nothing is re-sorted; it is what Ask anything starts
+// when the archive has labels but no vectors yet.
+async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false, ids = null, asYiddish = false } = {}) {
   requeueStranded();
   try { if (documents().status().running) return { ok: false, message: 'Local document indexing is finishing. Please try again when it completes.' }; } catch (_) {}
   if (state.running) return { ok: false, message: 'Already running.' };
@@ -1193,7 +1196,9 @@ async function run({ arrangeOnly = false, indexOnly = false, ids = null, asYiddi
   if (!s.aiConsent) return { ok: false, message: 'The AI notice has not been accepted yet.' };
   const cfg = config();
   if (cfg.keyRequired && !hasKey()) return { ok: false, message: 'No API key has been set.' };
-  const selection = { ids: ids ? new Set(ids) : null, types: indexOnly || ids ? MEDIA_JOBS : null };
+  if (vectorsOnly && !capabilities().embeddings) return { ok: false, message: 'No provider in the AI chain makes vectors. OpenAI and Gemini do.' };
+  if (vectorsOnly) { arrangeOnly = false; indexOnly = true; ids = null; }
+  const selection = { ids: ids ? new Set(ids) : null, types: vectorsOnly ? ['embed'] : indexOnly || ids ? MEDIA_JOBS : null };
   if (asYiddish) {
     if (arrangeOnly || ids?.length !== 1 || recordById(ids[0])?.kind !== 'voice') return { ok: false, message: 'Choose one saved voice note.' };
     if (!hasYiddishToolsKey()) return { ok: false, message: 'Add a Yiddish Tools key in AI settings first.' };
@@ -1223,7 +1228,16 @@ async function run({ arrangeOnly = false, indexOnly = false, ids = null, asYiddi
 
   (async () => {
     try {
-      if (!arrangeOnly) {
+      if (vectorsOnly) {
+        state.phase = 'finals';
+        state.current = 'making vectors for search by meaning';
+        state.total = await queueSecondPass({ retryFailed: true, finals: false });
+        console.log(`[ai] search by meaning: ${state.total} vectors to make`);
+        const why = await drainQueue(cfg, selection);
+        if (why === 'budget') { state.message = 'Stopped: the monthly budget cap was reached.'; outcome = 'budget'; }
+        else if (why === 'cancelled') { state.message = state.error || 'Paused. Queued work is saved for Resume.'; outcome = 'paused'; }
+        else state.message = 'Search by meaning is ready.';
+      } else if (!arrangeOnly) {
         const queued = queueBacklog(selection.ids, { includeChats: !indexOnly, yiddishId: selection.yiddishId });
         state.total = ai.jobCounts().queued;
         console.log(`[ai] reading ${state.total} items (${queued} newly queued) with ${cfg.provider}/${cfg.model}`);
@@ -1498,6 +1512,84 @@ async function searchCompletion(request) {
   } finally { searching = false; }
 }
 
+// One AI step of an Ask-anything search (src/find): reading the request,
+// checking the best findings, answering. Unlike searchCompletion above these
+// may overlap - the answer to one request and the reading of the next - so
+// nothing here waits for another. `task` and `complex` pick the model the way
+// every other job does. Why a step cannot run is on the error as `why`:
+// 'off', 'budget', 'resting' or 'none'.
+const refuseFind = (message, why) => Object.assign(new Error(message), { why });
+async function findCompletion(request, { task = 'find_plan', complex = false } = {}) {
+  const s = settings.read();
+  if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
+  if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+  const tried = new Set();
+  await prepareAutoRouting();
+  for (;;) {
+    const cfg = pickProvider({ task, complex, request });
+    if (!cfg) {
+      const next = nextAvailable({});
+      throw next ? refuseFind(`Every AI provider is resting - ${next.provider} is back around ${clock(next.until)}.`, 'resting') : refuseFind('No AI provider is set up.', 'none');
+    }
+    const lane = cfg.provider + '|' + cfg.restModel;
+    if (tried.has(lane)) throw refuseFind('No AI provider could take this search.', 'resting');
+    tried.add(lane);
+    if (cfg.automatic) lastAutoChoice = { model: cfg.model, role: cfg.autoRole, reason: cfg.autoReason, task, at: Date.now() };
+    const meter = require('./request-meter').createRequestMeter({ store: ai, kind: 'find', model: cfg.model, provider: cfg.provider });
+    let answered = false;
+    try {
+      const r = await require('./provider').complete({ ...cfg, onUsage: meter.onUsage }, request);
+      answered = true;
+      return { ...r, provider: cfg.provider, model: cfg.model };
+    } catch (e) {
+      // A search the owner typed over is not the provider's failure.
+      if (e.usageCharged || (request.signal && request.signal.aborted)) throw e;
+      if (limits.restAfter(e, cfg)) continue;
+      throw e;
+    } finally { meter.finish({ ok: answered }); }
+  }
+}
+
+// A spoken request as text. The recording goes to the first provider in the
+// chain that writes out speech, and is kept nowhere. When Yiddish Tools is
+// connected and the first pass hears Yiddish, that service writes it out
+// instead: the general speech models are poor at it.
+async function transcribeQuery({ bytes, mimetype, filename, signal } = {}) {
+  const s = settings.read();
+  if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
+  if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+  const tried = new Set();
+  for (;;) {
+    const cfg = pickProvider({ needsAudio: true, task: 'transcribe_audio' });
+    if (!cfg) {
+      const next = nextAvailable({ needsAudio: true });
+      throw next ? refuseFind(`The speech model is resting - ${next.provider} is back around ${clock(next.until)}.`, 'resting') : refuseFind('No provider in the AI chain writes out speech.', 'none');
+    }
+    const lane = cfg.provider + '|' + cfg.restModel;
+    if (tried.has(lane)) throw refuseFind('No speech model could take the recording.', 'resting');
+    tried.add(lane);
+    const meter = require('./request-meter').createRequestMeter({ store: ai, kind: 'find', model: cfg.audioModel, provider: cfg.provider });
+    let answered = false;
+    try {
+      // A voice request recorded by the dashboard runs about 4 KB a second.
+      const first = await require('./provider').transcribe({ ...cfg, onUsage: meter.onUsage }, { bytes, mimetype, filename, seconds: Math.max(1, Math.round(bytes.length / 4000)) });
+      answered = true;
+      let out = { text: String(first.text || '').trim(), language: first.language || '', provider: cfg.provider, model: cfg.audioModel };
+      if (yiddishToolsKey && cfg.provider !== 'demo' && !cfg.local && require('./yiddish-detection').isYiddish({ text: out.text, language: out.language })) {
+        try {
+          const better = await require('./yiddish-tools').transcribeYiddish({ bytes, mimetype, filename, apiKey: yiddishToolsKey, signal, maxWaitMs: 30000 });
+          if (better && better.text) out = { ...out, text: better.text, language: 'yi', provider: 'yiddish-tools' };
+        } catch (_) { /* the first pass stands */ }
+      }
+      return out;
+    } catch (e) {
+      if (e.usageCharged) throw e;
+      if (limits.restAfter(e, cfg)) continue;
+      throw e;
+    } finally { meter.finish({ ok: answered }); }
+  }
+}
+
 // A configuration for the provider that can embed, for searches - or null
 // when a search must stay on this PC. Typing in the search box may only reach
 // the AI service when the owner switched AI on, accepted its notice, left
@@ -1587,7 +1679,7 @@ module.exports = {
     }
     return r;
   },
-  entriesFor, searchCompletion,
+  entriesFor, searchCompletion, findCompletion, transcribeQuery,
   store: ai, arrange, PRESETS,
   get topics() { return topics(); }, get finals() { return finals(); }, get embed() { return embedMod(); },
 };

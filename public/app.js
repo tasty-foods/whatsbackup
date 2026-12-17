@@ -2135,6 +2135,7 @@ function setView(v) {
   }
   currentView = v;
   viewChanges++;
+  document.body.dataset.view = v;
   V.toggle.querySelectorAll('button[data-v]').forEach(button => {
     const active = button.dataset.v === v;
     button.classList.toggle('active', active);
@@ -4774,7 +4775,7 @@ const Overview = (function () {
     el.innerHTML = topicsList.slice(0, 8).map((t) => `<button class="ov-card" data-kind="topic" data-id="${escapeHtml(t.id)}"><div class="ov-emoji">${t.theme && t.theme.emoji ? escapeHtml(t.theme.emoji) : '💬'}</div><div class="ov-body"><div class="ov-name">${escapeHtml(t.title)}</div><div class="ov-desc">${escapeHtml(t.summary || '')}</div><div class="ov-foot">${escapeHtml(t.chatName || '')} · ${new Date(t.toTs).toLocaleDateString()}${t.decisions && t.decisions.length ? ' · ✓ ' + escapeHtml(t.decisions[0]) : ''}</div></div><div class="ov-count">${t.msgCount}</div></button>`).join('');
   }
 
-  // The question box on the overview goes to the Search view's answer.
+  // The question box on the overview goes to Ask anything.
   (function bindAsk() {
     const q = $('ov-ask-q'), go = $('ov-ask-go');
     if (!q || !go) return;
@@ -5249,151 +5250,22 @@ const Topics = (function () {
     setView('convo');
     Convo.openAt(t.chatId, t.fromTs, t.chatName);
   });
-  return { enter, render };
+  // One theme, opened from somewhere else. enter() draws with it once the topics are in.
+  function openTheme(id) { theme = String(id || ''); shown = PAGE; render(); }
+  return { enter, render, openTheme };
 })();
 
 
-/* ---------- Search & ask: every angle at once ------------------------------ */
-const Search = (function () {
-  const input = $('gsearch'), form = $('gsearch-form');
-  const sub = $('sv-sub'), filters = $('sv-filters'), results = $('sv-results'), examples = $('search-examples');
-  const askQ = $('ask-q'), askGo = $('ask-go'), askOut = $('ask-out');
-  let last = '';
-  let seq = 0;
-
-  const when = (ts) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
-  const hi = (s) => escapeHtml(s || '').replace(/\[\[(.+?)\]\]/g, '<mark>$1</mark>');
-
-  function chipsFor(f) {
-    const out = [];
-    if (f.kind) out.push(({ image: 'Photos', video: 'Videos', document: 'Documents', audio: 'Voice notes' })[f.kind]);
-    if (f.docType) out.push(f.docType);
-    if (f.from && f.to) out.push(when(f.from) + ' – ' + when(f.to - 1));
-    if (f.dir) out.push(f.dir === 'out' ? 'Sent' : 'Received');
-    if (f.chat) out.push('with ' + f.chat);
-    return out;
-  }
-
-  function mediaCard(m) {
-    const th = m.kind === 'image' || m.kind === 'sticker' || m.kind === 'video'
-      ? `<img class="th" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-fallback="${m.kind === 'video' ? '▶' : '🖼'}">`
-      : `<div class="th file">${KIND_ICON[m.kind] || '📄'}</div>`;
-    return `<button class="sv-item" data-open="${escapeHtml(m.id)}">${th}<div class="body"><div class="t1">${escapeHtml(m.docName || m.title || m.caption || m.chat)}</div><div class="t2">${escapeHtml(m.chat)} · ${when(m.ts)}${m.snippet ? ' · ' : ''}${hi(m.snippet)}</div><div class="why">${escapeHtml((m.why || []).join(', '))}</div></div></button>`;
-  }
-
-  function render(r) {
-    if (!results) return;
-    if (filters) filters.innerHTML = chipsFor(r.filters || {}).map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('') + (r.semantic ? '<span class="chip" title="Vectors were used: results can match by meaning, not only by the words">by meaning too</span>' : '');
-    const total = (r.media || []).length + (r.messages || []).length + (r.chats || []).length + (r.topics || []).length + (r.contacts || []).length;
-    if (sub) sub.textContent = total ? `${total} ${total === 1 ? 'result' : 'results'} for “${r.query}”` : `No results for “${r.query}”.`;
-    const groups = [];
-    if (r.topics && r.topics.length) groups.push(`<section class="sv-group"><h3>Topics<span class="n">${r.topics.length}</span></h3><div class="sv-rows">${r.topics.map((t) => `<button class="sv-row" data-topic="${escapeHtml(t.chatId)}" data-ts="${t.fromTs}" data-name="${escapeHtml(t.chatName || '')}"><span class="who">${escapeHtml(t.chatName || '')}</span><span class="what"><b>${escapeHtml(t.title)}</b> — ${hi(t.snippet || t.summary)}</span><span class="when">${when(t.toTs)}</span></button>`).join('')}</div></section>`);
-    if (r.media && r.media.length) groups.push(`<section class="sv-group"><h3>Photos, videos, documents, voice notes<span class="n">${r.media.length}</span></h3><div class="sv-media">${r.media.map(mediaCard).join('')}</div></section>`);
-    if (r.messages && r.messages.length) groups.push(`<section class="sv-group"><h3>Messages<span class="n">${r.messages.length}</span></h3><div class="sv-rows">${r.messages.map((m) => `<button class="sv-row" data-msg="${escapeHtml(m.chatId)}" data-id="${escapeHtml(m.id || '')}" data-ts="${m.ts}" data-name="${escapeHtml(m.chatName || '')}"><span class="who">${escapeHtml(m.chatName)}${m.author && m.author !== m.chatName ? ' · ' + escapeHtml(m.author) : m.fromMe ? ' · you' : ''}</span><span class="what">${hi(m.snippet)}</span><span class="when">${when(m.ts)}</span></button>`).join('')}</div></section>`);
-    if (r.chats && r.chats.length) groups.push(`<section class="sv-group"><h3>Conversations<span class="n">${r.chats.length}</span></h3><div class="sv-rows">${r.chats.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.chatId)}" data-name="${escapeHtml(c.chatName || '')}"><span class="who">${escapeHtml(c.chatName)}</span><span class="what">${escapeHtml(c.summary || '')}${c.project ? ' · ' + escapeHtml(c.project) : ''}</span><span class="when">${escapeHtml(c.why || '')}</span></button>`).join('')}</div></section>`);
-    if (r.contacts && r.contacts.length) groups.push(`<section class="sv-group"><h3>People<span class="n">${r.contacts.length}</span></h3><div class="sv-rows">${r.contacts.map((c) => `<button class="sv-row" data-chat="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name || c.pushname || c.number)}"><span class="who">${escapeHtml(c.name || c.pushname || '')}</span><span class="what">${escapeHtml(c.number ? '+' + c.number : '')}${c.isGroup ? ' · group' : ''}</span><span class="when">open chat</span></button>`).join('')}</div></section>`);
-    results.innerHTML = total ? groups.join('') : emptyStateHtml('Nothing found', 'Try a name, fewer words or another way of saying it.');
-  }
-
-  // navigate:false searches without switching to the Search view, for an
-  // answer that lands after the owner has moved on.
-  async function run(q, { navigate = true } = {}) {
-    clearTimeout(pendingSearch);
-    q = String(q || '').trim();
-    if (!q) return;
-    last = q;
-    // Only when the box holds different words (an example, a question from
-    // Home). While someone is typing, the trimmed text is the same and the box
-    // is left alone: writing it back ate the space before the next word.
-    if (input && input.value.trim() !== q) input.value = q;
-    examples.hidden = true;
-    // Already on Search (typing, say): switching to it again scrolled to the top.
-    if (navigate && currentView !== 'search') setView('search');
-    const my = ++seq;
-    if (sub) sub.textContent = 'Searching…';
-    let r;
-    try { r = await requestJson('/api/search/all?q=' + encodeURIComponent(q)); } catch (e) {
-      if (my === seq) {
-        filters.replaceChildren();
-        sub.textContent = 'Search could not finish.';
-        showLoadError(results, 'search results', () => run(q, { navigate: false }));
-      }
-      return;
-    }
-    if (my !== seq) return;
-    render(r);
-  }
-
-  // One question at a time: every answer is a paid request, and pressing
-  // Enter again while it was being read used to ask (and pay) again.
-  let asking = false;
-  async function ask(q) {
-    q = String(q || '').trim();
-    if (!q || asking) return;
-    asking = true;
-    if (currentView !== 'search') setView('search');
-    $('sv-ask').open = true;
-    if (askQ) { askQ.value = q; askQ.readOnly = true; }
-    if (askOut) { askOut.classList.remove('hidden'); askOut.innerHTML = '<div class="muted">Reading your archive…</div>'; }
-    if (askGo) askGo.disabled = true;
-    try {
-      const r = await requestJson('/api/ai/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) });
-      askOut.innerHTML = `<div class="ask-answer">${escapeHtml(r.answer || '')}</div>` + (r.sources && r.sources.length ? `<div class="ask-sources">${r.sources.map((s) => `<button class="ask-src" data-src='${escapeHtml(JSON.stringify(s.ref || {}))}' data-kind="${escapeHtml(s.kind)}" data-ts="${s.ts || 0}" data-name="${escapeHtml(s.chat || '')}">${s.serve && (s.kind === 'image') ? `<img src="/api/thumbnail/${encodeURIComponent(s.ref.id)}" alt="">` : ''}<span class="n">${s.n}</span><span class="t"><b>${escapeHtml(s.kind)}${s.chat ? ' · ' + escapeHtml(s.chat) : ''}${s.ts ? ' · ' + when(s.ts) : ''}</b><br>${escapeHtml(s.text)}</span></button>`).join('')}</div>` : '');
-    } catch (e) { askOut.innerHTML = `<div class="bad-text">${escapeHtml(e.message)}</div>`; }
-    finally {
-      asking = false;
-      if (askGo) askGo.disabled = false;
-      if (askQ) askQ.readOnly = false;
-    }
-    // The plain search for the same words, underneath the answer - but only
-    // while Search is still on screen; never pull the owner back to it.
-    if (last !== q && currentView === 'search') run(q, { navigate: false });
-  }
-
-  function enter() { if (input) { if (input.value.trim() && input.value.trim() !== last) run(input.value); else if (!last) setTimeout(() => input.focus(), 50); } }
-
-  if (form) form.addEventListener('submit', (e) => { e.preventDefault(); run(input.value); });
-  let pendingSearch;
-  input.addEventListener('input', () => {
-    clearTimeout(pendingSearch);
-    seq++;
-    last = '';
-    const value = input.value.trim();
-    // The last results stay up until the new ones arrive; they are cleared
-    // only when there is too little left in the box to search for.
-    if (value.length < 2) {
-      results.replaceChildren();
-      filters.replaceChildren();
-      sub.textContent = '';
-    } else if (sub) sub.textContent = 'Searching…';
-    examples.hidden = Boolean(value);
-    if (value.length >= 2) pendingSearch = setTimeout(() => { if (currentView === 'search') run(value); }, 350);
-  });
-  examples.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (button) { run(button.textContent); input.focus(); }
-  });
-  if (askGo) askGo.addEventListener('click', () => ask(askQ.value));
-  if (askQ) askQ.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ask(askQ.value); } });
-  if (results) results.addEventListener('click', (e) => {
-    const open = e.target.closest('[data-open]');
-    if (open) { const r = allItems.find((x) => x.id === open.dataset.open); if (r) openLightbox(r); return; }
-    const row = e.target.closest('.sv-row');
-    if (!row) return;
-    if (row.dataset.msg || row.dataset.topic) { setView('convo'); Convo.openAt(row.dataset.msg || row.dataset.topic, parseInt(row.dataset.ts, 10), row.dataset.name, row.dataset.id || undefined); return; }
-    if (row.dataset.chat) { setView('convo'); Convo.openChat({ chatId: row.dataset.chat, chatName: row.dataset.name }); }
-  });
-  if (askOut) askOut.addEventListener('click', (e) => {
-    const b = e.target.closest('.ask-src'); if (!b) return;
-    let ref = {}; try { ref = JSON.parse(b.dataset.src); } catch (_) {}
-    const kind = b.dataset.kind;
-    if (kind === 'message' || kind === 'topic') { setView('convo'); Convo.openAt(ref.chatId, kind === 'topic' ? ref.fromTs : parseInt(b.dataset.ts, 10), b.dataset.name); return; }
-    if (kind === 'chat') { setView('convo'); Convo.openChat({ chatId: ref.chatId, chatName: b.dataset.name }); return; }
-    const r = allItems.find((x) => x.id === ref.id); if (r) openLightbox(r);
-  });
-
-  return { run, ask, enter };
-})();
+/* ---------- Ask anything ---------------------------------------------------
+   The screen itself is in find.js, which loads after this file. These are the
+   names the rest of the dashboard has always called. */
+const Search = {
+  enter() { if (window.Find) window.Find.enter(); },
+  // The words as typed, on this PC.
+  run(text) { if (window.Find) window.Find.run(text); },
+  // The AI reads the request too, and answers it when it is a question.
+  ask(text) { if (window.Find) window.Find.ask(text); },
+};
 
 
 async function requestJson(url, { readHeaders, timeoutMs = 120000, ...options } = {}) {
@@ -5500,8 +5372,8 @@ const dashboardLoaded = loadItems(true).then(async () => {
 function savedStartView() {
   try {
     const v = JSON.parse(localStorage.getItem('whatsbackup-appearance') || '{}').uiStartView;
-    return ['overview', 'media', 'convo'].includes(v) ? v : 'overview';
-  } catch (_) { return 'overview'; }
+    return ['search', 'overview', 'media', 'convo'].includes(v) ? v : 'search';
+  } catch (_) { return 'search'; }
 }
 setView(savedStartView());
 loadState();
@@ -5528,7 +5400,7 @@ window.DashboardResume = (() => {
   const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
   function snapshot() {
     if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox):not(#reels), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
-    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'ask-q', 'gsearch', 'tp-search'].some(id => $(id)?.value)) return { stayOpen: true };
+    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'find-q', 'tp-search'].some(id => $(id)?.value)) return { stayOpen: true };
     const scrollTop = window.scrollY;
     const state = { view: currentView, scrollTop };
     if (currentView === 'overview') state.connectionsOpen = $('home-connections').open;

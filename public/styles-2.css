@@ -1,66 +1,16 @@
 /* ===== 2.0: search everywhere, topics, finals ============================ */
-/* The search field is what this view is for: it sits under the heading, at a
-   width that takes a sentence. (It was written for the old top bar — 360 px,
-   and above its own heading once the view got one.) */
 .chat-search-label { display: block; margin-bottom: 6px; font-weight: 600; }
-.gsearch { display: flex; gap: 8px; max-width: 760px; margin: 14px 0 6px; }
-.gsearch input { min-width: 0; flex: 1; }
-.search-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: var(--fs-sm); }
-.search-examples[hidden] { display: none; }
-.search-examples span { color: var(--muted); }
-#sv-sub:empty { display: none; }
-.sv-ask summary { cursor: pointer; font-weight: 600; }
-.sv-ask > p { margin: 8px 0; }
-.gsearch input { width: 100%; background: var(--panel); border: 1px solid var(--stroke-control, var(--line)); color: var(--text);
-  border-radius: var(--r-md); padding: 12px 16px; font: inherit; font-size: var(--fs-lg); }
-.gsearch input:focus { border-color: var(--accent2); box-shadow: 0 0 0 3px var(--ok-soft); }
 
 /* Same gutters and width as Overview and Clean up, so headings line up with
    the title in the top bar on every view. */
-.searchview, .topicsview, .finalsview { padding: 28px var(--ui-space, 20px) 45px; max-width: 1500px; margin: 0 auto; }
-.sv-head h2 { margin: 0 0 4px; }
-.sv-filters { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 4px; }
-.sv-filters:empty { display: none; }
-.sv-filters .chip { font-size: var(--fs-xs); cursor: default; }
-.sv-ask, .ov-ask { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; margin: 14px 0 18px; }
+.topicsview, .finalsview { padding: 28px var(--ui-space, 20px) 45px; max-width: 1500px; margin: 0 auto; }
+.ov-ask { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; margin: 14px 0 18px; }
 .sv-ask-row { display: flex; gap: 8px; }
 .sv-ask-row input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--stroke-control, var(--line)); color: var(--text);
   border-radius: var(--r-sm); padding: 9px 12px; font: inherit; }
 .sv-ask-row input:focus { border-color: var(--accent2); }
 .ov-ask p { margin: 8px 0 0; }
-.ask-out { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
-.ask-out.hidden { display: none; }
-.ask-answer { font-size: 15px; line-height: 1.55; white-space: pre-wrap; }
-.ask-sources { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-.ask-src { display: flex; gap: 10px; align-items: flex-start; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
-  padding: 8px 10px; color: var(--text); font: inherit; text-align: left; cursor: pointer; width: 100%; }
-.ask-src:hover { border-color: var(--accent2); }
-.ask-src .n { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; flex: none; }
-.ask-src .t { font-size: 12.5px; color: var(--text-dim); }
-.ask-src .t b { color: var(--text); font-weight: 600; }
-.ask-src img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; flex: none; }
-
-.sv-group { margin-bottom: 22px; }
-.sv-group h3 { font-size: 14px; font-weight: 600; color: var(--text); margin: 0 0 10px; }
-.sv-group h3 .n { margin-left: 6px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-.sv-media { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.sv-item { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; text-align: left; color: var(--text); font: inherit; padding: 0; }
-.sv-item:hover { border-color: var(--accent2); }
-.sv-item .th { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--panel2); }
-.sv-item .th.file { display: grid; place-items: center; font-size: 34px; color: var(--muted); }
-.sv-item .body { padding: 7px 9px 9px; }
-.sv-item .t1 { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sv-item .t2 { font-size: 11px; color: var(--muted); margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.sv-item .why { font-size: 10px; color: var(--accent); margin-top: 4px; }
-.sv-rows { display: flex; flex-direction: column; gap: 6px; }
-.sv-row { display: flex; gap: 12px; align-items: baseline; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-  padding: 9px 12px; cursor: pointer; color: var(--text); font: inherit; text-align: left; width: 100%; }
-.sv-row:hover { border-color: var(--accent2); }
-.sv-row .who { font-weight: 600; font-size: 12.5px; flex: none; min-width: 120px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sv-row .what { flex: 1; min-width: 0; font-size: 13px; color: var(--text-dim); }
-.sv-row .when { color: var(--muted); font-size: 11.5px; flex: none; }
 mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
-.sv-empty { color: var(--muted); padding: 30px 0; text-align: center; }
 
 /* Topics */
 .tp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -133,4 +83,4 @@ mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); colo
 .ov-card .ov-thumbs img.sug { outline: 2px solid var(--accent); }
 .sync-line { color: var(--muted); font-size: 11.5px; }
 .kbd { font: 11px/1 ui-monospace, Consolas, monospace; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--muted); }
-@media (max-width: 760px) { .gsearch { max-width: 100%; } .fn-member { width: 120px; } }
+@media (max-width: 760px) { .fn-member { width: 120px; } }

@@ -1,0 +1,174 @@
+/* Ask anything: the opening screen. One box, then what was understood, the
+   answer when there is one, and everything found, grouped by kind. */
+.findview { max-width: 1500px; margin: 0 auto; padding: 28px var(--ui-space, 20px) 56px; }
+/* The box and the words about it keep a readable width; what is found uses the page. */
+.find-head, .find-start { max-width: 900px; }
+.find-head { padding: 0 0 6px; }
+.find-title { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
+.find-lede { margin: 8px 0 20px; max-width: 62ch; color: var(--muted); font-size: 14.5px; }
+
+/* The box */
+.find-box { position: relative; display: flex; align-items: center; gap: 6px; padding: 7px 7px 7px 16px; background: var(--panel);
+  border: 1.5px solid var(--stroke-control); border-radius: var(--r-lg); box-shadow: 0 1px 2px rgb(0 0 0 / 5%); overflow: hidden; }
+.find-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.find-glass { width: 21px; height: 21px; flex: none; color: var(--muted); }
+.find-box #find-q { flex: 1; min-width: 0; height: 44px; padding: 0 4px 0 6px; border: 0; outline: 0; box-shadow: none; background: none;
+  color: var(--text); font: inherit; font-size: 17px; border-radius: 0; }
+.find-box #find-q::placeholder { color: var(--muted); opacity: .85; }
+.find-box #find-q::-webkit-search-cancel-button { display: none; }
+.find-tool { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 9px;
+  background: none; color: var(--muted); cursor: pointer; }
+.find-tool svg { width: 20px; height: 20px; }
+.find-tool:hover { background: var(--panel2); color: var(--text); }
+.find-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.find-mic[aria-pressed="true"] { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.find-go { flex: none; height: 44px; min-width: 76px; padding: 0 20px; font-size: 15px; font-weight: 600; border-radius: 9px; }
+/* Work in hand: a thin line moving along the foot of the box. */
+.find-box.is-busy::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: 34%; background: var(--accent);
+  animation: find-run 1.15s ease-in-out infinite; }
+@keyframes find-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+
+.find-under { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 11px; min-height: 22px; font-size: 13px; color: var(--muted); }
+.find-ai { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); }
+.find-ai input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.find-ai.is-off { color: var(--muted); cursor: default; }
+.find-note .find-link { margin-left: 6px; }
+.find-status { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+.find-status.is-bad { color: var(--bad); }
+
+.find-listen { display: flex; align-items: center; gap: 14px; margin-top: 11px; padding: 10px 14px; border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bad) 8%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 30%, var(--line)); color: var(--text); font-size: 14px; }
+.find-level { flex: none; width: 90px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--bad) 18%, transparent); overflow: hidden; }
+.find-level i { display: block; height: 100%; width: 4%; background: var(--bad); border-radius: 3px; transition: width .09s linear; }
+.find-listen #find-listen-text { flex: 1; min-width: 0; }
+.find-link { padding: 2px 0; border: 0; background: none; color: var(--accent2); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.find-link:hover { color: var(--accent); }
+.find-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* Before anything is asked */
+.find-start { margin-top: 22px; display: grid; gap: 18px; }
+.find-line { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: baseline; gap: 0 8px; }
+.find-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.find-label { flex: none; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.find-chip { max-width: 100%; padding: 7px 13px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text);
+  font: inherit; font-size: 13.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-chip:hover { border-color: var(--accent); color: var(--accent2); }
+.find-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.find-scope { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
+.find-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+.find-card { display: flex; flex-direction: column; gap: 8px; padding: 15px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); }
+.find-card h3 { margin: 0; font-size: 14px; font-weight: 650; color: var(--text); }
+.find-card p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.find-card .btn { align-self: flex-start; margin-top: 4px; }
+
+/* What was understood */
+.find-out { margin-top: 20px; }
+.find-understood { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-height: 28px; }
+.find-understood .find-label { width: auto; margin-right: 4px; }
+.find-tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--ok-soft); color: var(--accent2); font-size: 13px; font-weight: 600; max-width: 100%; }
+.find-tag.is-word { background: var(--panel2); color: var(--text); font-weight: 500; }
+.find-tag.is-not { background: var(--warn-soft); color: var(--warn); }
+.find-tag bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-notices { display: grid; gap: 6px; margin-top: 10px; }
+.find-note { margin: 0; padding: 9px 12px; border-radius: var(--r-sm); background: var(--warn-soft); color: var(--warn); font-size: 13px; }
+.find-note.is-plain { background: var(--panel2); color: var(--muted); }
+
+/* The answer */
+.find-answer { margin-top: 16px; padding: 18px 20px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--r-md); }
+.find-answer h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.find-answer-text { margin: 0; font-size: 16px; line-height: 1.6; color: var(--text); white-space: pre-wrap; max-width: 78ch; }
+.find-sources { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.find-source { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: min(340px, 100%); padding: 6px 11px 6px 7px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.find-source:hover { border-color: var(--accent); }
+.find-source:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.find-source b { flex: none; display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 5px; background: var(--ok-soft); color: var(--accent2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.find-source span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-small { margin: 12px 0 0; color: var(--muted); font-size: 12.5px; }
+.find-badge.is-quiet { background: var(--panel2); color: var(--muted); }
+.find-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--ok-soft); color: var(--accent2); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
+
+/* Kinds of result */
+.find-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 20px 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.find-tabs:empty { display: none; }
+.find-tab { padding: 6px 12px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.find-tab:hover { background: var(--panel2); color: var(--text); }
+.find-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.find-tab[aria-pressed="true"] { background: var(--panel); border-color: var(--line); color: var(--text); font-weight: 650; }
+.find-sort { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.find-sort select.txt { flex: none; width: auto; min-height: 34px; padding: 6px 10px; font-size: 13px; }
+.find-tab i { margin-left: 6px; font-style: normal; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.find-group { margin-top: 22px; }
+.find-group > header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.find-group h3 { margin: 0; font-size: 15px; font-weight: 650; color: var(--text); }
+.find-group h3 i { margin-left: 7px; font-style: normal; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.find-group > header .find-link { margin-left: auto; font-size: 13px; }
+.find-group > footer { margin-top: 12px; }
+
+/* Rows: a message, a document, a topic */
+.find-rows { display: grid; gap: 6px; }
+.find-row { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: start; gap: 13px; width: 100%; padding: 10px 14px 10px 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.find-row:hover { border-color: var(--accent); }
+.find-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.find-row[disabled] { cursor: default; }
+.find-row[disabled]:hover { border-color: var(--line); }
+.find-ico { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 8px; background: var(--panel2); color: var(--muted); overflow: hidden; }
+.find-ico svg { width: 22px; height: 22px; }
+.find-ico img, .find-ico .th { width: 100%; height: 100%; object-fit: cover; display: block; }
+.find-ico .th.file { display: grid; place-items: center; font-size: 20px; }
+.find-main { display: grid; gap: 2px; min-width: 0; }
+.find-t1 { display: flex; align-items: baseline; gap: 9px; min-width: 0; font-size: 14.5px; font-weight: 600; }
+.find-t1 bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-kind { flex: none; font-size: 12px; font-weight: 500; color: var(--muted); }
+.find-t2 { color: var(--text-dim, var(--muted)); font-size: 13.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.find-t2 b, .find-tile-t3 b { margin-right: 3px; color: var(--muted); font-weight: 600; }
+.find-why { margin-top: 2px; color: var(--accent2); font-size: 13px; }
+.find-meta { display: grid; justify-items: end; gap: 1px; max-width: 210px; color: var(--muted); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.find-meta span { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+
+/* Tiles: photos and videos */
+.find-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 10px; }
+.find-tile { position: relative; display: grid; align-content: start; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md);
+  color: var(--text); font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
+.find-tile:hover { border-color: var(--accent); }
+.find-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.find-tile .th { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--panel2); }
+.find-tile .th.file { display: grid; place-items: center; font-size: 30px; color: var(--muted); }
+.find-tile-body { display: grid; gap: 1px; padding: 8px 10px 10px; min-width: 0; }
+.find-tile-t1 { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-tile-t2 { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.find-tile-t3 { margin-top: 2px; font-size: 12px; color: var(--text-dim, var(--muted)); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.find-play { position: absolute; top: 8px; left: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: rgb(0 0 0 / 58%); color: #fff; font-size: 11px; }
+.find-tile .find-badge { position: absolute; top: 8px; right: 8px; }
+
+.find-empty { margin-top: 26px; padding: 26px 22px; border: 1px dashed var(--line); border-radius: var(--r-md); text-align: center; }
+.find-empty h3 { margin: 0 0 6px; font-size: 16px; }
+.find-empty p { margin: 0 auto; max-width: 56ch; color: var(--muted); font-size: 13.5px; }
+
+/* The field in the top bar filters the Library, so it is the Library's. On
+   the other screens its place is a way in to this one, and here, where the
+   box itself is, there is neither. Ctrl K belongs to this screen. */
+.workspace-search .ask-door { display: none; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: text; outline: 0; }
+body:not([data-view="media"]) .workspace-search #search { display: none; }
+body:not([data-view="media"]) .workspace-search .ask-door { display: block; }
+body[data-view="media"] .workspace-search kbd { display: none; }
+body[data-view="search"] .workspace-search { visibility: hidden; }
+
+@media (max-width: 760px) {
+  .find-title { font-size: 25px; }
+  .find-box { padding-left: 12px; }
+  .find-box #find-q { font-size: 16px; }
+  .find-go { min-width: 0; padding: 0 14px; }
+  .find-row { grid-template-columns: 40px minmax(0, 1fr); }
+  .find-ico { width: 40px; height: 40px; }
+  .find-meta { grid-column: 2; justify-items: start; grid-auto-flow: column; gap: 8px; max-width: none; }
+  .find-status { margin-left: 0; text-align: left; flex-basis: 100%; }
+  .find-line { grid-template-columns: minmax(0, 1fr); gap: 6px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-box.is-busy::after { animation: none; width: 100%; opacity: .55; }
+  .find-level i { transition: none; }
+}
+html[data-reduce-motion="true"] .find-box.is-busy::after { animation: none; width: 100%; opacity: .55; }
