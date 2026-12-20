@@ -163,7 +163,7 @@ html[data-captions="false"]:not([data-layout="list"]) .tile-info { display:none;
 .overview { padding:28px var(--ui-space) 45px; max-width:1500px; margin:auto; }
 .overview-intro h2 { font-size:31px; letter-spacing:-1px; margin:7px 0 10px; font-weight:650; }
 .overview-intro p { font-size:14px; margin-bottom:24px; }
-.next-step { background:var(--panel); border:1px solid var(--line); border-left:3px solid var(--accent); padding:20px 23px; border-radius:9px; margin-bottom:16px; }
+.next-step { background:var(--panel); padding:20px 23px; border-radius:9px; margin-bottom:16px; }
 .next-step h2 { font-size:17px; font-weight:600; }
 .next-step p { font-size:13px; line-height:1.6; }
 .ov-backup { padding:22px; background:var(--panel); border:1px solid var(--line); box-shadow:none; }
@@ -406,8 +406,8 @@ html[data-reduce-motion=true] *,html[data-reduce-motion=true] *::before,html[dat
 /* Warnings that need action stand apart from notes. */
 .banner[data-tone="warn"],.banner.warn { border-color:var(--warn); }
 .banner[data-tone="bad"],.banner.bad { background:var(--bad-soft); border-color:var(--bad); }
-.next-step[data-tone="warn"] { border-left-color:var(--warn); }
-.next-step[data-tone="bad"] { border-left-color:var(--bad); }
+.next-step[data-tone="warn"] { border-color:var(--warn); }
+.next-step[data-tone="bad"] { border-color:var(--bad); }
 .workspace-status .sub:has(.dot.warn) { color:var(--text); }
 .workspace-status .sub:has(.dot.bad) { color:var(--bad); font-weight:600; }
 /* Focus rings stay visible on controls that sit edge to edge, and on tiles. */
@@ -584,8 +584,7 @@ html[data-layout="list"] .tile-open { border-radius:4px; }
 #settings .settabs { gap:2px; padding:16px 10px; }
 #settings .settabs button { position:relative; min-height:36px; padding:7px 14px; border-radius:var(--r-control); font-size:13px; font-weight:400; color:var(--text-dim); border:0; }
 #settings .settabs button:hover { background:var(--panel2); color:var(--text); }
-#settings .settabs button.active { background:var(--panel2); color:var(--text); font-weight:600; box-shadow:none; }
-#settings .settabs button.active::before { content:''; position:absolute; left:0; top:9px; bottom:9px; width:3px; border-radius:2px; background:var(--accent); }
+#settings .settabs button.active { background:var(--panel2); color:var(--text); font-weight:600; box-shadow:inset 0 0 0 1px var(--accent); }
 #settings .modal-head h2 { font-size:20px; font-weight:600; letter-spacing:-.2px; }
 .source-shortcuts { top:-8px; padding:10px 0; gap:6px; }
 .source-shortcuts .btn { min-height:var(--control-h-sm); padding:3px 10px; font-size:12px; box-shadow:none; }
