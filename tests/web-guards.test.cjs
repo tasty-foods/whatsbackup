@@ -74,6 +74,62 @@ async function startApp(t, { chats = [], overrides = {}, records = {} } = {}) {
   return { base: 'http://127.0.0.1:' + server.address().port, root, images, videos, settings, counts, revs, searchCalls, createApp };
 }
 
+test('Keyphone photos are private, opt-in, read-only and independent from the writable archive', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-keyphone-'));
+  t.after(() => fs.rmSync(root, { recursive:true, force:true }));
+  const phone = path.join(root, 'KeyphoneDesk'), usb = path.join(phone, 'USB', 'Phone', 'DCIM');
+  const marker = path.join(phone, 'whatsbackup-photos'), bt = path.join(phone, 'Received');
+  const app = await startApp(t, { overrides: { './keyphone': require('../src/keyphone').createPhotos(phone) } });
+  const photos = app.base + '/api/keyphone/photos';
+  const list = async (query = '') => (await fetch(photos + query)).json();
+  const picture = color => require('sharp')({ create: { width: 550, height: 400, channels: 3, background: color } }).jpeg().toBuffer();
+  const original = await picture('red'), changed = await picture('green');
+  for (const dir of [usb, bt, path.join(usb, '.thumbnails'), path.join(usb, 'cache'), path.join(bt, 'nested'), path.join(root, 'elsewhere')]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'photo.jpg'), dir === usb || dir === bt ? original : changed);
+  }
+  fs.writeFileSync(path.join(phone, 'sms.dat'), changed);
+  fs.writeFileSync(path.join(usb, 'data.jpg'), 'not a photo');
+  fs.writeFileSync(path.join(usb, 'backup.txt'), changed);
+  fs.linkSync(path.join(phone, 'sms.dat'), path.join(usb, 'linked.jpg'));
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(usb, 'linked'), 'junction');
+  assert.deepEqual((await list()).items, []);
+  fs.writeFileSync(marker, 'enabled');
+  const { revision, items } = await list();
+  assert.equal(items.length, 1);
+  const row = items[0];
+  assert.equal(row.source, 'keyphone');
+  assert.equal(row.filename, 'photo.jpg');
+  assert.equal(JSON.stringify(items).includes('DCIM'), false);
+  assert.equal(JSON.stringify(items).includes('KeyphoneDesk'), false);
+  assert.deepEqual(await list('?after=' + revision), { revision });
+  assert.deepEqual((await request(app.base, '/api/list')).json, []);
+  const full = app.base + row.serve, thumb = app.base + '/api/thumbnail/' + row.id;
+  const response = await fetch(full);
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.equal(response.headers.get('content-security-policy'), 'sandbox');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), original);
+  const preview = await require('sharp')(Buffer.from(await (await fetch(thumb)).arrayBuffer())).metadata();
+  assert.equal(preview.width, 420);
+  for (const url of [photos, full, thumb]) {
+    assert.equal((await fetch(url, { headers:{ Origin:'https://example.org' } })).status, 403);
+    assert.equal((await fetch(url, { method:'DELETE' })).status, 404);
+  }
+  assert.equal((await fetch(photos + '/sms.dat')).status, 404);
+  assert.equal((await fetch(photos + '/..%2Fsms.dat')).status, 404);
+  fs.writeFileSync(path.join(usb, 'photo.jpg'), changed);
+  assert.equal((await fetch(full)).status, 404, 'changed content must not answer under the previous id');
+  const update = await list('?after=' + revision);
+  assert.equal(update.items.length, 2);
+  assert.notEqual(update.revision, revision);
+  assert.deepEqual(fs.readFileSync(path.join(usb, 'photo.jpg')), changed);
+  fs.rmSync(marker);
+  assert.equal((await fetch(full)).status, 404);
+  assert.equal((await fetch(thumb)).status, 404);
+  assert.deepEqual((await list()).items, []);
+});
+
 test('file names, folders and AI addresses are checked before they are used', () => {
   const web = moduleLoad('web.js', {});
   // Inside the program folder or not, without regard to case or a trailing slash.

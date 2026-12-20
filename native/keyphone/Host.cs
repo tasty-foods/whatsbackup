@@ -1,0 +1,134 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+[assembly: AssemblyTitle("WhatsBackUp device support")]
+[assembly: AssemblyProduct("WhatsBackUp")]
+[assembly: AssemblyVersion("2.6.2.0")]
+[assembly: AssemblyFileVersion("2.6.2.0")]
+
+namespace Keyphone
+{
+    // Internal child of the desktop shell. No window, tray, HTTP server, startup
+    // registration, or files containing RPC messages. Parent exit closes stdin.
+    internal static class Host
+    {
+        internal sealed class Input
+        {
+            public int id { get; set; }
+            public string action { get; set; }
+            public string query { get; set; }
+            public int offset { get; set; }
+            public bool? enabled { get; set; }
+
+            internal bool Valid()
+            {
+                if (id < 1 || offset < 0 || offset > 10000000 || (query?.Length ?? 0) > 256) return false;
+                switch (action)
+                {
+                    case "state": case "enroll": case "pair": case "folder": case "usbfolder":
+                    case "usbscan": case "sync": case "cancel": case "messages": case "files":
+                        return true;
+                    case "automatic": case "usb": case "receive": case "whatsbackup":
+                        return enabled.HasValue;
+                    default: return false;
+                }
+            }
+        }
+
+        static int Main(string[] args)
+        {
+            bool test = args.SequenceEqual(new[] { "--test-profile" });
+            if ((!test && args.Length != 0) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+            try
+            {
+                var key = @"Local\KeyphoneDesk-" + WindowsIdentity.GetCurrent().User.Value;
+                // Do not let the legacy program run overlapping USB/SMS jobs.
+                bool first = true;
+                using (var signal = test ? null : new EventWaitHandle(false, EventResetMode.AutoReset, key, out first))
+                using (var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true)))
+                using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true })
+                {
+                    if (!first) signal.Dispose();
+                    Desk desk = null;
+                    var sample = test ? new Sample() : null;
+                    var json = new JavaScriptSerializer { RecursionLimit = 10, MaxJsonLength = 16000000 };
+                    try
+                    {
+                        // Previously enabled jobs run while the main WhatsBackUp
+                        // window is closed, even if the Keyphone tab is never opened.
+                        if (!test && first && Directory.Exists(Desk.Home))
+                        {
+                            try { desk = new Desk(); }
+                            catch { /* Report a fixed, content-free error on first use. */ }
+                        }
+                        string line;
+                        while ((line = input.ReadLine()) != null)
+                        {
+                            if (line.Length > 4096) return 3;
+                            var command = json.Deserialize<Input>(line);
+                            if (command == null) return 3;
+                            string response;
+                            try
+                            {
+                                object result;
+                                if (!command.Valid()) result = new { error = "Invalid Keyphone request." };
+                                else if (!first) result = new { error = "Quit the old Keyphone program and restart WhatsBackUp." };
+                                else if (test) result = sample.Run(command);
+                                else
+                                {
+                                    if (desk == null) desk = new Desk();
+                                    result = desk.RouteAsync(command.action, command).GetAwaiter().GetResult();
+                                }
+                                response = json.Serialize(new { id = command.id, result });
+                            }
+                            catch
+                            {
+                                response = json.Serialize(new { id = command.id, result = new { error = "Couldn’t open your local Keyphone backup. Check Windows folder access." } });
+                            }
+                            output.WriteLine(response);
+                        }
+                    }
+                    finally { desk?.Dispose(); }
+                }
+                return 0;
+            }
+            catch { return 1; }
+        }
+
+        // Isolated integration fixture. No Desk, storage, Bluetooth or USB objects.
+        private sealed class Sample
+        {
+            private bool automatic, usb, receiving, whatsbackup = true;
+            private string lastSync;
+
+            internal object Run(Input cmd)
+            {
+                switch (cmd.action)
+                {
+                    case "automatic": automatic = cmd.enabled.Value; break;
+                    case "usb": usb = cmd.enabled.Value; break;
+                    case "receive": receiving = cmd.enabled.Value; break;
+                    case "whatsbackup": whatsbackup = cmd.enabled.Value; break;
+                    case "sync": lastSync = DateTime.UtcNow.ToString("o"); break;
+                    case "messages":
+                        return new[] {
+                            new { Time = "2026-01-03T09:01:00Z", Address = "Sample", Direction = "inbox", Body = "Sample café <b>photo</b>" },
+                            new { Time = "2026-01-03T09:02:00Z", Address = "Example", Direction = "sent", Body = "שלום" }
+                        }.Where(m => (m.Body + m.Address).IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
+                    case "files":
+                        return new[] { new { name = "Sample.jpg", id = "sample", folder = "USB / Pictures", size = 5120, time = "2026-01-03T08:01:00Z" } }
+                            .Where(f => f.name.IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
+                }
+                return new { paired = true, automatic, working = false, result = "", failed = false, progress = 0,
+                    lastSync, messages = 2, files = 1, bluetoothFiles = 0, receiving, transfer = "", pc = "SAMPLE-PC",
+                    usb, whatsbackup, usbStatus = new { status = usb ? "waiting" : "off", detail = usb ? "Waiting for your KP1 to connect." : "", lastCount = 0 } };
+            }
+        }
+    }
+}

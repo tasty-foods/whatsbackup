@@ -1,0 +1,172 @@
+'use strict';
+// The native backup engine has no HTTP endpoint. Its private pipes belong to
+// the Electron main process. Do not forward requests or replies to logging.
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const NO_INPUT = new Set(['state', 'enroll', 'pair', 'usbscan', 'sync', 'cancel', 'folder', 'usbfolder']);
+const SWITCH = new Set(['usb', 'whatsbackup', 'automatic', 'receive']);
+const SEARCH = new Set(['messages', 'files']);
+const MAX_REPLY = 16 * 1024 * 1024;
+const unavailable = () => ({ error: 'Keyphone is unavailable. Reopen WhatsBackUp or try again shortly.' });
+
+function validate(action, input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const keys = Object.keys(input);
+  if (NO_INPUT.has(action) && !keys.length) return { action };
+  if (SWITCH.has(action) && keys.length === 1 && keys[0] === 'enabled' && typeof input.enabled === 'boolean')
+    return { action, enabled: input.enabled };
+  if (SEARCH.has(action) && keys.every(k => k === 'query' || k === 'offset')) {
+    const { query = '', offset = 0 } = input;
+    if (typeof query === 'string' && query.length <= 256 &&
+        Number.isInteger(offset) && offset >= 0 && offset <= 10000000) return { action, query, offset };
+  }
+  return null;
+}
+
+// Never touch a real phone from an isolated app profile or an ordinary dev run.
+// The explicit test mode runs only the native program's synthetic data path.
+function launchMode({ platform, packaged, env, userHome }) {
+  if (platform !== 'win32') return null;
+  if (env.WB_KEYPHONE_TEST === '1') return ['--test-profile'];
+  if ((!packaged && env.WB_KEYPHONE_DEV !== '1') || env.WB_NO_WHATSAPP === '1') return null;
+  if (!userHome || !env.LOCALAPPDATA) return null;
+  const same = (a, b) => path.win32.resolve(a).toLowerCase() === path.win32.resolve(b).toLowerCase();
+  if (!same(env.LOCALAPPDATA, path.win32.join(userHome, 'AppData', 'Local'))) return null;
+  return [];
+}
+
+function createService(options, spawnHost = spawn) {
+  const args = launchMode(options);
+  const executable = path.join(options.root, 'native', 'KeyphoneHost.exe');
+  const env = {};
+  // Only Windows profile and OS paths are needed by the .NET service.
+  for (const key of ['SystemRoot', 'WINDIR', 'SystemDrive', 'PATH', 'PATHEXT', 'COMSPEC', 'TEMP', 'TMP',
+    'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)']) {
+    if (options.env[key]) env[key] = options.env[key];
+  }
+  let active = false, current = null, restart, backoff = 1000, nextId = 1;
+
+  function retry() {
+    if (!active || restart) return;
+    restart = setTimeout(() => { restart = null; launch(); }, backoff);
+    restart.unref?.();
+    backoff = Math.min(60000, backoff * 2);
+  }
+
+  function complete(state, id, result) {
+    const request = state.requests.get(id);
+    if (!request) return;
+    state.requests.delete(id);
+    clearTimeout(request.timer);
+    request.resolve(result);
+  }
+
+  function failPending(state) {
+    for (const id of state.requests.keys()) complete(state, id, unavailable());
+  }
+
+  function finish(state) {
+    if (current !== state) return;
+    current = null;
+    clearTimeout(state.killTimer);
+    clearTimeout(state.deadline);
+    failPending(state);
+    state.resolveClosed();
+    retry();
+  }
+
+  function close(state) {
+    if (current !== state || state.closing) return;
+    state.closing = true;
+    failPending(state);
+    // EOF lets the service cancel readers, release Bluetooth and flush writes.
+    state.killTimer = setTimeout(() => {
+      if (current !== state) return;
+      try { state.child.kill(); } catch {}
+    }, 4000);
+    state.deadline = setTimeout(() => {
+      // Never spawn a second writer if Windows fails to close this process.
+      state.resolveClosed();
+    }, 6000);
+    try { state.child.stdin.end(); } catch {}
+  }
+
+  function consume(state, data) {
+    if (state.closing || current !== state) return;
+    for (let pos = 0; pos < data.length;) {
+      const newline = data.indexOf('\n', pos);
+      const text = data.slice(pos, newline < 0 ? data.length : newline);
+      state.bytes += Buffer.byteLength(text);
+      if (state.bytes > MAX_REPLY) return close(state);
+      state.text += text;
+      if (newline < 0) return;
+      let message;
+      try { message = JSON.parse(state.text.trim()); }
+      catch { return close(state); }
+      pos = newline + 1;
+      state.text = '';
+      state.bytes = 0;
+      if (!Number.isSafeInteger(message?.id) || !state.requests.has(message.id) ||
+          !message.result || typeof message.result !== 'object') return close(state);
+      backoff = 1000;
+      complete(state, message.id, message.result);
+    }
+  }
+
+  function launch() {
+    if (!active || current || restart) return;
+    let child;
+    try {
+      child = spawnHost(executable, args, {
+        windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'], cwd: path.dirname(executable), env,
+      });
+    } catch { retry(); return; }
+    const state = current = { child, requests: new Map(), text: '', bytes: 0 };
+    state.closed = new Promise(resolve => { state.resolveClosed = resolve; });
+    child.once('close', () => finish(state));
+    child.on('error', () => close(state));
+    child.stdin.on('error', () => close(state));
+    child.stdout.on('error', () => close(state));
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', data => consume(state, data));
+    child.stdout.on('end', () => close(state));
+  }
+
+  function start() {
+    if (!args) return;
+    active = true;
+    launch();
+  }
+
+  function stop() {
+    active = false;
+    clearTimeout(restart);
+    restart = null;
+    const state = current;
+    if (!state) return Promise.resolve();
+    close(state);
+    return state.closed;
+  }
+
+  async function request(action, input) {
+    const fields = validate(action, input);
+    if (!fields) return { error: 'Invalid Keyphone request.' };
+    const state = current;
+    if (!active || !state || state.closing) return unavailable();
+    if (state.requests.size >= 16) return { error: 'Keyphone is busy. Try again shortly.' };
+    const id = nextId++;
+    if (nextId > 2147483647) nextId = 1;
+    return new Promise(resolve => {
+      const timeout = action === 'enroll' || action === 'receive' ? 70000 : 20000;
+      const timer = setTimeout(() => close(state), timeout);
+      state.requests.set(id, { resolve, timer });
+      try { state.child.stdin.write(JSON.stringify({ id, ...fields }) + '\n'); }
+      catch { close(state); }
+    });
+  }
+
+  return { start, stop, request, active: () => active || !!current };
+}
+
+module.exports = { createService, launchMode };

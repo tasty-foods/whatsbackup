@@ -1,4 +1,5 @@
 node_modules/
+/native/*.exe
 .wwebjs_auth/
 .wwebjs_cache/
 media/

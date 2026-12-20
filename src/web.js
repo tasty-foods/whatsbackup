@@ -356,7 +356,12 @@ function createApp() {
   const imaging = require('./imaging');
   const previewFormat = require('../public/preview-format');
   const placeholder = (res, cache = 'no-cache') => res.type('svg').set('Cache-Control', cache).send('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="300"><rect width="440" height="300" fill="#20392e"/><path d="m202 117 53 33-53 33z" fill="#acc5b5"/></svg>');
+  // The Keyphone app opts in locally. These photos use the same loopback and
+  // same-site checks as the archive, but never enter its writable index.
+  app.get('/api/keyphone/photos', (req, res) => require('./keyphone').list(req, res));
+  app.get('/api/keyphone/photos/:id', (req, res) => require('./keyphone').image(req, res));
   app.get(['/api/thumbnail/:id', '/thumb/:id'], async (req, res) => {
+    if (/^keyphone-[a-f0-9]{64}$/.test(req.params.id)) return require('./keyphone').image(req, res, true);
     const rec = store.get(req.params.id);
     const document = rec?.kind === 'document' && ['pdf', 'image', 'video'].includes(previewFormat.of(rec));
     if (!rec || rec.purged || (!document && !['image', 'sticker', 'video'].includes(rec.kind))) return res.status(404).end();

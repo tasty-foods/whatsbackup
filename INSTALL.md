@@ -8,6 +8,20 @@ WhatsBackUp saves WhatsApp messages and media on Windows. It can also import ima
 2. Run the installer on Windows 10 or 11. Node and Chrome are included; administrator access is not required. The installer is unsigned, so Windows may show a publisher warning. Verify that your download came from the release above before deciding to run it.
 3. Read the unofficial-client notice, choose a media folder, optionally choose a cloud folder, and decide whether to start with Windows.
 
+## Keyphone on Windows
+
+The 2.6.2 Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
+
+- **USB backup**. Connect your KP1 with a data cable, unlock it and choose **File transfer (MTP)**. Turn on **Automatic USB backup**. WhatsBackUp remembers the linked device. The phone may need File transfer selected again on each connection. The first backup saves all exposed files. Later checks compare the contents and keep new and changed files, including earlier versions. Wait until the check finishes before disconnecting.
+- **SMS**. Pair your KP1 in Windows Bluetooth settings and choose **Connect KP1**. Choose **Back up SMS** and allow message access on your phone. Automatic SMS backup is optional and checks every two minutes. Open **SMS** to search and expand individual texts. Leaving this view hides the message list.
+- **Bluetooth files**. Choose **Receive files** and then share selected files from your phone over Bluetooth. Turn receiving off when you finish.
+- **Pictures and files**. Turn on **Show photos in Library** and select Keyphone in the Library source filter. The gallery groups identical copies and excludes thumbnail caches. Open **All files** to search all backup copies and open their USB or Bluetooth folders.
+- **In the background**. Closing the window leaves WhatsBackUp running in the tray. Quit WhatsBackUp to stop all backups. Use its existing Start with Windows setting for automatic launch after sign-in.
+
+The integrated app reads the existing `%LOCALAPPDATA%\KeyphoneDesk` archive in place. Keep the same Windows account to open Windows-protected SMS. Your photo and file copies are ordinary files. Keyphone items stay out of cloud mirroring, AI and scheduled status posting. WhatsBackUp uninstall leaves your local backups in place.
+
+If upgrading from standalone Keyphone, exit it before opening this build. Remove the old Keyphone application in Windows Installed apps once you have checked your counts in WhatsBackUp. The old uninstaller turns off sharing. Re-enable **Show photos in Library** in WhatsBackUp to show saved photos again.
+
 ## Save your first items
 
 For an existing installation, use **Check for updates** in the desktop app's
@@ -30,7 +44,7 @@ The app depends on these services' web clients. A completed import may still inc
 
 In the redesigned workspace, **Library** searches chats, captions and filenames. Source, type, date and other filters narrow the results; **Clear all** removes the filters. Expand **Albums & tags** to explore groups. **Conversations** reads and searches saved WhatsApp message text.
 
-Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes all matching files, including videos and documents. If a selected file is unavailable, the app explains the problem before starting the download.
+Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes matching files, including videos and documents. Both ZIP options skip local Keyphone photos. You can access the originals under **Keyphone → All files**. If a selected file is unavailable, the app explains the problem before starting the download.
 
 Open **Settings → Appearance** for light, dark or system colour, comfortable or compact density, grid/masonry/list layouts and your starting screen. Switch off hover video previews or reduce motion there. These changes save immediately. **Ctrl K** focuses search; **Ctrl ,** opens appearance settings; **Esc** closes a dialog or preview.
 

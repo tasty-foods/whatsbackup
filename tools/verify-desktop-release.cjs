@@ -9,6 +9,9 @@ const yaml = require('js-yaml');
 const zlib = require('node:zlib');
 
 async function verify(directory = path.resolve(__dirname, '../dist')) {
+  const helper = 'native/KeyphoneHost.exe';
+  assert.deepEqual(fs.readFileSync(path.join(directory, 'win-unpacked', 'resources', 'app', helper)),
+    fs.readFileSync(path.resolve(__dirname, '..', helper)), 'Packaged Keyphone device support differs from the build');
   const version = require('../package.json').version;
   const metadata = yaml.load(fs.readFileSync(path.join(directory, 'latest.yml'), 'utf8'));
   assert.equal(metadata.version, version, 'The update manifest must match the app version');

@@ -26,6 +26,10 @@ if (!ownsInstance) app.exit(0);
 const ROOT = path.join(__dirname, '..');
 const RESOURCES = process.resourcesPath || ROOT;
 const isPackaged = app.isPackaged;
+const keyphone = require(path.join(__dirname, 'keyphone-service.js')).createService({
+  root: ROOT, platform: process.platform, packaged: isPackaged, env: process.env,
+  userHome: process.platform === 'win32' ? app.getPath('home') : null,
+});
 
 const settings = require(path.join(ROOT, 'src', 'settings.js'));
 const migrate = require('./migrate');
@@ -933,7 +937,7 @@ const updates = require('./updates').createUpdates({
   // Said again once a day while it waits: one toast is easily missed in the tray.
   notify: version => { if (!updateBlocked()) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', true); },
   // The health loop stops itself once quitting is set, so it is started again too.
-  onInstallError: () => { quitting = false; suspended = false; startEngine(); watchHealth(); },
+  onInstallError: () => { quitting = false; suspended = false; keyphone.start(); startEngine(); watchHealth(); },
   // The tray shows a waiting update and offers to install it.
   onChange: () => { updateTray(); },
   blocked: updateBlocked,
@@ -943,9 +947,10 @@ const updates = require('./updates').createUpdates({
 // and by the tray, so a waiting update is one click away without the window.
 async function installUpdateNow() {
   if (updates.status().status !== 'ready') return false;
-  if (await updates.install(async () => { await stopEngine(); quitting = true; })) return true;
+  if (await updates.install(async () => { await Promise.all([stopEngine(), keyphone.stop()]); quitting = true; })) return true;
   quitting = false;
   suspended = false;
+  keyphone.start();
   startEngine();
   watchHealth();
   return false;
@@ -986,6 +991,14 @@ function handle(channel, fn) {
 const oldInstallForSetup = () => (settings.read().setupComplete ? null : migrate.findOldInstall(ROOT));
 
 function registerIpc() {
+  handle('wb:keyphone', (event, action, input) => {
+    // No direct calls or secondary windows may request personal messages.
+    if (!event?.senderFrame || !win || win.isDestroyed() || event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        !['/', '/index.html'].includes(new NodeURL(event.senderFrame.url).pathname))
+      throw new Error('Only the WhatsBackUp dashboard can use Keyphone.');
+    return keyphone.request(action, input);
+  });
   handle('wb:gmailConfigure',async(_event,options={})=>{
     const clientId=String(options.clientId||'').trim(),secret=options.clientSecret;
     if(clientId&&!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId))return {ok:false,error:'Paste a valid Google desktop OAuth client ID.'};
@@ -1159,18 +1172,23 @@ const SESSION_END_RESUME_MS = 60000;
 let sessionWatcher = null;
 let sessionEnding = false;
 function sessionIsEnding() {
-  if (quitting || sessionEnding || !child) return;
+  if (quitting || sessionEnding || (!child && !keyphone.active())) return;
+  const resumeEngine = !!child && !suspended;
   sessionEnding = true;
   shellLog('info', 'Windows is ending the session - stopping capture');
-  stopEngine();
+  keyphone.stop();
+  if (resumeEngine) stopEngine();
   // A shutdown can still be called off. If the app is still here in a minute,
   // capture starts again.
   const again = setTimeout(() => {
     sessionEnding = false;
     if (quitting) return;
     shellLog('info', 'the session did not end - starting capture again');
-    suspended = false;
-    startEngine();
+    keyphone.start();
+    if (resumeEngine) {
+      suspended = false;
+      startEngine();
+    }
   }, SESSION_END_RESUME_MS);
   again.unref?.();
 }
@@ -1232,6 +1250,7 @@ if (!ownsInstance) {
     }
 
     watchSessionEnd();
+    keyphone.start();
     startEngine();
     watchHealth();
     updates.startAutomatic(() => settings.read().autoUpdate);
@@ -1240,12 +1259,19 @@ if (!ownsInstance) {
   app.on('window-all-closed', (e) => { /* tray app: keep running */ });
 
   let exitPrepared=false;
+  let preparingExit;
   app.on('before-quit', event => {
     quitting = true;
     clearTimeout(healthTimer);
     if (framesWin) closeFramesWindow(framesWin);
     updates.applyHold();      // decided now, not when the update was downloaded
     updates.stopAutomatic();
-    if(child&&!exitPrepared){event.preventDefault();stopEngine().finally(()=>{exitPrepared=true;app.quit();});}
+    if (!exitPrepared && (child || keyphone.active() || preparingExit)) {
+      event.preventDefault();
+      preparingExit ||= Promise.all([stopEngine(), keyphone.stop()]).finally(() => {
+        exitPrepared = true;
+        app.quit();
+      });
+    }
   });
 }

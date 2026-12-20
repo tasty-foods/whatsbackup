@@ -10,10 +10,11 @@
   <link rel="stylesheet" href="/library-ease.css" />
   <link rel="stylesheet" href="/file-previews.css" />
   <link rel="stylesheet" href="/find.css" />
+  <link rel="stylesheet" href="/keyphone.css" />
   <link rel="icon" type="image/svg+xml" href="/wb-monogram.svg" />
 </head>
 <body>
-  <a class="app-skip" href="#workspace-content">Skip to workspace</a><aside class="app-sidebar" aria-label="App sidebar"><a class="workspace-brand" href="#" data-home aria-label="WhatsBackUp home"><img src="/wb-monogram.svg" width="30" height="30" alt="" /><span>WhatsBackUp<small>Your personal archive</small></span></a><nav class="workspace-nav" id="viewtoggle" aria-label="Workspace"><button data-v="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="11" r="6"/><path d="m14.5 15.5 5 5M18.5 2.5v4M16.5 4.5h4"/></svg><span>Ask anything</span></button><button data-v="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Home</span></button><button data-v="media"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m3 16 5-5 5 5 4-4 4 4"/></svg><span>Library</span><span id="nav-media-count" class="nav-count"></span></button><button data-v="convo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11a9 9 0 0 1-13 8l-5 2 1-5A9 9 0 1 1 21 11Z"/><path d="M8 9h8M8 13h5"/></svg><span>Conversations</span></button><button data-v="news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h4v4H7zM14 8h3m-3 4h3M7 16h10"/></svg><span>What&#8217;s new</span></button><details class="nav-tools" id="nav-more-tools"><summary><span aria-hidden="true">•••</span> More tools</summary><button data-v="topics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg><span>Topics</span></button><button data-v="finals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Finals</span><span id="nav-finals-count" class="nav-count"></span></button><button data-v="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9M3 6V3h3M12 7v5l3 2"/></svg><span>Status Studio</span></button><button data-v="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 3 6 6-9 9-6-6Z M6 12l-3 7 2 2 7-3M3 21h18"/></svg><span>Clean up</span></button></details></nav><div class="sidebar-section-label">Shortcuts</div><div class="sidebar-links"><button id="nav-favorites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Favourites</span><span id="favorites-count" class="nav-count">0</span></button><button data-settings-tab="connection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="13" width="7" height="7" rx="2"/><path d="M7 11v6h7M14 7h3v6"/></svg><span>Sources &amp; imports</span></button><button data-settings-tab="storage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 0 9h-1M12 21V11m-3 3 3-3 3 3"/></svg><span>Storage &amp; copies</span></button></div><div class="sidebar-section-label saved-heading" hidden><span>Saved views</span><button id="save-view-shortcut" aria-label="Save current library view" title="Save current library view">+</button></div><div id="saved-views" class="saved-views" hidden></div><div class="sidebar-bottom"><div class="sidebar-links"><button id="open-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3-1 3-3 1v4l2 2-1 3 3 3 3-1 2 2h4l1-3 3-1V9l-3-1-1-3h-4l-2 2-3-1Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span><kbd>Ctrl ,</kbd></button></div><div class="sidebar-version"><button id="ver-badge" class="verbadge" title="App version"></button><span>Saved on your PC</span><button id="app-exit" class="quit-button" aria-label="Quit WhatsBackUp" title="Quit WhatsBackUp completely">⏻</button></div></div></aside><main class="app-workspace" id="workspace-content" tabindex="-1"><header class="workspace-topbar"><div class="workspace-location"><h1 id="workspace-title">Home</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search media in your archive" type="search" placeholder="Find a photo or file…" autocomplete="off"><button type="button" class="ask-door" id="ask-door" aria-keyshortcuts="Control+K">Ask anything…</button><kbd>Ctrl K</kbd></div><div class="workspace-top-actions"><button id="update-btn" class="btn small update-btn" title="Check for app updates">Updates</button><button class="btn primary" data-settings-tab="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>Import</span></button></div></header><div class="workspace-status"><div id="sub" class="sub">Connecting to your archive…</div><button id="cloud-pill" class="pill cloud" hidden title="Media copy status"></button><span id="workspace-date"></span></div>
+  <a class="app-skip" href="#workspace-content">Skip to workspace</a><aside class="app-sidebar" aria-label="App sidebar"><a class="workspace-brand" href="#" data-home aria-label="WhatsBackUp home"><img src="/wb-monogram.svg" width="30" height="30" alt="" /><span>WhatsBackUp<small>Your personal archive</small></span></a><nav class="workspace-nav" id="viewtoggle" aria-label="Workspace"><button data-v="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="11" r="6"/><path d="m14.5 15.5 5 5M18.5 2.5v4M16.5 4.5h4"/></svg><span>Ask anything</span></button><button data-v="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Home</span></button><button data-v="media"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1"/><path d="m3 16 5-5 5 5 4-4 4 4"/></svg><span>Library</span><span id="nav-media-count" class="nav-count"></span></button><button data-v="convo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11a9 9 0 0 1-13 8l-5 2 1-5A9 9 0 1 1 21 11Z"/><path d="M8 9h8M8 13h5"/></svg><span>Conversations</span></button><button id="nav-keyphone" data-v="keyphone" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M8.5 5.5h7v5h-7zM9 14h.1m2.9 0h.1m2.9 0h.1M9 17.5h.1m2.9 0h.1m2.9 0h.1"/></svg><span>Keyphone</span></button><button data-v="news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h4v4H7zM14 8h3m-3 4h3M7 16h10"/></svg><span>What&#8217;s new</span></button><details class="nav-tools" id="nav-more-tools"><summary><span aria-hidden="true">•••</span> More tools</summary><button data-v="topics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="16" r="3"/></svg><span>Topics</span></button><button data-v="finals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Finals</span><span id="nav-finals-count" class="nav-count"></span></button><button data-v="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 1-9 9M3 6V3h3M12 7v5l3 2"/></svg><span>Status Studio</span></button><button data-v="cleanup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 3 6 6-9 9-6-6Z M6 12l-3 7 2 2 7-3M3 21h18"/></svg><span>Clean up</span></button></details></nav><div class="sidebar-section-label">Shortcuts</div><div class="sidebar-links"><button id="nav-favorites"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7L21 9.6 16.5 14l1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/></svg><span>Favourites</span><span id="favorites-count" class="nav-count">0</span></button><button data-settings-tab="connection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="13" width="7" height="7" rx="2"/><path d="M7 11v6h7M14 7h3v6"/></svg><span>Sources &amp; imports</span></button><button data-settings-tab="storage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 0 9h-1M12 21V11m-3 3 3-3 3 3"/></svg><span>Storage &amp; copies</span></button></div><div class="sidebar-section-label saved-heading" hidden><span>Saved views</span><button id="save-view-shortcut" aria-label="Save current library view" title="Save current library view">+</button></div><div id="saved-views" class="saved-views" hidden></div><div class="sidebar-bottom"><div class="sidebar-links"><button id="open-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 3-1 3-3 1v4l2 2-1 3 3 3 3-1 2 2h4l1-3 3-1V9l-3-1-1-3h-4l-2 2-3-1Z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span><kbd>Ctrl ,</kbd></button></div><div class="sidebar-version"><button id="ver-badge" class="verbadge" title="App version"></button><span>Saved on your PC</span><button id="app-exit" class="quit-button" aria-label="Quit WhatsBackUp" title="Quit WhatsBackUp completely">⏻</button></div></div></aside><main class="app-workspace" id="workspace-content" tabindex="-1"><header class="workspace-topbar"><div class="workspace-location"><h1 id="workspace-title">Home</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search media in your archive" type="search" placeholder="Find a photo or file…" autocomplete="off"><button type="button" class="ask-door" id="ask-door" aria-keyshortcuts="Control+K">Ask anything…</button><kbd>Ctrl K</kbd></div><div class="workspace-top-actions"><button id="update-btn" class="btn small update-btn" title="Check for app updates">Updates</button><button class="btn primary" data-settings-tab="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><span>Import</span></button></div></header><div class="workspace-status"><div id="sub" class="sub">Connecting to your archive…</div><button id="cloud-pill" class="pill cloud" hidden title="Media copy status"></button><span id="workspace-date"></span></div>
 
   <!-- Shown when downloads keep failing: the failure mode that used to be silent -->
   <div id="health-banner" class="banner hidden" role="alert">
@@ -29,6 +30,74 @@
     <button class="btn small" id="cloud-settings">Open storage settings</button>
     <button class="btn small ghost" id="cloud-dismiss">Dismiss</button>
   </div>
+
+  <section id="view-keyphone" class="hidden" aria-labelledby="kp-title">
+    <div class="kp-heading">
+      <div><h2 id="kp-title">KP1 backup</h2><p id="kp-device">Checking your phone…</p></div>
+      <div class="kp-actions">
+        <button class="btn" data-kp="pair">Bluetooth settings</button>
+        <button class="btn primary" data-kp="enroll" hidden>Connect KP1</button>
+      </div>
+    </div>
+    <div id="kp-error" role="alert" hidden></div>
+    <div id="kp-main" hidden>
+      <div class="kp-toolbar">
+        <div class="seg" role="group" aria-label="Keyphone views">
+          <button data-kp-view="overview" class="active" aria-pressed="true">Backup</button>
+          <button data-kp-view="messages" aria-pressed="false" aria-label="SMS" aria-describedby="kp-message-count">SMS <span class="n" id="kp-message-count"></span></button>
+          <button data-kp-view="files" aria-pressed="false" aria-label="All files" aria-describedby="kp-file-count">All files <span class="n" id="kp-file-count"></span></button>
+        </div>
+        <button class="btn" id="kp-library" hidden>View photos in Library</button>
+        <button class="btn" id="kp-hide" hidden>Hide content</button>
+      </div>
+      <div id="kp-controls">
+        <div class="kp-line">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 8V2h8v6M6 8h12v5a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3ZM10 16v3h4v-3m-2 3v3M11 5h.1M13 5h.1"/></svg>
+          <div><h3>Automatic USB backup</h3>
+            <p>Save new and changed files when you plug in your KP1. Earlier versions stay on this PC.</p>
+            <p id="kp-usb-last"></p><p id="kp-usb-state" class="kp-feedback" role="status"></p>
+          </div>
+          <div class="kp-actions"><button class="btn" data-kp="usbscan" hidden>Check again</button>
+            <button class="kp-switch" data-kp="usb" role="switch" aria-label="Automatic USB backup" aria-checked="false"><span>Off</span></button>
+          </div>
+        </div>
+        <div class="kp-line">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H9l-6 3v-5a4 4 0 0 1-1-2V7a4 4 0 0 1 4-4Z"/><path d="M7 9h10M7 13h6"/></svg>
+          <div><h3>SMS backup</h3><p>Save received and sent texts over Bluetooth now or every two minutes.</p>
+            <p id="kp-sms-last"></p><p id="kp-sms-state" class="kp-feedback" role="status"></p>
+          </div>
+          <div class="kp-actions">
+            <button class="btn primary" data-kp="sync">Back up SMS</button>
+            <button class="kp-switch" data-kp="automatic" role="switch" aria-label="Automatic SMS backup" aria-checked="false">Auto <span>Off</span></button>
+          </div>
+        </div>
+        <div class="kp-line">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 6 13 11-6 5V2l6 5L5 18"/></svg>
+          <div><h3>Bluetooth files</h3><p id="kp-bt-note">Receive individual files you share from your phone.</p>
+            <p id="kp-bt-state" class="kp-feedback" role="status"></p>
+          </div>
+          <button class="btn" data-kp="receive">Receive files</button>
+        </div>
+        <div class="kp-line">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><circle cx="8" cy="9" r="1.7"/><path d="m3 18 4-4 3 3 6-7 6 7"/></svg>
+          <div><h3>Show photos in Library</h3><p>View Keyphone pictures alongside your other photos. They stay on this PC and are excluded from cloud copies and AI.</p></div>
+          <button class="kp-switch" data-kp="whatsbackup" role="switch" aria-label="Show Keyphone photos in Library" aria-checked="false"><span>Off</span></button>
+        </div>
+      </div>
+      <div id="kp-private" hidden>
+        <div class="kp-actions">
+          <input id="kp-query" type="search" maxlength="220" spellcheck="false" autocomplete="off" aria-label="Search Keyphone backups">
+          <button class="btn" data-kp="usbfolder">USB folder</button>
+          <button class="btn" data-kp="folder">Bluetooth folder</button>
+        </div>
+        <p id="kp-results-status" role="status"></p>
+        <div id="kp-results"></div>
+        <div class="kp-actions" id="kp-pager" hidden><button class="btn" id="kp-prev">Previous</button><span id="kp-range"></span><button class="btn" id="kp-next">Next</button></div>
+      </div>
+      <div class="kp-bottom"><p>Windows protects saved SMS under your account. Photos and files are ordinary local copies.</p>
+        <button class="btn small" data-settings-tab="app">Startup settings</button></div>
+    </div>
+  </section>
 
   <!-- ===== Media view ===== -->
   <div id="view-media" class="hidden">
@@ -430,6 +499,15 @@
   </div>
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
+    <article>
+      <p class="release-version">Version 2.6.2</p>
+      <div><h2>Keyphone backups on Windows</h2>
+        <ul>
+          <li>Open <b>Keyphone</b> in the sidebar to save KP1 files over USB, back up SMS and receive individual files by Bluetooth.</li>
+          <li>Choose <b>Show photos in Library</b> to browse your Keyphone pictures here. Keyphone backups stay on this PC.</li>
+        </ul>
+      </div>
+    </article>
     <article>
       <p class="release-version">Version 2.6.0</p>
       <div><h2>Ask anything</h2>
@@ -1056,6 +1134,7 @@
 <script src="/file-previews.js"></script>
 <script src="/app.js"></script>
 <script src="/workspace.js"></script>
+<script src="/keyphone.js"></script>
 <script src="/file-actions.js"></script>
 <script src="/content-search.js"></script>
 <script src="/find.js"></script>

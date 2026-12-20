@@ -159,9 +159,11 @@ const SOURCES = [
   { id: 'gemini', label: 'Gemini', glyph: '✦', badgeIn: '✦ Gemini', badgeOut: '✦ Gemini' },
   { id: 'googlephotos', label: 'Google Photos', glyph: '▧', badgeIn: '↓ Google Photos', badgeOut: '↓ Google Photos' },
   { id: 'gmail', label: 'Gmail', glyph: '✉', badgeIn: '↓ Gmail', badgeOut: '↓ Gmail' },
+  { id: 'keyphone', label: 'Keyphone', glyph: '', badgeIn: 'Keyphone', badgeOut: 'Keyphone' },
 ];
 const srcOf = (r) => r.source || 'whatsapp';
 let allItems = [];         // full list, newest first
+let keyphonePhotos = [], keyphoneRevision = '', keyphoneBusy = false;
 // Filter state lives up here with the rest: render() runs during the first
 // load, long before the bottom of this file has executed, and a const declared
 // down there is still in its dead zone when the first render reaches it.
@@ -234,6 +236,7 @@ const KIND_LABEL = { voice: 'Voice note', audio: 'Audio', document: 'Document', 
 // Reuse a title until either the record or its saved description changes.
 const libraryTitles = new WeakMap();
 function libraryTitle(record) {
+  if (record.source === 'keyphone') return record.filename;
   const row = AI.labelFor(record.id);
   const cached = libraryTitles.get(record);
   if (cached && cached.row === row) return cached.title;
@@ -560,6 +563,14 @@ function showCurrent(resumePage) {
   };
   els.lbStage.appendChild(el);
   const sizeKb = r.size ? (r.size / 1024).toFixed(0) + ' KB' : '';
+  if (r.source === 'keyphone') {
+    // This is a view into a separate backup. The archive's file actions,
+    // cloud status, AI labels and status queue do not apply to it.
+    els.lbMeta.innerHTML = `<span class="m-chat">${escapeHtml(r.filename)}</span>
+      <span class="m-sub">Keyphone · Saved on this PC · ${new Date(r.ts).toLocaleString()} · ${sizeKb}</span>
+      <a href="${r.serve}" download="${escapeHtml(r.filename)}">Download a copy</a>`;
+    return;
+  }
   const cloudTag = typeof Backup !== 'undefined' && Backup.configured()
     ? (Backup.onlyHere().has(r.id) ? ' · <span class="tag warn">⚠ On this PC only</span>' : ' · <span class="tag ok">☁ In cloud folder</span>')
     : '';
@@ -793,7 +804,7 @@ async function readState() {
     // Imports can add older files or change records without changing the count.
     // The revision avoids rescanning and parsing the same archive while idle.
     const haveTotal = Number.isInteger(s.counts?.total);
-    const haveNow = haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length;
+    const haveNow = (haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length) - keyphonePhotos.length;
     const wantNow = haveTotal ? s.counts.total : (s.counts?.images || 0) + (s.counts?.videos || 0);
     const changed = s.catalogRevision ? s.catalogRevision !== archiveRevision : s.counts && wantNow !== haveNow;
     // A refresh that had to fetch everything or rebuild the gallery is not
@@ -833,6 +844,27 @@ async function readState() {
   return lastStateSeen;
 }
 
+// Overlay local photos separately from the archive's incremental revision.
+// Refresh the open window when Keyphone saves a file or disables sharing.
+async function refreshKeyphone() {
+  if (keyphoneBusy || !listLoaded) return;
+  keyphoneBusy = true;
+  try {
+    const data = await requestJson('/api/keyphone/photos?after=' + encodeURIComponent(keyphoneRevision));
+    if (!Array.isArray(data.items)) return;
+    keyphoneRevision = data.revision;
+    if (!data.items.length && !keyphonePhotos.length) return;
+    keyphonePhotos = data.items;
+    if (lbId?.startsWith('keyphone-') && !keyphonePhotos.some(photo => photo.id === lbId)) closeLightbox();
+    // Keep the selected source even if sharing was turned off. A private
+    // Keyphone view must never fall back to showing another source's photos.
+    applyFullList(allItems.filter(item => item.source !== 'keyphone').concat(keyphonePhotos));
+    renderSourceBar();
+    if (currentView === 'overview') Overview.render();
+  } catch { /* A local folder check must not block the rest of the library. */ }
+  finally { keyphoneBusy = false; }
+}
+
 function loadItems(initial) {
   if (loadingItems?.initial || (loadingItems && !initial)) return loadingItems.promise;
   // An explicit full refresh must take precedence over an incremental poll.
@@ -864,9 +896,9 @@ async function readItems() {
       return;
     }
     archiveRevision = revision;
-    if (first) { listLoaded = true; render(reply); return; }
+    if (first) { listLoaded = true; render(reply); refreshKeyphone(); return; }
     lastHeavyRefresh = Date.now();
-    if (applyFullList(reply)) {
+    if (applyFullList(reply.concat(keyphonePhotos))) {
       renderSourceBar();
       if (currentView === 'overview') Overview.renderRecent?.();
     }
@@ -2143,12 +2175,13 @@ function setView(v) {
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
     if (active && button.closest('details')) button.closest('details').open = true;
   });
-  for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals', 'news']) {
+  for (const name of ['overview', 'cleanup', 'status', 'search', 'topics', 'finals', 'news', 'keyphone']) {
     const el = document.getElementById('view-' + name);
     if (el) el.classList.toggle('hidden', v !== name);
   }
   V.media.classList.toggle('hidden', v !== 'media');
   V.convo.classList.toggle('hidden', v !== 'convo');
+  if (v === 'keyphone' || from === 'keyphone') window.KeyphoneView?.setActive(v === 'keyphone');
   if (v === 'media') fillViewport();
   if (v === 'convo') Convo.enter();
   if (v === 'status' && typeof StatusView !== 'undefined') StatusView.enter();
@@ -3373,6 +3406,7 @@ const AI = (function () {
 maybeRunWizard();
 if (typeof bindFilters === 'function') bindFilters();
 pollWhenVisible(loadState, 5000);
+pollWhenVisible(refreshKeyphone, 10000);
 pollWhenVisible(() => { if (currentView === 'convo') Convo.pollActive(); }, 6000);
 pollWhenVisible(() => { if (currentView === 'convo') Convo.refreshChats(); }, 12000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) document.querySelectorAll('#gallery .tile-vid').forEach(media => media.pause()); });
@@ -3667,7 +3701,7 @@ function openQuickPlay(startId) {
 // offered; Gemini appears the moment its first picture arrives.
 function visibleSources() {
   const have = new Set(allItems.map(srcOf));
-  return SOURCES;
+  return SOURCES.filter(source => source.id !== 'keyphone' || have.has(source.id) || F.source === source.id);
 }
 function renderSourceBar() {
   const counts = {};
@@ -3677,7 +3711,7 @@ function renderSourceBar() {
   const overview = fEl('ov-sources');
   if (overview) overview.innerHTML = html;
   const select = fEl('library-source');
-  select.innerHTML = '<option value="">All sources</option>' + SOURCES.map(source =>
+  select.innerHTML = '<option value="">All sources</option>' + visibleSources().map(source =>
     '<option value="' + source.id + '">' + source.label + ' (' + (counts[source.id] || 0) + ')</option>').join('');
   select.value = F.source;
 }
@@ -3769,6 +3803,8 @@ function matchesAdvanced(r) {
   if(F.kind==='files'&&F.fileType&&window.ArchiveTools?.fileType(r)!==F.fileType)return false;
   if (F.exact && r.kind !== F.exact) return false;
   if (F.backup && typeof Backup !== 'undefined' && Backup.configured()) {
+    // The cloud pill and both backup filters describe the writable archive.
+    if (r.source === 'keyphone') return false;
     const local = Backup.onlyHere().has(r.id);
     if (F.backup === 'local' ? !local : local) return false;
   }
@@ -5397,6 +5433,7 @@ async function refreshArchiveLabels(revision) {
 window.DashboardResume = (() => {
   let restoring = false;
   const views = new Set(['overview', 'media', 'convo', 'status', 'cleanup', 'topics', 'finals', 'search', 'news']);
+  if (window.desktop?.keyphone) views.add('keyphone');
   const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
   function snapshot() {
     if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox):not(#reels), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
