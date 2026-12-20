@@ -595,6 +595,39 @@
     else if (it.type === 'album') openAlbum(it);
   }
 
+  // ChatGPT citations are local fragment links. Wait for the saved startup
+  // view and the Library to settle, then use only a server-resolved target.
+  // Never run the fragment as a search or pass it to an external opener.
+  let citationRequest = 0;
+  async function openCitation() {
+    const ticket = ++citationRequest, hash = window.location.hash;
+    if (!hash.startsWith('#archive=')) return;
+    try {
+      const id = decodeURIComponent(hash.slice('#archive='.length));
+      await Promise.all([dashboardLoaded, window.Workspace?.whenReady]);
+      if (ticket !== citationRequest) return;
+      const item = await post('/api/find/citation', { id });
+      if (ticket !== citationRequest || hash !== window.location.hash) return;
+      if (item.type === 'media') {
+        const record = allItems.find(r => r.id === item.id && !r.localPreview);
+        if (!record || !/^\/media\/(images|videos|files)\/[^/\\?#]+$/.test(record.serve)) throw new Error();
+        openLightbox(record);
+        return;
+      }
+      if (!els.lightbox.classList.contains('hidden')) closeLightbox();
+      if (item.type === 'contact' && !item.hasChat) {
+        setView('search');
+        run('');
+        setStatus([item.title, item.number, 'No saved chat'].filter(Boolean).join(' · '));
+        return;
+      }
+      if (item.type === 'album' && item.groupKind === 'media') F.source = '';
+      open(item);
+    } catch {
+      if (ticket === citationRequest) window.Workspace?.toast('This archive item is unavailable. Check the link or search again.');
+    }
+  }
+
   /* ---------- speaking ---------- */
   const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   let hearing = null;   // the recording in progress
@@ -803,4 +836,6 @@
   window.Find = { enter, ask, run, focus, refresh: () => loadInfo(true) };
   syncAi();
   if (typeof currentView !== 'undefined' && currentView === 'search') enter();
+  window.addEventListener('hashchange', openCitation);
+  openCitation();
 })();

@@ -8,9 +8,15 @@ WhatsBackUp saves WhatsApp messages and media on Windows. It can also import ima
 2. Run the installer on Windows 10 or 11. Node and Chrome are included; administrator access is not required. The installer is unsigned, so Windows may show a publisher warning. Verify that your download came from the release above before deciding to run it.
 3. Read the unofficial-client notice, choose a media folder, optionally choose a cloud folder, and decide whether to start with Windows.
 
+## ChatGPT access
+
+Version 2.7.0 includes an optional private MCP server and the Windows tunnel client. Open **Settings → ChatGPT access**. You will need a private OpenAI tunnel and a restricted runtime key. [Follow the setup guide](CHATGPT.md) to connect, choose tools and test the connection.
+
+When connected, anyone allowed to use your tunnel can read archived messages, contacts, indexed text and Library previews. The connection starts off. Changes and Keyphone backup searches have separate controls. Importing images from a ChatGPT account does not enable this connection.
+
 ## Keyphone on Windows
 
-The 2.6.3 Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
+The Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
 
 - **USB backup**. Connect your KP1 with a data cable, unlock it and choose **File transfer (MTP)**. Turn on **Automatic USB backup**. WhatsBackUp remembers the linked device. The phone may need File transfer selected again on each connection. The first backup saves all exposed files. Later checks compare the contents and keep new and changed files, including earlier versions. Wait until the check finishes before disconnecting.
 - **SMS**. Pair your KP1 in Windows Bluetooth settings and choose **Connect KP1**. Choose **Back up SMS** and allow message access on your phone. Automatic SMS backup is optional and checks every two minutes. Open **SMS** to search and expand individual texts. Leaving this view hides the message list.
@@ -65,7 +71,7 @@ Contacts and conversations are kept in step with WhatsApp: a catch-up runs when 
 
 The overview counts media files in your configured cloud folder and checks their sizes. **Back up now** checks again and copies missing or incomplete media when a local original is available. The cloud client performs the upload; check that client to confirm remote completion.
 
-**Message text stays on this PC.** To export a readable copy, use **Settings → What to save → Export full transcript (local HTML)** and keep the export somewhere safe. Media-folder copies do not constitute a database backup.
+**Message text is stored on this PC.** Conversation backups, AI tasks and ChatGPT access can share text when you enable them. To export a readable copy, use **Settings → What to save → Export full transcript (local HTML)** and keep the export somewhere safe. Media-folder copies do not constitute a database backup.
 
 The app stores settings, message databases and browser sessions under `%LOCALAPPDATA%\WhatsBackUp\`. Media uses the folder you chose. Keep browser sessions private: they contain account login state. Uninstalling preserves your archive.
 

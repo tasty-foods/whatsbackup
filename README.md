@@ -1,5 +1,7 @@
 # WhatsBackUp
 
+Version 2.7.0 adds [ChatGPT access](CHATGPT.md) over a private OpenAI tunnel. Search archived messages, documents and transcripts, preview Library files, see chats that may need a reply, or request actions you approve on Windows. Access starts off. Imported Keyphone photos count as Library items. SMS searches and backup file names require separate access and approval.
+
 Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & imports**. Turn on photo import to include existing and new KP1 pictures in search, favourites, exports, cloud copies and any AI analysis you have enabled. SMS and other phone files stay local.
 
 Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. SMS and file search stay local to the Keyphone view. See [Keyphone setup and migration](INSTALL.md#keyphone-on-windows).
@@ -286,7 +288,7 @@ a per-chat sync by hand.
 
 ```bash
 npm install
-npm run dist          # icons + Chrome + NSIS installer into dist/
+npm run dist          # icons, Chrome, Keyphone, OpenAI tunnel client and Windows installer
 ```
 
 `npm run release` does the same and publishes to GitHub Releases (needs `GH_TOKEN`).
@@ -305,6 +307,8 @@ Desktop updater diagnostics are saved under `<appHome>/logs/updates.log`.
 - `npm start` — run the desktop app from source
 - `npm run server` — the dev server on port 8799 with the throwaway `.dev-home/` archive (no Electron, no WhatsApp link)
 - `npm run icons` — regenerate app and tray icons
+- `npm run test:mcp` — test MCP search, tools, permissions and lifecycle on temporary archives
+- `npm run test:mcp:windows` — exercise the real tunnel runtime against a loopback fixture, plus Electron with a synthetic KP1
 - `node tools/seed-dev.js && node tools/dev-server.js` — a throwaway archive
   under `.dev-home/` (photos with three versions of one advert, a PDF, a Word
   file, a voice note, a group chat) served on port 8799 with the WhatsApp link

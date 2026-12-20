@@ -30,6 +30,9 @@ const keyphone = require(path.join(__dirname, 'keyphone-service.js')).createServ
   root: ROOT, platform: process.platform, packaged: isPackaged, env: process.env,
   userHome: process.platform === 'win32' ? app.getPath('home') : null,
 });
+const mcp = require(path.join(__dirname, 'mcp-connection.js')).createConnection({
+  home: HOME, resources: isPackaged ? RESOURCES : path.join(ROOT, 'build'), safeStorage, dialog, keyphone,
+});
 
 const settings = require(path.join(ROOT, 'src', 'settings.js'));
 const migrate = require('./migrate');
@@ -219,8 +222,13 @@ function startEngine() {
     }
   });
 
+  const owner = child;
   child.on('message', (msg) => {
     if (!msg || typeof msg !== 'object') return;
+    if (typeof msg.type === 'string' && msg.type.startsWith('mcp-')) {
+      void mcp.message(owner, msg);
+      return;
+    }
     if(msg.type==='gmail-vault'||msg.type==='googlephotos-vault') {
       const type=msg.type,field=type==='gmail-vault'?'gmailTokensEnc':'googlePhotosTokensEnc';
       require('./gmail-vault').createVault({settings,safeStorage,field})(msg.action,msg.tokens).then(result=>{try{child?.postMessage({type:type+'-done',id:msg.id,...result});}catch(_){}}).catch(()=>{try{child?.postMessage({type:type+'-done',id:msg.id,ok:false,error:'Secure Google credential storage failed.'});}catch(_){}});
@@ -234,6 +242,7 @@ function startEngine() {
       portConflict = false;
       sendAiKey();
       engineListening(msg.port);
+      mcp.attach(owner);
     }
     // The engine has no image decoder of its own: a utilityProcess gets only
     // { net, systemPreferences } out of require('electron'). Chromium's is here,
@@ -299,6 +308,7 @@ function startEngine() {
   });
 
   child.on('exit', (code) => {
+    mcp.detach();
     child = null;
     serverPort = null;
     healthSeen = false;
@@ -334,6 +344,7 @@ function restartEngine() {
 const STOP_GRACE_MS = 12000;   // wait this long for the engine's "ready to stop"
 const STOP_CAP_MS = 20000;     // never hang the UI on a stuck child
 function stopEngine() {
+  mcp.detach();
   return new Promise((resolve) => {
     // Set suspended (and cancel any pending crash-restart) up front, even if the
     // engine already died — otherwise a restart timer armed before this call
@@ -990,13 +1001,19 @@ function handle(channel, fn) {
 // open: that is the only place it is offered, and looking walks whole folders.
 const oldInstallForSetup = () => (settings.read().setupComplete ? null : migrate.findOldInstall(ROOT));
 
+function requireDashboard(event) {
+  if (!event?.senderFrame || !win || win.isDestroyed() || event.sender !== win.webContents ||
+      event.senderFrame !== win.webContents.mainFrame ||
+      !['/', '/index.html'].includes(new NodeURL(event.senderFrame.url).pathname))
+    throw new Error('Only the WhatsBackUp dashboard can use this feature.');
+}
 function registerIpc() {
+  handle('wb:mcp', (event, action, input) => {
+    requireDashboard(event);
+    return mcp.configure(action, input);
+  });
   handle('wb:keyphone', (event, action, input) => {
-    // No direct calls or secondary windows may request personal messages.
-    if (!event?.senderFrame || !win || win.isDestroyed() || event.sender !== win.webContents ||
-        event.senderFrame !== win.webContents.mainFrame ||
-        !['/', '/index.html'].includes(new NodeURL(event.senderFrame.url).pathname))
-      throw new Error('Only the WhatsBackUp dashboard can use Keyphone.');
+    requireDashboard(event);
     return keyphone.request(action, input);
   });
   handle('wb:gmailConfigure',async(_event,options={})=>{

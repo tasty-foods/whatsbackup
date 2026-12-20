@@ -1435,7 +1435,7 @@ function showDirty() {
   const dirty = settingsDirty.size > 0;
   if (!dirty) closePrompt = false;
   const onAppearance = !!S.tabs.querySelector('[data-t="appearance"].active');
-  S.save.classList.toggle('hidden', onAppearance && !dirty);
+  S.save.classList.toggle('hidden', (onAppearance || !!S.tabs.querySelector('[data-t="mcp"].active')) && !dirty);
   S.save.textContent = dirty ? 'Save changes' : 'Save settings';
   const hint = document.getElementById('appearance-save-hint');
   if (hint) hint.classList.toggle('hidden', !onAppearance || dirty);
@@ -1543,7 +1543,7 @@ S.tabs.addEventListener('click', (e) => {
   // Appearance saves by itself, so its Save button is hidden - unless a typed
   // change from another tab is still waiting.
   const onAppearance = b.dataset.t === 'appearance', dirty = settingsDirty.size > 0;
-  S.save.classList.toggle('hidden', onAppearance && !dirty);
+  S.save.classList.toggle('hidden', (onAppearance || b.dataset.t === 'mcp') && !dirty);
   const hint = document.getElementById('appearance-save-hint');
   if (hint) hint.classList.toggle('hidden', !onAppearance || dirty);
   if (b.dataset.t === 'connection') startSourceCards();
@@ -1583,7 +1583,7 @@ async function loadSettings() {
     S.pathStatus.innerHTML = waiting
       ? '<span class="warn-text">Saved. The new folder starts being used after capture restarts.</span>'
       : !d.cloudConfigured
-      ? '<span class="muted">No cloud folder set — everything stays on this PC.</span>'
+      ? '<span class="muted">No cloud folder set. Media copies stay on this PC.</span>'
       : d.cloudAvailable
         ? `<span class="ok-text">● Connected — ${'cloud copies use ' + cloudLayoutLabel(d.settings.cloudLayout) + ' in ' + escapeHtml(d.settings.cloudRoot)}</span>`
         : `<span class="bad-text">● Folder not reachable — videos use the local fallback folder.</span>`;
@@ -3378,7 +3378,7 @@ const AI = (function () {
         '\n\nFor video indexing: sampled frames and their timestamps. For scanned documents: selected page images. For AI search: your query and matching saved descriptions. '
           + (fieldEl('aiSendDocumentText')?.checked
             ? 'Document text: up to 9,000 characters of each document go to the AI service, because "Also send the text of documents" is on. '
-            : 'Text from ordinary documents stays on this PC, because "Also send the text of documents" is off. ')
+            : 'AI sorting excludes ordinary document text. ChatGPT access is a separate setting. ')
           + 'Content itself can contain personal information.',
       ].join('');
     } catch (e) { el.textContent = 'Could not build the preview.'; }

@@ -1,0 +1,23 @@
+#setpane-mcp .mcp-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+#setpane-mcp .sec-title { margin-bottom: 0; }
+#setpane-mcp p { max-width: 68ch; line-height: 1.55; margin: 8px 0 12px; }
+#setpane-mcp a { color: var(--accent); font-weight: 600; text-underline-offset: 3px; }
+#setpane-mcp a:hover { color: var(--text); }
+#mcp-state { font-size: var(--fs-sm); font-weight: 600; }
+#mcp-fields > label:not(.toggle) { display: block; margin: 14px 0 5px; font-weight: 600; }
+#mcp-fields .txt { width: 100%; }
+#mcp-fields .txt::placeholder { color: var(--text-dim); }
+#mcp-fields .toggle { line-height: 1.45; align-items: flex-start; }
+#mcp-fields .toggle .switch { flex-shrink: 0; }
+#mcp-form > .row { margin-top: 18px; }
+#mcp-help, #mcp-last { font-size: var(--fs-sm); }
+#mcp-last { font-variant-numeric: tabular-nums; }
+#mcp-tunnel { user-select: text; overflow-wrap: anywhere; }
+#mcp-connect { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#mcp-connect:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }

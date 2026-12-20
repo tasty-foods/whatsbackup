@@ -597,7 +597,12 @@ function noteNewMessages(chatId) {
 }
 
 /* ---------------- the runner ---------------- */
-const recordById = (id) => store.get(id);
+// A queued job can survive an item being set aside. Re-check visibility
+// when the runner takes the job, before any provider gets the file.
+const recordById = (id) => {
+  const rec = store.get(id);
+  return rec && !rec.purged && !rec.hidden && !store.isHidden?.(id) ? rec : null;
+};
 
 const needsOf = (job) => {
   const context = { task: job.type, record: recordById(job.ref_id) };

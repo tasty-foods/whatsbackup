@@ -29,6 +29,14 @@ async function verify(directory = path.resolve(__dirname, '../dist')) {
   const blockmap = JSON.parse(zlib.gunzipSync(fs.readFileSync(installer + '.blockmap')));
   assert.ok(blockmap.files.length > 0, 'A differential-update blockmap must be included');
   const resources = path.join(directory, 'win-unpacked/resources');
+  const tunnel = require('./fetch-tunnel.cjs');
+  for (const file of ['@modelcontextprotocol/sdk/dist/cjs/server/streamableHttp.js', 'ajv/dist/ajv.js']) {
+    assert.ok(fs.existsSync(path.join(resources, 'app/node_modules', file)), 'Missing MCP runtime dependency ' + file);
+  }
+  for (const file of tunnel.files) {
+    assert.deepEqual(fs.readFileSync(path.join(resources, 'mcp-runtime', file)),
+      fs.readFileSync(path.join(tunnel.root, file)), 'Missing or changed tunnel runtime file ' + file);
+  }
   assert.equal(JSON.parse(fs.readFileSync(path.join(resources, 'app/package.json'))).version, version);
   const feed = yaml.load(fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8'));
   assert.equal(feed.provider, 'github');

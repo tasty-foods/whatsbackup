@@ -1275,6 +1275,24 @@ function createApp() {
   // `stream: true` sends each step as a line of JSON as soon as it is ready;
   // closing the connection stops the steps that have not been sent yet.
   const find = require('./find');
+  // A citation fragment names a saved result, never a URL or an action.
+  // Resolve it on this PC, under the dashboard's same-site checks. The
+  // fragment can carry a Gemini alias but never the underlying URL token.
+  let citationIds;
+  app.post('/api/find/citation', sameOrigin, (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const key = req.body?.id;
+    if (typeof key !== 'string' || key.length > 2048 || Object.keys(req.body).length !== 1 ||
+        !/^(media|message|chat|contact|topic|album):[^\x00-\x1f\x7f]+$/.test(key) || key.startsWith('media:gemini_')) {
+      return res.status(400).json({ error: 'Invalid archive reference.' });
+    }
+    const missing = () => res.status(404).json({ error: 'Archive item unavailable.' });
+    citationIds ||= require('./mcp/context').identifiers();
+    let id;
+    try { id = citationIds.internal(key); } catch { return missing(); }
+    const item = require('./mcp/archive').citation(id);
+    return item ? res.json(item) : missing();
+  });
   app.get('/api/find/start', (req, res) => {
     try { res.json(find.start()); } catch (e) { res.status(500).json({ error: e.message }); }
   });

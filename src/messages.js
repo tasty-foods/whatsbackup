@@ -440,7 +440,7 @@ function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
 // (c* OR d*)". Without an expression it lists the newest messages inside the
 // filters. `like` is the word to fall back on when the full-text index is
 // missing or refuses the expression.
-function find({ expr, like, chatIds, from, to, fromMe, limit = 80 } = {}) {
+function find({ expr, like, chatIds, from, to, fromMe, limit = 80, includeMediaId = false } = {}) {
   init();
   const lim = Math.max(1, Math.min(1000, Number(limit) || 80));
   const narrow = (col) => {
@@ -456,7 +456,7 @@ function find({ expr, like, chatIds, from, to, fromMe, limit = 80 } = {}) {
       const f = narrow('m.');
       return readableRows(db.prepare(`
         SELECT m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
-               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe,
+               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe${includeMediaId ? ', m.media_id AS mediaId' : ''},
                bm25(messages_fts) AS rank
         FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
         WHERE messages_fts MATCH ? ${f.sql}
@@ -467,7 +467,7 @@ function find({ expr, like, chatIds, from, to, fromMe, limit = 80 } = {}) {
   }
   const f = narrow('');
   const cols = `id, chat_id AS chatId, chat_name AS chatName, ts, from_me AS fromMe,
-           author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe`;
+           author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe${includeMediaId ? ', media_id AS mediaId' : ''}`;
   if (expr) {
     if (!like) return [];
     return readableRows(db.prepare(`SELECT ${cols} FROM messages WHERE body LIKE ? ESCAPE '\\' AND body != '' ${f.sql}

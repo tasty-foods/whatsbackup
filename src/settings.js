@@ -41,7 +41,7 @@ const DEFAULTS = {
   excludedChats: [],
   captureConversations: true,
   // Also copy the conversations database and the index to the cloud folder.
-  // Off until asked for: it is the one thing that takes message text off this PC.
+  // Off until asked for. AI and ChatGPT have independent access controls.
   backupConversations: false,
   lastArchiveBackupAt: 0,
 
@@ -58,8 +58,7 @@ const DEFAULTS = {
   notifyOnProblem: true,
   autoUpdate: true,
 
-  // AI sorting. Off until the user turns it on and accepts the notice — this
-  // is the only feature that sends anything off the PC.
+  // AI sorting. Off until the user turns it on and accepts the notice.
   aiEnabled: false,
   aiConsent: false,
   aiProvider: 'anthropic',

@@ -210,7 +210,7 @@ async function mediaHits(plan, m, ctx) {
     return n;
   };
   const passes = (rec) => {
-    if (!rec || rec.sample) return false;
+    if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id)) return false;
     if (plan.from && rec.ts < plan.from) return false;
     if (plan.to && rec.ts >= plan.to) return false;
     if (plan.dir && rec.dir !== plan.dir) return false;
@@ -277,9 +277,10 @@ function ftsExpression(plan, { any = false } = {}) {
 
 function messageHits(plan, m, ctx, { loose = false } = {}) {
   const messages = require('../messages');
+  const store = require('../store');
   if (plan.kinds.length && !plan.kinds.includes('message')) return [];
   if (typeof messages.find !== 'function') return [];
-  const filters = { from: plan.from, to: plan.to, limit: 400 };
+  const filters = { from: plan.from, to: plan.to, limit: 400, includeMediaId: true };
   if (plan.dir) filters.fromMe = plan.dir === 'out';
   if (ctx.person) {
     if (!ctx.person.chatIds.size) return [];
@@ -298,6 +299,9 @@ function messageHits(plan, m, ctx, { loose = false } = {}) {
   }
   const out = [];
   for (const row of rows) {
+    // A caption can be found again as a message, including when the
+    // underlying file has a different ID from its WhatsApp message.
+    if ([row.id, row.mediaId].some(id => id && (store.isHidden?.(id) || store.get(id)?.purged))) continue;
     const normalized = normalize(row.body);
     if (!normalized) continue;
     let coverage = 1, lex = 0.5;
@@ -421,7 +425,9 @@ function vectorHits(hits, plan, ctx) {
       out.push({ key: 'chat:' + chat.chatId, type: 'chat', id: chat.chatId, chat, sem, passage: label ? { text: label.summary, evidence: 'Chat summary' } : null, ts: chat.lastTs });
     } else {
       const rec = store.get(h.refId);
-      if (!rec || rec.sample || rec.hidden || rec.purged) continue;
+      // Embeddings can outlive a visible file. The quarantine list is kept
+      // separately from the record, so check it before handing results to AI.
+      if (!rec || rec.sample || rec.hidden || rec.purged || store.isHidden?.(rec.id)) continue;
       const type = typeOfKind(rec.kind);
       if (plan.kinds.length && !plan.kinds.includes(type)) continue;
       if ((plan.from && rec.ts < plan.from) || (plan.to && rec.ts >= plan.to) || (plan.dir && rec.dir !== plan.dir)) continue;

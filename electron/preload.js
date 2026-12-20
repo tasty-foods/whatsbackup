@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
   available: true,
+  mcp: (action, input = {}) => ipcRenderer.invoke('wb:mcp', action, input),
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
   configureGmail: options => ipcRenderer.invoke('wb:gmailConfigure', options || {}),
   connectGmail: () => ipcRenderer.invoke('wb:gmailConnect'),

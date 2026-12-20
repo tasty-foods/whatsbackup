@@ -14,7 +14,7 @@
 .find-glass { width: 21px; height: 21px; flex: none; color: var(--muted); }
 .find-box #find-q { flex: 1; min-width: 0; height: 44px; padding: 0 4px 0 6px; border: 0; outline: 0; box-shadow: none; background: none;
   color: var(--text); font: inherit; font-size: 17px; border-radius: 0; }
-.find-box #find-q::placeholder { color: var(--muted); opacity: .85; }
+.find-box #find-q::placeholder { color: var(--text-dim); opacity: 1; }
 .find-box #find-q::-webkit-search-cancel-button { display: none; }
 .find-tool { flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 9px;
   background: none; color: var(--muted); cursor: pointer; }

@@ -281,7 +281,8 @@ function sendsDocumentText() {
 }
 
 async function judgeSet(cfg, set) {
-  const recs = set.members.map((id) => store.get(id)).filter(Boolean);
+  const recs = set.members.map((id) => store.get(id))
+    .filter((rec) => rec && !rec.purged && !rec.hidden && !store.isHidden?.(rec.id));
   if (recs.length < 2) return { skipped: 'set no longer exists' };
   recs.sort((a, b) => a.ts - b.ts);
   const chatId = chatIdFor(recs[0]);

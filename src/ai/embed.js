@@ -39,8 +39,9 @@ function textFor(kind, refId, known = {}) {
     return [`${t.title} (${chatName(t.chatId)}, ${new Date(t.toTs).toISOString().slice(0, 7)})`, t.summary, t.keywords.join(' '), t.decisions.join(' ')].filter(Boolean).join('\n');
   }
   const rec = store.get(refId);
-  let label = rec ? labelOf(kind) : null;
-  if (!rec || !label) return null;
+  if (!rec || rec.purged || rec.hidden || store.isHidden?.(refId)) return null;
+  let label = labelOf(kind);
+  if (!label) return null;
   // A document's own words stay on this PC unless the owner allowed them to
   // be sent: the vector is made from its name, the facts and the file name.
   if (kind === 'document' && !('sendText' in known ? known.sendText : sendsDocumentText())) label = withoutBody(label);

@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/file-previews.css" />
   <link rel="stylesheet" href="/find.css" />
   <link rel="stylesheet" href="/keyphone.css" />
+  <link rel="stylesheet" href="/mcp.css" />
   <link rel="icon" type="image/svg+xml" href="/wb-monogram.svg" />
 </head>
 <body>
@@ -81,7 +82,7 @@
         <div class="kp-line">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><circle cx="8" cy="9" r="1.7"/><path d="m3 18 4-4 3 3 6-7 6 7"/></svg>
           <div><h3>Import photos into Library</h3>
-            <p>Import existing and new pictures from USB and Bluetooth backups. Your usual cloud copy and AI settings apply. SMS and other files stay on this PC.</p>
+            <p>Import existing and new pictures from USB and Bluetooth backups. Your usual cloud copy and AI settings apply. SMS and other files stay out of the Library.</p>
             <p id="kp-import-status" class="kp-feedback" role="status"></p>
           </div>
           <div class="kp-actions">
@@ -511,6 +512,15 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.7.0</p>
+      <div><h2>Use your archive in ChatGPT</h2>
+        <ul>
+          <li>Open <b>Settings → ChatGPT access</b> to connect your own private OpenAI tunnel. Access starts off. You can search messages, read transcripts and find imported Keyphone photos.</li>
+          <li>Choose whether ChatGPT can request changes. You approve each one on this PC. Private Keyphone backups have their own switch.</li>
+        </ul>
+      </div>
+    </article>
+    <article>
       <p class="release-version">Version 2.6.3</p>
       <div><h2>Keyphone photos in your Library</h2>
         <ul>
@@ -612,7 +622,7 @@
           <ul>
             <li><b>Your WhatsApp account.</b> This is an unofficial linked device. WhatsApp’s terms prohibit unofficial clients, and WhatsApp may limit or ban your account.</li>
             <li><b>Other people’s messages and media.</b> Your archive can include content from everyone you chat with. They haven’t agreed to these copies. Keep them private.</li>
-            <li><b>Where your data goes.</b> Your archive stays on this PC unless you choose cloud storage. WhatsBackUp has no account, hosted archive or telemetry. Optional AI is off. Before it sends photos, text or audio to your chosen provider, you must review and accept a separate data notice.</li>
+            <li><b>Where your data goes.</b> Your archive is stored on this PC. Cloud copies, AI analysis and ChatGPT access are separate choices. You decide whether to turn them on. WhatsBackUp has no hosted archive or telemetry.</li>
           </ul>
         </div>
         <label class="row toggle"><input type="checkbox" id="wz-consent" /><span class="switch"></span><span>I understand and want to set up my archive.</span></label>
@@ -685,11 +695,47 @@
         <button data-t="storage" role="tab" id="settab-storage" aria-controls="setpane-storage" aria-selected="false">Where</button>
         <button data-t="history" role="tab" id="settab-history" aria-controls="setpane-history" aria-selected="false">Import older</button>
         <button data-t="ai" role="tab" id="settab-ai" aria-controls="setpane-ai" aria-selected="false">AI &amp; search</button>
+        <button data-t="mcp" role="tab" id="settab-mcp" aria-controls="setpane-mcp" aria-selected="false" hidden>ChatGPT access</button>
         <button data-t="app" role="tab" id="settab-app" aria-controls="setpane-app" aria-selected="false">App</button>
         <button data-t="advanced" role="tab" id="settab-advanced" aria-controls="setpane-advanced" aria-selected="false">Advanced</button>
       </div>
 
       <div class="modal-body">
+
+        <div class="pane hidden" data-pane="mcp" role="tabpanel" id="setpane-mcp" aria-labelledby="settab-mcp">
+          <div class="sec">
+            <div class="mcp-heading">
+              <h3 class="sec-title">Use WhatsBackUp in ChatGPT</h3>
+              <strong id="mcp-state" role="status">Checking…</strong>
+            </div>
+            <p>ChatGPT can read messages, contacts, indexed documents, transcripts and Library previews, including imported Keyphone photos. This works independently of AI sorting.</p>
+            <p id="mcp-last" class="muted" hidden></p>
+            <p id="mcp-tunnel" hidden></p>
+            <p id="mcp-error" class="bad-text" role="alert" hidden></p>
+            <form id="mcp-form" autocomplete="off">
+              <div id="mcp-fields">
+                <p>Use a <a href="https://platform.openai.com/settings/organization/tunnels" target="_blank" rel="noreferrer">private OpenAI tunnel</a> linked to your ChatGPT workspace. Anyone with access to it can read this archive.</p>
+                <label for="mcp-id">Tunnel ID</label>
+                <input id="mcp-id" class="txt" placeholder="tunnel_…" maxlength="135" spellcheck="false" required />
+                <label for="mcp-key">Runtime API key</label>
+                <input id="mcp-key" class="txt" type="password" autocomplete="new-password" maxlength="1024" aria-describedby="mcp-help" required />
+                <p id="mcp-help" class="muted">Create a <a href="https://platform.openai.com/settings/organization/api-keys" target="_blank" rel="noreferrer">restricted key</a> with Tunnels Read and Use. Windows encrypts it on this PC.</p>
+                <label class="row toggle"><input type="checkbox" id="mcp-write" /><span class="switch"></span><span>Allow changes and paid AI tasks with my approval</span></label>
+                <label class="row toggle"><input type="checkbox" id="mcp-phone" /><span class="switch"></span><span>Include Keyphone backup counts and approve each SMS or file search</span></label>
+              </div>
+              <div class="row wrap">
+                <button type="submit" class="btn primary" id="mcp-connect">Start connection</button>
+                <button type="button" class="btn" id="mcp-edit" hidden>Edit access</button>
+                <button type="button" class="btn danger" id="mcp-disconnect" hidden>Disconnect</button>
+              </div>
+            </form>
+          </div>
+          <div class="sec">
+            <h3 class="sec-title">Finish in ChatGPT</h3>
+            <p>In <a href="https://chatgpt.com/plugins" target="_blank" rel="noreferrer">ChatGPT Plugins</a>, choose <b>+ → Add custom MCP server</b>. Name it <b>WhatsBackUp</b>. Choose <b>Tunnel</b>, select your private tunnel and choose <b>No authentication</b>. Only you should have access to this tunnel.</p>
+            <p>Try asking “Which photos did I import from Keyphone this week?”</p>
+          </div>
+        </div>
 
         <!-- Connection -->
         <div class="pane" data-pane="connection" role="tabpanel" id="setpane-connection" aria-labelledby="settab-connection">
@@ -805,7 +851,7 @@
 
           <div class="sec" id="kp-sec">
             <h3 class="sec-title">Keyphone</h3>
-            <p class="muted small">Import pictures from your KP1 backups over USB or Bluetooth. Existing and new photos use your Library’s cloud copy and AI settings. SMS and other files stay on this PC.</p>
+            <p class="muted small">Import pictures from your KP1 backups over USB or Bluetooth. Existing and new photos use your Library’s cloud copy and AI settings. This import excludes SMS and other files.</p>
             <p class="muted small" id="kp-source-status" role="status">Checking Keyphone…</p>
             <div class="row wrap">
               <button class="btn primary" data-kp-import disabled>Turn on photo import</button>
@@ -817,7 +863,7 @@
           </div>
           <div class="sec" id="cloud-sec">
             <h3 class="sec-title">Cloud folder</h3>
-            <p class="muted small">A second copy of your media. File sizes are checked here; check your cloud app to confirm uploads have finished. Message text stays on this PC.</p>
+            <p class="muted small">A second copy of your media. File sizes are checked here. Check your cloud app to confirm uploads have finished. Message backups have their own setting.</p>
             <div class="row"><span id="cloud-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="cloud-counts" class="muted small"></span></div>
             <div class="row wrap">
@@ -1020,8 +1066,8 @@
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseImages" /><span class="switch"></span><span>Photos: objects, colours, details and visible text</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseVideos" /><span class="switch"></span><span>Videos: sampled scenes with timestamps</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseDocuments" /><span class="switch"></span><span>Documents: PDF, Office and text files</span></label>
-            <label class="row toggle"><input type="checkbox" id="ai-send-document-text" aria-describedby="ai-send-document-text-note" /><span class="switch"></span><span>Also send the text of documents to the AI service (off: document text stays on this PC)</span></label>
-            <p class="muted small" id="ai-send-document-text-note">When this is on, up to 9,000 characters of each document go to your AI service, so it can give the document a title, a summary and a type. When it is off, documents are still read and searchable on this PC.</p>
+            <label class="row toggle"><input type="checkbox" id="ai-send-document-text" aria-describedby="ai-send-document-text-note" /><span class="switch"></span><span>Also send the text of documents to the AI service for sorting</span></label>
+            <p class="muted small" id="ai-send-document-text-note">When this is on, up to 9,000 characters of each document go to your AI service for sorting. Documents remain searchable on this PC either way. If you separately enable ChatGPT access, ChatGPT can read indexed text even when AI sorting is off.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiTranscribeAudio" /><span class="switch"></span><span>Voice notes and audio → transcripts you can read and search</span></label>
             <p class="muted small" id="ai-audio-note"></p>
             <p class="muted small" id="yiddish-tools-notice">With a saved key, WhatsBackUp sends voice notes to <a href="https://yiddish.tools/" target="_blank" rel="noopener noreferrer">Yiddish Tools</a> when it detects Yiddish or you choose it manually. The service saves audio and transcripts in your team’s library and uses your team’s plan or credits, separate from the monthly limit below. <a href="https://yiddish.tools/privacy" target="_blank" rel="noopener noreferrer">Training is on by default</a>. Your team admin can turn it off before you start.</p>
@@ -1167,6 +1213,7 @@
 <script src="/app.js"></script>
 <script src="/workspace.js"></script>
 <script src="/keyphone.js"></script>
+<script src="/mcp.js"></script>
 <script src="/file-actions.js"></script>
 <script src="/content-search.js"></script>
 <script src="/find.js"></script>

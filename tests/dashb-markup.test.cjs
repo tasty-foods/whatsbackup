@@ -57,7 +57,8 @@ test('the AI tab has the document-text switch, off by default, with plain wordin
   assert.doesNotMatch(box.attrs, /\bchecked\b/);
   const pane = html.slice(html.indexOf('data-pane="ai"'));
   assert.ok(pane.indexOf('id="ai-send-document-text"') > 0, 'switch sits in the AI pane');
-  assert.ok(html.includes('Also send the text of documents to the AI service (off: document text stays on this PC)'));
+  assert.ok(html.includes('Also send the text of documents to the AI service for sorting'));
+  assert.ok(html.includes('ChatGPT can read indexed text even when AI sorting is off.'));
   assert.ok(!/keep document processing entirely local/i.test(html), 'old promise is gone');
 });
 

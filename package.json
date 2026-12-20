@@ -1,7 +1,7 @@
 {
   "name": "whatsbackup",
   "productName": "WhatsBackUp",
-  "version": "2.6.3",
+  "version": "2.7.0",
   "private": true,
   "description": "Back up WhatsApp and Keyphone on Windows, browse your pictures and import media from ChatGPT, Gemini and Google Photos.",
   "author": {
@@ -10,15 +10,18 @@
   },
   "main": "electron/main.js",
   "scripts": {
-    "prestart": "npm run icons",
+    "prestart": "npm run icons && npm run fetch-tunnel",
     "build:keyphone": "powershell.exe -NoProfile -NonInteractive -File native/keyphone/build.ps1",
     "test:keyphone": "powershell.exe -NoProfile -NonInteractive -File native/keyphone/build.ps1 -Test",
+    "test:mcp": "node --test tests/mcp-*.test.cjs",
+    "test:mcp:windows": "npm run fetch-tunnel && npm run build:keyphone && node tests/mcp-tunnel-smoke.cjs && node tests/mcp-desktop-smoke.cjs",
     "start": "electron .",
     "server": "node tools/dev-server.js",
     "icons": "node tools/make-icons.js",
     "og": "node tools/make-og.js",
     "fetch-chrome": "node tools/fetch-chrome.js",
-    "prepack": "npm run build:keyphone && npm run icons && npm run fetch-chrome",
+    "fetch-tunnel": "node tools/fetch-tunnel.cjs",
+    "prepack": "npm run build:keyphone && npm run icons && npm run fetch-chrome && npm run fetch-tunnel",
     "dist": "npm test && npm run prepack && electron-builder --win --publish never && npm run verify-release",
     "release": "npm test && npm run prepack && electron-builder --win --publish always",
     "verify-release": "node tools/verify-desktop-release.cjs",
@@ -27,6 +30,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ajv": "8.20.0",
     "archiver": "^7.0.1",
     "electron-updater": "^6.8.9",
     "express": "^4.21.2",
@@ -62,6 +67,17 @@
       "!node_modules/**/{test,__tests__,docs,example,examples}/**"
     ],
     "extraResources": [
+      {
+        "from": "build/mcp-runtime",
+        "to": "mcp-runtime",
+        "filter": [
+          "tunnel-client-runtime.exe",
+          "LICENSE",
+          "NOTICE",
+          "*-licenses.txt",
+          "*.spdx.json"
+        ]
+      },
       {
         "from": "build/chromium",
         "to": "chromium"

@@ -66,6 +66,10 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
       // Replies to what the engine asked the shell for (resized pictures,
       // video frames, fingerprints) are matched up by id in src/shell.js.
       if (require('./shell').accept(msg)) return;
+      if (msg?.type === 'mcp-start' || msg?.type === 'mcp-stop') {
+        void require('./mcp/engine').configure(msg, cfg.PORT);
+        return;
+      }
       if(msg?.type==='prepare-stop'){prepareStop().then(()=>{try{process.parentPort.postMessage({type:'prepared-stop'});}catch(_){}});return;}
       if(msg?.type==='gmail-secret'){gmail.setClientSecret(msg.secret||'');photosPicker.setClientSecret(msg.secret||'');}
       if (msg?.type === 'yiddish-tools-key') require('./ai').setYiddishToolsKey(msg.key || '');
@@ -171,6 +175,7 @@ server.on('error', (err) => {
 // stop the imports, then close the message database. Parts that are not loaded
 // are left alone; a part without shutdown() is skipped.
 function prepareStop() {
+  require('./mcp/engine').stop();
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
   const parts = [() => gmail.shutdown(), () => photosPicker.shutdown()];
   for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer']) {
