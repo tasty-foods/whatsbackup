@@ -83,7 +83,7 @@ window.Connections = (() => {
   }
 
   function setupGmail() {
-    const cloud = $('cloud-sec'); if (!cloud) return;
+    const cloud = $('kp-sec') || $('cloud-sec'); if (!cloud) return;
     const host = document.createElement('section'); host.id = 'gmail-sec'; host.className = 'sec'; host.setAttribute('aria-label', 'Gmail attachment import');
     host.innerHTML = `<h3 class="sec-title">Gmail attachments</h3>
       <p class="muted small">Find attachments in Gmail and save their original files in this archive, with sender, subject and date. Google’s read-only Gmail permission lets this app read mail. It cannot send, change or delete messages.</p>
@@ -238,8 +238,19 @@ window.Connections = (() => {
   function stop() { active = false; clearInterval(timer); timer = null; if ($('gmail-client-secret')) $('gmail-client-secret').value = ''; }
   setupPhotos(); setupGmail();
   const shortcuts=document.createElement('nav');shortcuts.className='source-shortcuts row wrap';shortcuts.setAttribute('aria-label','Jump to a source');
-  for(const [name,id]of [['WhatsApp','conn-status'],['ChatGPT','cgpt-status'],['Gemini','gem-status'],['Google Photos','gp-sec'],['Gmail','gmail-sec'],['Cloud folder','cloud-sec']]){
-    const button=document.createElement('button');button.type='button';button.className='btn small';button.textContent=name;button.onclick=()=>{const target=$(id);(target?.closest('.sec')||target)?.scrollIntoView({block:'start',behavior:'auto'});};shortcuts.append(button);
+  for(const [name,id]of [['WhatsApp','conn-status'],['ChatGPT','cgpt-status'],['Gemini','gem-status'],['Google Photos','gp-sec'],['Gmail','gmail-sec'],['Keyphone','kp-sec'],['Cloud folder','cloud-sec']]){
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn small';
+    button.textContent = name;
+    button.onclick = () => {
+      const target = $(id)?.closest('.sec') || $(id);
+      if (!target) return;
+      // The sticky source buttons can wrap on smaller windows.
+      target.style.scrollMarginTop = (shortcuts.offsetHeight + 10) + 'px';
+      target.scrollIntoView({ block: 'start', behavior: 'auto' });
+    };
+    shortcuts.append(button);
   }
   document.querySelector('[data-pane="connection"]')?.prepend(shortcuts);
   if (typeof SourceCards !== 'undefined') SourceCards.push({ start, stop, refresh });

@@ -84,7 +84,18 @@ const DashPure = (() => {
     return problem && problem.kind === dismissedKind ? dismissedKind : null;
   }
 
-  return { sameRecord, diffCatalog, labelSignature, captureProblem, keepDismissed };
+  // A 2.6.2 preview is read directly from the phone backup. Once imported,
+  // the matching archive record takes its place and has normal file actions.
+  function isKeyphonePreview(row) {
+    return row.source === 'keyphone' && (row.localPreview === true || row.id.startsWith('keyphone-'));
+  }
+  function withKeyphonePreviews(archive, previews) {
+    if (!previews.length) return archive;
+    const imported = new Set(archive.filter(r => r.source === 'keyphone').map(r => r.id));
+    return archive.concat(previews.filter(row => !imported.has(row.id.replace(/^keyphone-/, 'kp_'))));
+  }
+
+  return { sameRecord, diffCatalog, labelSignature, captureProblem, keepDismissed, isKeyphonePreview, withKeyphonePreviews };
 })();
 /* dash-pure:end */
 
@@ -163,7 +174,7 @@ const SOURCES = [
 ];
 const srcOf = (r) => r.source || 'whatsapp';
 let allItems = [];         // full list, newest first
-let keyphonePhotos = [], keyphoneRevision = '', keyphoneBusy = false;
+let keyphonePhotos = [], keyphoneRevision = '', keyphonePending = null;
 // Filter state lives up here with the rest: render() runs during the first
 // load, long before the bottom of this file has executed, and a const declared
 // down there is still in its dead zone when the first render reaches it.
@@ -236,7 +247,7 @@ const KIND_LABEL = { voice: 'Voice note', audio: 'Audio', document: 'Document', 
 // Reuse a title until either the record or its saved description changes.
 const libraryTitles = new WeakMap();
 function libraryTitle(record) {
-  if (record.source === 'keyphone') return record.filename;
+  if (DashPure.isKeyphonePreview(record)) return record.filename;
   const row = AI.labelFor(record.id);
   const cached = libraryTitles.get(record);
   if (cached && cached.row === row) return cached.title;
@@ -425,7 +436,11 @@ function render(all) {
   // the loading line (or the could-not-load box) stays instead.
   const none = filteredCache.length === 0 && listLoaded;
   if (listLoaded) els.empty.classList.toggle('hidden', !none);
-  if (none) {
+  if (none && F.source === 'keyphone' && !allItems.some(r => srcOf(r) === 'keyphone')) {
+    els.empty.innerHTML = emptyStateHtml('No Keyphone photos yet',
+      'Import photos from your KP1 backups over USB or Bluetooth.',
+      [{ text: 'Open Keyphone', attrs: 'data-source-action="keyphone"' }]);
+  } else if (none) {
     els.empty.innerHTML = allItems.length
       ? emptyStateHtml('Nothing matches', 'No saved file fits these filters.', [{ text: 'Clear all filters', attrs: 'id="empty-clear"' }])
       : emptyStateHtml('Your library is empty', 'Photos, videos and files appear here as soon as a source saves them.',
@@ -486,6 +501,11 @@ function refreshRender(all) { renderKeepingPlace(all); }
 // Answers true when the gallery had to be rebuilt after all.
 function prependNew(items) {
   if (F.sort !== 'new') { renderKeepingPlace(allItems); return true; }
+  // Replace the setup prompt even if an active search hides the first import.
+  if (!filteredCache.length && F.source === 'keyphone' && items.some(r => r.source === 'keyphone')) {
+    renderKeepingPlace(allItems);
+    return true;
+  }
   const matching = sortRecords(items.filter(matchesFilter));
   if (!matching.length) { updateFilterCount(); window.Workspace?.onRender(); return false; }
   if (!filteredCache.length || LibraryOrder.compare('new')(matching[matching.length - 1], filteredCache[0]) >= 0) {
@@ -563,7 +583,7 @@ function showCurrent(resumePage) {
   };
   els.lbStage.appendChild(el);
   const sizeKb = r.size ? (r.size / 1024).toFixed(0) + ' KB' : '';
-  if (r.source === 'keyphone') {
+  if (DashPure.isKeyphonePreview(r)) {
     // This is a view into a separate backup. The archive's file actions,
     // cloud status, AI labels and status queue do not apply to it.
     els.lbMeta.innerHTML = `<span class="m-chat">${escapeHtml(r.filename)}</span>
@@ -803,10 +823,13 @@ async function readState() {
     els.sub.title = s.lastError || '';
     // Imports can add older files or change records without changing the count.
     // The revision avoids rescanning and parsing the same archive while idle.
-    const haveTotal = Number.isInteger(s.counts?.total);
-    const haveNow = (haveTotal ? allItems.length : allItems.filter((r) => r.kind === 'image' || r.kind === 'video').length) - keyphonePhotos.length;
-    const wantNow = haveTotal ? s.counts.total : (s.counts?.images || 0) + (s.counts?.videos || 0);
-    const changed = s.catalogRevision ? s.catalogRevision !== archiveRevision : s.counts && wantNow !== haveNow;
+    let changed = s.catalogRevision && s.catalogRevision !== archiveRevision;
+    if (!s.catalogRevision && s.counts) {
+      const haveTotal = Number.isInteger(s.counts.total);
+      const archive = keyphonePhotos.length ? allItems.filter(r => !DashPure.isKeyphonePreview(r)) : allItems;
+      const haveNow = haveTotal ? archive.length : archive.filter(r => r.kind === 'image' || r.kind === 'video').length;
+      changed = haveNow !== (haveTotal ? s.counts.total : (s.counts.images || 0) + (s.counts.videos || 0));
+    }
     // A refresh that had to fetch everything or rebuild the gallery is not
     // repeated straight away: during an import the library changes every few
     // seconds, and the next look picks up all of it in one go.
@@ -844,26 +867,37 @@ async function readState() {
   return lastStateSeen;
 }
 
-// Overlay local photos separately from the archive's incremental revision.
-// Refresh the open window when Keyphone saves a file or disables sharing.
-async function refreshKeyphone() {
-  if (keyphoneBusy || !listLoaded) return;
-  keyphoneBusy = true;
+// The local preview and the archive have independent revisions. Keep a
+// selected Keyphone filter even if both are empty or previews are turned off.
+function applyWithPreviews(archive) {
+  const rows = DashPure.withKeyphonePreviews(archive, keyphonePhotos);
+  if (lbId?.startsWith('keyphone-') && !rows.some(photo => photo.id === lbId)) closeLightbox();
+  return applyFullList(rows);
+}
+function refreshKeyphone() {
+  if (!listLoaded) return;
+  return keyphonePending ||= readKeyphonePhotos().finally(() => { keyphonePending = null; });
+}
+async function readKeyphonePhotos() {
   try {
     const data = await requestJson('/api/keyphone/photos?after=' + encodeURIComponent(keyphoneRevision));
     if (!Array.isArray(data.items)) return;
     keyphoneRevision = data.revision;
     if (!data.items.length && !keyphonePhotos.length) return;
     keyphonePhotos = data.items;
-    if (lbId?.startsWith('keyphone-') && !keyphonePhotos.some(photo => photo.id === lbId)) closeLightbox();
-    // Keep the selected source even if sharing was turned off. A private
-    // Keyphone view must never fall back to showing another source's photos.
-    applyFullList(allItems.filter(item => item.source !== 'keyphone').concat(keyphonePhotos));
+    applyWithPreviews(allItems.filter(item => !DashPure.isKeyphonePreview(item)));
     renderSourceBar();
     if (currentView === 'overview') Overview.render();
   } catch { /* A local folder check must not block the rest of the library. */ }
-  finally { keyphoneBusy = false; }
 }
+window.refreshKeyphoneLibrary = async function () {
+  // An active poll may have started before the import finished.
+  await Promise.all([loadingItems?.promise, keyphonePending]);
+  await loadItems(true);
+  await refreshKeyphone();
+  renderSourceBar();
+  Backup.refresh().catch(() => {});
+};
 
 function loadItems(initial) {
   if (loadingItems?.initial || (loadingItems && !initial)) return loadingItems.promise;
@@ -889,8 +923,13 @@ async function readItems() {
       const known = new Set(allItems.map((r) => r.id));
       const fresh = (reply && Array.isArray(reply.added) ? reply.added : []).filter((r) => !known.has(r.id));
       if (!fresh.length) return;
-      allItems = fresh.concat(allItems);
-      if (prependNew(fresh)) lastHeavyRefresh = Date.now();
+      if (keyphonePhotos.length && fresh.some(r => r.source === 'keyphone')) {
+        applyWithPreviews(fresh.concat(allItems.filter(r => !DashPure.isKeyphonePreview(r))));
+        lastHeavyRefresh = Date.now();
+      } else {
+        allItems = fresh.concat(allItems);
+        if (prependNew(fresh)) lastHeavyRefresh = Date.now();
+      }
       renderSourceBar();
       if (currentView === 'overview') Overview.renderRecent?.();
       return;
@@ -898,7 +937,7 @@ async function readItems() {
     archiveRevision = revision;
     if (first) { listLoaded = true; render(reply); refreshKeyphone(); return; }
     lastHeavyRefresh = Date.now();
-    if (applyFullList(reply.concat(keyphonePhotos))) {
+    if (applyWithPreviews(reply)) {
       renderSourceBar();
       if (currentView === 'overview') Overview.renderRecent?.();
     }
@@ -1120,6 +1159,7 @@ async function fillSourceWhere() {
   const c = document.getElementById('cgpt-where'); if (c) c.innerHTML = line('chatgpt');
   const g = document.getElementById('gem-where'); if (g) g.innerHTML = line('gemini');
   const gp = document.getElementById('gp-where'); if (gp) gp.innerHTML = line('googlephotos');
+  const kp = document.getElementById('kp-where'); if (kp) kp.innerHTML = line('keyphone');
   return s;
 }
 /* ---------- Clean up ------------------------------------------------------
@@ -1596,6 +1636,7 @@ async function loadStorage() {
     S.storage.innerHTML = [
       ['Images', `${fmtBytes(s.images.bytes)} · ${s.images.files} files`],
       per('whatsapp', '   from WhatsApp'), per('chatgpt', '   from ChatGPT'), per('gemini', '   from Gemini'),
+      per('keyphone', 'Keyphone photos'),
       ['Videos', `${fmtBytes(s.videos.bytes)} · ${s.videos.files} files${s.videos.cloud ? ' (cloud folder)' : ''}`],
       per('googlephotos', 'Google Photos (photos and videos)'),
       per('gmail','Gmail attachments'),
@@ -3697,21 +3738,16 @@ function openQuickPlay(startId) {
    what order to read them in. Kept in one object so matchesFilter has a single
    place to look and the Clear button is one assignment. */
 
-// Which sources have anything to show. WhatsApp and ChatGPT are always
-// offered; Gemini appears the moment its first picture arrives.
-function visibleSources() {
-  const have = new Set(allItems.map(srcOf));
-  return SOURCES.filter(source => source.id !== 'keyphone' || have.has(source.id) || F.source === source.id);
-}
+// Show every source, including ones that have not imported anything yet.
 function renderSourceBar() {
   const counts = {};
   for (const r of allItems) counts[srcOf(r)] = (counts[srcOf(r)] || 0) + 1;
   const btn = (id, label, n) => '<button data-source="' + id + '"' + ((F.source || '') === id ? ' class="active"' : '') + '>' + escapeHtml(label) + '<span class="n">' + n + '</span></button>';
-  const html = btn('', 'All', allItems.length) + visibleSources().map((s) => btn(s.id, s.glyph + ' ' + s.label, counts[s.id] || 0)).join('');
+  const html = btn('', 'All', allItems.length) + SOURCES.map((s) => btn(s.id, s.glyph + ' ' + s.label, counts[s.id] || 0)).join('');
   const overview = fEl('ov-sources');
   if (overview) overview.innerHTML = html;
   const select = fEl('library-source');
-  select.innerHTML = '<option value="">All sources</option>' + visibleSources().map(source =>
+  select.innerHTML = '<option value="">All sources</option>' + SOURCES.map(source =>
     '<option value="' + source.id + '">' + source.label + ' (' + (counts[source.id] || 0) + ')</option>').join('');
   select.value = F.source;
 }
@@ -3764,8 +3800,14 @@ function renderActiveBar() {
   bar.innerHTML = chips.join('')
     + '<button class="chip clear" data-clear="*">Clear filters</button>';
 }
-function clearAll() {
-  Object.assign(F, { q: '', contentScope: 'all', source: '', kind: '', fileType:'', exact: '', dir: '', album: '', project: '', tag: '', backup: '', from: '', to: '', favorite: false });
+function clearAll() { resetLibraryFilters(''); }
+window.openKeyphoneLibrary = function () {
+  resetLibraryFilters('keyphone');
+  setView('media');
+  return window.refreshKeyphoneLibrary();
+};
+function resetLibraryFilters(source) {
+  Object.assign(F, { q: '', contentScope: 'all', source, kind: '', fileType:'', exact: '', dir: '', album: '', project: '', tag: '', backup: '', from: '', to: '', favorite: false });
   if(fEl('document-type'))fEl('document-type').value='';
   if (fEl('content-scope')) fEl('content-scope').value = 'all';
   if (window.ContentSearch) window.ContentSearch.query('');
@@ -3804,7 +3846,7 @@ function matchesAdvanced(r) {
   if (F.exact && r.kind !== F.exact) return false;
   if (F.backup && typeof Backup !== 'undefined' && Backup.configured()) {
     // The cloud pill and both backup filters describe the writable archive.
-    if (r.source === 'keyphone') return false;
+    if (DashPure.isKeyphonePreview(r)) return false;
     const local = Backup.onlyHere().has(r.id);
     if (F.backup === 'local' ? !local : local) return false;
   }
@@ -5345,17 +5387,28 @@ const SourceOverview = (() => {
     if (s.linked && !s.busy) detail += s.enabled ? ' Scheduled every ' + s.scanHours + ' hours.' : ' Manual imports.';
     return card(name, status, detail, 'connection', tone);
   }
+  function keyphoneCard(s) {
+    if (!s) return card('Keyphone', 'Unavailable', 'Open Keyphone to check your KP1 backup.', 'keyphone', 'warn');
+    if (!s.available) return card('Keyphone', 'Windows app required', 'Open the installed Windows app to import KP1 photos.', 'keyphone');
+    if (!s.enabled) return card('Keyphone', 'Import off', 'Import photos from USB and Bluetooth backups into your Library.', 'keyphone');
+    if (s.running) return card('Keyphone', 'Importing', 'Adding photos from your KP1 backups to the Library.', 'keyphone');
+    if (s.failed) return card('Keyphone', 'Import incomplete', 'Open Keyphone to retry the photos that could not be imported.', 'keyphone', 'warn');
+    const detail = s.lastCheck ? 'Last checked ' + ago(s.lastCheck) + '.' : 'New photos from your KP1 backups go into the Library.';
+    return card('Keyphone', 'Auto import on', detail, 'keyphone', 'ok');
+  }
   async function refresh() {
     if (running || document.hidden || currentView !== 'overview' || !connections.open) return;
     running = true;
     try {
-      const [wa, cg, gm, gp, mail] = await Promise.all([stateReading || Promise.resolve(lastStateSeen), ...['/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state'].map((url) => requestJson(url).catch(() => null))]);
+      const urls = ['/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state', '/api/keyphone/import'];
+      const [wa, cg, gm, gp, mail, kp] = await Promise.all([stateReading || Promise.resolve(lastStateSeen), ...urls.map((url) => requestJson(url).catch(() => null))]);
       const ready = wa && wa.status === 'ready';
       const broken = wa && wa.health && !wa.health.ok;
       update(root, card('WhatsApp', !wa ? 'Unavailable' : broken ? 'Needs attention' : ready ? 'Capturing' : wa.status === 'qr' ? 'Scan QR code' : 'Not connected',
         !wa ? 'The capture engine is unavailable. Check the app or try again.' : broken ? 'Downloads are failing. Open Sources to check the connection.' : ready ? 'New messages and selected media are saved while this app runs.' : 'Link your phone to start saving WhatsApp messages and media.', !wa ? 'app' : ready || broken ? 'connection' : 'link', ready && !broken ? 'ok' : 'warn') + source('ChatGPT', cg) + source('Gemini', gm) + (gp ? card('Google Photos',gp.busy?'Importing':'Export import','Import a Google Takeout folder with original photos and videos. Browser connection remains experimental.','connection',gp.busy?'warn':'') : source('Google Photos', null))
         // A source that did not answer is shown as unavailable, not as one still to set up.
-        + (mail ? card('Gmail',mail.linked?'Connected':mail.configured?'Connect account':'Setup needed',mail.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail.linked?'ok':'warn') : source('Gmail', null)));
+        + (mail ? card('Gmail',mail.linked?'Connected':mail.configured?'Connect account':'Setup needed',mail.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail.linked?'ok':'warn') : source('Gmail', null))
+        + keyphoneCard(kp));
     } finally { running = false; }
   }
   function noteState(wa) {
@@ -5377,7 +5430,17 @@ const SourceOverview = (() => {
   document.addEventListener('click', (e) => {
     const button = e.target.closest('[data-source-action]'); if (!button) return;
     const action = button.dataset.sourceAction;
-    if (action === 'link' || action === 'gallery') { setView('media'); if (action === 'link') $('link').scrollIntoView({ block: 'center' }); }
+    if (action === 'keyphone') {
+      if (window.desktop?.keyphone) setView('keyphone');
+      else {
+        openSettingsTab('connection');
+        requestAnimationFrame(() => {
+          const section = $('kp-sec');
+          section?.querySelector('button:enabled:not([hidden])')?.focus({ preventScroll: true });
+          section?.scrollIntoView({ block: 'center' });
+        });
+      }
+    } else if (action === 'link' || action === 'gallery') { setView('media'); if (action === 'link') $('link').scrollIntoView({ block: 'center' }); }
     else openSettingsTab(action);
   });
   connections.addEventListener('toggle', refresh);

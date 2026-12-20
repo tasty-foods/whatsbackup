@@ -1,5 +1,7 @@
 # WhatsBackUp
 
+Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & imports**. Turn on photo import to include existing and new KP1 pictures in search, favourites, exports, cloud copies and any AI analysis you have enabled. SMS and other phone files stay local.
+
 Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. SMS and file search stay local to the Keyphone view. See [Keyphone setup and migration](INSTALL.md#keyphone-on-windows).
 
 Version 2.6.0 opens on **Ask anything**, which replaces Search & ask. One box

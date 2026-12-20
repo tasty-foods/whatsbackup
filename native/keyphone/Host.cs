@@ -9,8 +9,8 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("WhatsBackUp device support")]
 [assembly: AssemblyProduct("WhatsBackUp")]
-[assembly: AssemblyVersion("2.6.2.0")]
-[assembly: AssemblyFileVersion("2.6.2.0")]
+[assembly: AssemblyVersion("2.6.3.0")]
+[assembly: AssemblyFileVersion("2.6.3.0")]
 
 namespace Keyphone
 {

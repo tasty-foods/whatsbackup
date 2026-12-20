@@ -1,7 +1,7 @@
 'use strict';
 
-// A read-only view over the Keyphone app's local backup. Nothing enters
-// store.js, so no mirroring, AI, cleanup or status jobs can pick these up.
+// The original local preview remains private. A separate opt-in lets
+// keyphone-import copy validated images into the regular archive.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -60,7 +60,7 @@ async function enabled(root) {
   } catch { return false; }
 }
 
-async function* candidates(dir, recursive, depth = 0) {
+async function* candidates(dir, recursive, depth = 0, onError) {
   try {
     if (depth > 96 || !await plainDirectory(dir)) return;
     const children = await fs.readdir(dir, { withFileTypes: true });
@@ -69,13 +69,25 @@ async function* candidates(dir, recursive, depth = 0) {
       const file = path.join(dir, item.name);
       if (recursive && item.isDirectory()) {
         if (path.basename(dir).toLowerCase() === 'android' && /^(data|obb)$/i.test(item.name)) continue;
-        yield* candidates(file, true, depth + 1);
+        yield* candidates(file, true, depth + 1, onError);
       } else if (item.isFile() && TYPES.has(path.extname(item.name).toLowerCase())) yield file;
     }
-  } catch { /* The app may not have created both folders yet. */ }
+  } catch (error) {
+    if (error.code !== 'ENOENT') onError?.();
+  }
 }
 
-function createPhotos(root) {
+async function inspect(root, file, info) {
+  if (!info.isFile() || info.nlink !== 1 || !info.size || info.size > MAX_IMAGE) return null;
+  const bytes = await readChecked(root, file, stamp(info));
+  if (!bytes) return null;
+  const format = TYPES.get(path.extname(file).toLowerCase());
+  const meta = await require('sharp')(bytes).metadata().catch(() => null);
+  if (!meta?.width || !meta.height || !format || meta.format !== format) return null;
+  return { bytes, digest: hash(bytes), type: format === 'heif' ? 'image/avif' : 'image/' + format };
+}
+
+function createPhotos(root, archived = () => false) {
   let catalog = new Map(), cached = new Map(), pending;
 
   async function scan() {
@@ -89,20 +101,17 @@ function createPhotos(root) {
             const signature = stamp(info);
             let entry = cached.get(file);
             if (entry?.signature !== signature) {
-              const bytes = await readChecked(root, file, signature);
-              if (!bytes) continue;
-              const format = TYPES.get(path.extname(file).toLowerCase());
-              const meta = await require('sharp')(bytes).metadata();
-              if (!meta.width || !meta.height || meta.format !== format) continue;
-              const id = 'keyphone-' + hash(bytes);
+              const photo = await inspect(root, file, info);
+              if (!photo) continue;
+              const id = 'keyphone-' + photo.digest;
               const row = {
-                id, source: 'keyphone', kind: 'image', chat: 'Keyphone', filename: path.basename(file),
+                id, source: 'keyphone', localPreview: true, kind: 'image', chat: 'Keyphone', filename: path.basename(file),
                 ts: Math.trunc(info.mtimeMs), size: info.size, serve: '/api/keyphone/photos/' + id,
               };
-              entry = { file, signature, row, type: format === 'heif' ? 'image/avif' : 'image/' + format };
+              entry = { file, signature, row, type: photo.type, archiveId: 'kp_' + photo.digest };
             }
             files.set(file, entry);
-            if (!next.has(entry.row.id)) next.set(entry.row.id, entry);
+            if (!archived(entry.archiveId) && !next.has(entry.row.id)) next.set(entry.row.id, entry);
           } catch { /* Ignore non-images and incomplete transfers, and retry next time. */ }
         }
       }
@@ -132,7 +141,7 @@ function createPhotos(root) {
     if (!allow(req, res)) return;
     try {
       const entry = catalog.get(req.params.id);
-      if (!entry || !await enabled(root)) return res.status(404).end();
+      if (!entry || archived(entry.archiveId) || !await enabled(root)) return res.status(404).end();
       let bytes = await readChecked(root, entry.file, entry.signature);
       if (!bytes || 'keyphone-' + hash(bytes) !== entry.row.id) return res.status(404).end();
       if (thumbnail) {
@@ -147,4 +156,7 @@ function createPhotos(root) {
   return { list, image };
 }
 
-module.exports = { ...createPhotos(installedRoot()), createPhotos };
+module.exports = {
+  ...createPhotos(installedRoot(), id => require('./store').has(id)), createPhotos,
+  installedRoot, candidates, plainDirectory, stamp, inspect, hash,
+};

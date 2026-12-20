@@ -33,7 +33,7 @@ const ContentNaming = (() => {
     ['Equipment', /\b(?:equipment|machinery|machines?|repair|reparatie)\b/i],
   ];
   const genericName = /^(?:(?:img|image|dscn?|pxl|vid|mvimg|ptt|aud|dcim|wp|wa|pic|scan(?:ned document)?|camscanner|photo|video|audio|voice(?: note)?|recording|screenshot|screen shot|whatsapp (?:image|video|audio|document)|doc(?:ument)?|file|attachment|download|untitled|signal)(?:[- _().\d]|at|wa|burst|edited|hdr|mp|original|e)*|[0-9a-f]{12,}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\d _.-]+)$/i;
-  const generatedArchive = /^\d{8}[-\d]+__(?:in|out|googlephotos|googlephotos-picker|gmail|chatgpt|gemini)__/i;
+  const generatedArchive = /^\d{8}[-\d]+__(?:in|out|googlephotos|googlephotos-picker|gmail|chatgpt|gemini|keyphone)__/i;
   const blandText = /^(?:other|unknown|unsorted|miscellaneous|none|unreadable|no (?:speech could be made out|readable text|description available)\b.*|media omitted|image omitted|video omitted|audio omitted|document omitted)$/i;
 
   function text(value) {

@@ -80,8 +80,19 @@
         </div>
         <div class="kp-line">
           <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><circle cx="8" cy="9" r="1.7"/><path d="m3 18 4-4 3 3 6-7 6 7"/></svg>
-          <div><h3>Show photos in Library</h3><p>View Keyphone pictures alongside your other photos. They stay on this PC and are excluded from cloud copies and AI.</p></div>
-          <button class="kp-switch" data-kp="whatsbackup" role="switch" aria-label="Show Keyphone photos in Library" aria-checked="false"><span>Off</span></button>
+          <div><h3>Import photos into Library</h3>
+            <p>Import existing and new pictures from USB and Bluetooth backups. Your usual cloud copy and AI settings apply. SMS and other files stay on this PC.</p>
+            <p id="kp-import-status" class="kp-feedback" role="status"></p>
+          </div>
+          <div class="kp-actions">
+            <button class="btn" data-kp-check hidden>Check now</button>
+            <button class="kp-switch" data-kp-import role="switch" aria-label="Automatically import Keyphone photos" aria-checked="false" disabled>Auto <span>Off</span></button>
+          </div>
+        </div>
+        <div class="kp-line" id="kp-preview" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+          <div><h3>Local preview only</h3><p>Show unimported photos in Library without cloud copies or AI. Previously imported photos keep their usual settings.</p></div>
+          <button class="kp-switch" data-kp="whatsbackup" role="switch" aria-label="Preview Keyphone photos on this PC only" aria-checked="false"><span>Off</span></button>
         </div>
       </div>
       <div id="kp-private" hidden>
@@ -500,6 +511,15 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.6.3</p>
+      <div><h2>Keyphone photos in your Library</h2>
+        <ul>
+          <li>Choose <b>Keyphone</b> in the Library source menu. Turn on photo import under <b>Sources &amp; imports</b> to add existing and new pictures from KP1 backups.</li>
+          <li>Search, favourite and export these photos like any other. Your cloud copy and AI settings apply. SMS and other Keyphone files stay local.</li>
+        </ul>
+      </div>
+    </article>
+    <article>
       <p class="release-version">Version 2.6.2</p>
       <div><h2>Keyphone backups on Windows</h2>
         <ul>
@@ -783,6 +803,18 @@
             </div>
           </div>
 
+          <div class="sec" id="kp-sec">
+            <h3 class="sec-title">Keyphone</h3>
+            <p class="muted small">Import pictures from your KP1 backups over USB or Bluetooth. Existing and new photos use your Library’s cloud copy and AI settings. SMS and other files stay on this PC.</p>
+            <p class="muted small" id="kp-source-status" role="status">Checking Keyphone…</p>
+            <div class="row wrap">
+              <button class="btn primary" data-kp-import disabled>Turn on photo import</button>
+              <button class="btn" data-kp-check hidden>Check now</button>
+              <button class="btn" id="kp-source-library">View in Library</button>
+              <button class="btn" id="kp-source-device" hidden>Phone settings</button>
+            </div>
+            <p class="muted small" id="kp-where"></p>
+          </div>
           <div class="sec" id="cloud-sec">
             <h3 class="sec-title">Cloud folder</h3>
             <p class="muted small">A second copy of your media. File sizes are checked here; check your cloud app to confirm uploads have finished. Message text stays on this PC.</p>

@@ -25,6 +25,8 @@ const DEFAULTS = {
   cloudRoot: '',
   cloudLayout: 'content',
   mirrorImages: false,
+  // Independent from the legacy Windows-only preview, which never allowed uploads.
+  keyphoneImport: false,
 
   // What to capture
   captureImages: true,

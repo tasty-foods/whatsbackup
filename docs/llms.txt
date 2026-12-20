@@ -5,13 +5,13 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.6.2
+- Version covered here: 2.6.3
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
 ## Archive and imports
 
-- Optional Keyphone support backs up new and changed KP1 files in USB File transfer mode, saves SMS over Bluetooth and receives files shared over Bluetooth. Showing photos in the Library is optional. Keyphone backups stay on the PC.
+- Optional Keyphone support backs up new and changed KP1 files in USB File transfer mode, saves SMS over Bluetooth and receives files shared over Bluetooth. Optional photo import adds existing and new pictures to the Library with normal cloud and AI settings. Select Keyphone in the Library source list. Local previews, SMS and other Keyphone files stay on the PC.
 - Link WhatsApp with the phone's Linked devices menu. Capture new messages and selected media while the app is running. Request older history still available to the linked device. The app creates a desktop archive. Use WhatsApp's supported phone backup or transfer tools for restoring chats to a phone.
 - Connect Gmail with read-only permission to import attachments. Optional searches and schedules narrow the import.
 - Google Photos has three import paths. The official Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline and can run on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Automatic imports can retry after a failed attempt.

@@ -10,17 +10,18 @@ WhatsBackUp saves WhatsApp messages and media on Windows. It can also import ima
 
 ## Keyphone on Windows
 
-The 2.6.2 Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
+The 2.6.3 Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
 
 - **USB backup**. Connect your KP1 with a data cable, unlock it and choose **File transfer (MTP)**. Turn on **Automatic USB backup**. WhatsBackUp remembers the linked device. The phone may need File transfer selected again on each connection. The first backup saves all exposed files. Later checks compare the contents and keep new and changed files, including earlier versions. Wait until the check finishes before disconnecting.
 - **SMS**. Pair your KP1 in Windows Bluetooth settings and choose **Connect KP1**. Choose **Back up SMS** and allow message access on your phone. Automatic SMS backup is optional and checks every two minutes. Open **SMS** to search and expand individual texts. Leaving this view hides the message list.
 - **Bluetooth files**. Choose **Receive files** and then share selected files from your phone over Bluetooth. Turn receiving off when you finish.
-- **Pictures and files**. Turn on **Show photos in Library** and select Keyphone in the Library source filter. The gallery groups identical copies and excludes thumbnail caches. Open **All files** to search all backup copies and open their USB or Bluetooth folders.
+- **Photo import**. Open **Sources & imports → Keyphone → Turn on photo import** or use **Keyphone → Import photos into Library**. This saves copies of existing and new pictures from the USB and Bluetooth backups. The app checks about every 20 seconds while running and skips identical pictures. Choose **Library → Source → Keyphone** to browse them. Your normal cloud copy and AI settings apply. Turning off import keeps existing Library copies.
+- **Local preview only**. With photo import off, you can still show unimported pictures in the Library without uploading them. Open **Keyphone → All files** to find the original backups.
 - **In the background**. Closing the window leaves WhatsBackUp running in the tray. Quit WhatsBackUp to stop all backups. Use its existing Start with Windows setting for automatic launch after sign-in.
 
-The integrated app reads the existing `%LOCALAPPDATA%\KeyphoneDesk` archive in place. Keep the same Windows account to open Windows-protected SMS. Your photo and file copies are ordinary files. Keyphone items stay out of cloud mirroring, AI and scheduled status posting. WhatsBackUp uninstall leaves your local backups in place.
+The integrated app reads the existing `%LOCALAPPDATA%\KeyphoneDesk` archive in place. Keep the same Windows account to open Windows-protected SMS. Your photo and file copies are ordinary files. SMS, other files and local previews stay out of the Library’s cloud and AI processing. Importing a photo does not schedule a status post. WhatsBackUp uninstall leaves your local backups in place.
 
-If upgrading from standalone Keyphone, exit it before opening this build. Remove the old Keyphone application in Windows Installed apps once you have checked your counts in WhatsBackUp. The old uninstaller turns off sharing. Re-enable **Show photos in Library** in WhatsBackUp to show saved photos again.
+If upgrading from standalone Keyphone, exit it before opening this build. Remove the old Keyphone application in Windows Installed apps once you have checked your counts in WhatsBackUp. The old uninstaller turns off local previews. Choose **Local preview only** or enable photo import in WhatsBackUp.
 
 ## Save your first items
 
@@ -44,7 +45,7 @@ The app depends on these services' web clients. A completed import may still inc
 
 In the redesigned workspace, **Library** searches chats, captions and filenames. Source, type, date and other filters narrow the results; **Clear all** removes the filters. Expand **Albums & tags** to explore groups. **Conversations** reads and searches saved WhatsApp message text.
 
-Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes matching files, including videos and documents. Both ZIP options skip local Keyphone photos. You can access the originals under **Keyphone → All files**. If a selected file is unavailable, the app explains the problem before starting the download.
+Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes matching files, including videos and documents. Both ZIP options include imported Keyphone pictures and skip local previews. You can access the originals under **Keyphone → All files**. If a selected file is unavailable, the app explains the problem before starting the download.
 
 Open **Settings → Appearance** for light, dark or system colour, comfortable or compact density, grid/masonry/list layouts and your starting screen. Switch off hover video previews or reduce motion there. These changes save immediately. **Ctrl K** focuses search; **Ctrl ,** opens appearance settings; **Esc** closes a dialog or preview.
 

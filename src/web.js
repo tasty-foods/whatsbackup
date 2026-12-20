@@ -356,8 +356,16 @@ function createApp() {
   const imaging = require('./imaging');
   const previewFormat = require('../public/preview-format');
   const placeholder = (res, cache = 'no-cache') => res.type('svg').set('Cache-Control', cache).send('<svg xmlns="http://www.w3.org/2000/svg" width="440" height="300"><rect width="440" height="300" fill="#20392e"/><path d="m202 117 53 33-53 33z" fill="#acc5b5"/></svg>');
-  // The Keyphone app opts in locally. These photos use the same loopback and
-  // same-site checks as the archive, but never enter its writable index.
+  // Viewing local previews alone has never granted permission to import.
+  app.get('/api/keyphone/import', (req, res) => {
+    res.set('Cache-Control', 'no-store').json(require('./keyphone-import').status());
+  });
+  app.post('/api/keyphone/import', sameOrigin, (req, res) => {
+    const source = require('./keyphone-import');
+    if (!source.status().available) return res.status(409).json({ error: 'Open the installed Windows app to import Keyphone photos.' });
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether to import Keyphone photos.' });
+    res.json(source.configure(req.body.enabled));
+  });
   app.get('/api/keyphone/photos', (req, res) => require('./keyphone').list(req, res));
   app.get('/api/keyphone/photos/:id', (req, res) => require('./keyphone').image(req, res));
   app.get(['/api/thumbnail/:id', '/thumb/:id'], async (req, res) => {
@@ -594,7 +602,7 @@ function createApp() {
   // Per source: how many, how much, where — so Settings can say it.
   app.get('/api/sources/summary', (req, res) => {
     const hidden = store.hiddenIds();
-    const out = { whatsapp: { count: 0, bytes: 0 }, chatgpt: { count: 0, bytes: 0 }, gemini: { count: 0, bytes: 0 }, googlephotos: { count: 0, bytes: 0 }, gmail:{count:0,bytes:0} };
+    const out = { whatsapp: { count: 0, bytes: 0 }, chatgpt: { count: 0, bytes: 0 }, gemini: { count: 0, bytes: 0 }, googlephotos: { count: 0, bytes: 0 }, gmail:{count:0,bytes:0}, keyphone:{count:0,bytes:0} };
     for (const r of store.listRecords({})) {
       if (hidden.has(r.id) || r.sample) continue;
       const k = Object.hasOwn(out, r.source) ? r.source : 'whatsapp';

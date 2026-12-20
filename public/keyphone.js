@@ -1,5 +1,88 @@
 'use strict';
 
+// Both source panels operate the same background importer, independently of
+// whether a phone is plugged in or the Bluetooth helper is connected.
+const KeyphonePhotos = (() => {
+  const el = id => document.getElementById('kp-' + id);
+  const toggles = document.querySelectorAll('[data-kp-import]');
+  const checks = document.querySelectorAll('[data-kp-check]');
+  const labels = [el('import-status'), el('source-status')];
+  let source, busy = false, watching = false, settingsOpen = false, timer, serial = 0;
+
+  function render(error) {
+    const on = !!source?.enabled;
+    const running = !!source?.running;
+    const total = source?.total || 0;
+    const count = total.toLocaleString() + (total === 1 ? ' photo in Library' : ' photos in Library');
+    const note = !source?.available ? 'Open the installed Windows app to import photos.' :
+      !on ? count + (total ? ' · Import off. Saved copies are kept.' : ' · Import off') :
+      running ? count + ' · Checking backups…' :
+      source.failed ? count + ' · Could not import all photos. Check your storage and try again.' :
+      !total ? 'Waiting for pictures from USB or Bluetooth.' :
+      count + (source.lastCheck ? ' · Checked ' + new Date(source.lastCheck).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '');
+    for (const label of labels) {
+      if (label.textContent !== (error || note)) label.textContent = error || note;
+      label.classList.toggle(label === labels[0] ? 'kp-failed' : 'bad-text', !!error || (on && !!source?.failed));
+    }
+    for (const button of toggles) {
+      button.disabled = busy || !source?.available;
+      if (button.getAttribute('role') === 'switch') {
+        button.setAttribute('aria-checked', String(on));
+        button.querySelector('span').textContent = on ? 'On' : 'Off';
+      } else {
+        button.textContent = on ? 'Turn off photo import' : 'Turn on photo import';
+        button.classList.toggle('primary', !on);
+      }
+    }
+    for (const button of checks) {
+      button.hidden = !on;
+      button.disabled = busy || running;
+    }
+    el('preview').hidden = on || !source?.available;
+  }
+  async function refresh(enabled) {
+    clearTimeout(timer);
+    const manual = typeof enabled === 'boolean';
+    if (busy) return;
+    const ticket = ++serial;
+    if (manual) { busy = true; render(); }
+    let error = '';
+    try {
+      const result = await requestJson('/api/keyphone/import', manual ? {
+        method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled}),
+      } : {});
+      if (ticket !== serial) return;
+      const changed = source && (source.total !== result.total || (source.running && !result.running && result.saved));
+      source = result;
+      if (changed) {
+        window.refreshKeyphoneLibrary().catch(() => {});
+        if (settingsOpen) fillSourceWhere();
+      }
+    } catch {
+      error = 'Could not check photo import. Reopen Keyphone to try again.';
+    } finally {
+      if (ticket === serial) {
+        busy = false;
+        render(error);
+        if (watching || settingsOpen) timer = setTimeout(refresh, source?.running ? 800 : 5000);
+      }
+    }
+  }
+  function watch(target, open) {
+    if (target === 'settings') settingsOpen = open;
+    else watching = open;
+    clearTimeout(timer);
+    if (watching || settingsOpen) refresh();
+  }
+  for (const button of toggles) button.onclick = () => refresh(!source.enabled);
+  for (const button of checks) button.onclick = () => refresh(true);
+  el('source-library').onclick = () => { if (closeSettings()) window.openKeyphoneLibrary(); };
+  el('source-device').hidden = !window.desktop?.keyphone;
+  el('source-device').onclick = () => { if (closeSettings()) setView('keyphone'); };
+  SourceCards.push({ start: () => watch('settings', true), stop: () => watch('settings', false), refresh: () => refresh() });
+  return { watch };
+})();
+
 // Only the Windows preload has access to the private phone commands. SMS
 // search and file lists never go through the archive server or global search.
 (() => {
@@ -57,7 +140,7 @@
     notify(byId('bt-note'), state.receiving ? 'Choose files on your KP1, then use Share → Bluetooth → ' + state.pc + '.' :
       'Receive individual files you share from your phone.');
     notify(byId('bt-state'), state.transfer || '');
-    byId('library').hidden = !state.whatsbackup || page !== 'overview';
+    byId('library').hidden = page !== 'overview';
     disable();
     if (old && page !== 'overview' && old[page] !== state[page] && !offset && !query.value) {
       if (!byId('results').querySelector('details[open]')) list();
@@ -168,7 +251,7 @@
     byId('pager').hidden = true;
     byId('controls').hidden = privatePage;
     byId('private').hidden = byId('hide').hidden = !privatePage;
-    byId('library').hidden = privatePage || !state?.whatsbackup;
+    byId('library').hidden = privatePage;
     action('usbfolder').hidden = action('folder').hidden = page !== 'files';
     for (const button of root.querySelectorAll('[data-kp-view]')) {
       const on = button.dataset.kpView === next;
@@ -184,6 +267,7 @@
   }
   function setActive(open) {
     active = open;
+    KeyphonePhotos.watch('phone', open);
     generation++;
     clearTimeout(refreshTimer);
     changePage('overview');
@@ -211,17 +295,7 @@
   }
   byId('prev').onclick = () => move(-50);
   byId('next').onclick = () => move(50);
-  byId('library').onclick = () => {
-    if (!state?.whatsbackup) return;
-    clearAll();
-    F.source = 'keyphone';
-    F.kind = 'photos';
-    syncKindUi();
-    renderSourceBar();
-    setView('media');
-    render(allItems);
-    refreshKeyphone();
-  };
+  byId('library').onclick = () => window.openKeyphoneLibrary();
   document.addEventListener('keydown', event => {
     if (!active || page === 'overview' || event.key !== 'Escape' || document.querySelector('[aria-modal="true"]:not(.hidden)')) return;
     event.preventDefault();

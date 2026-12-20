@@ -92,6 +92,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   try { require('./chatgpt').init(); } catch (e) { console.error('[chatgpt] failed to start:', e.message); }
   try { require('./gemini').init(); } catch (e) { console.error('[gemini] failed to start:', e.message); }
   try { require('./google-photos').init(); } catch (e) { console.error('[google-photos] failed to start:', e.message); }
+  try { require('./keyphone-import').init(); } catch (e) { console.error('[keyphone] failed to start:', e.message); }
   gmail.init().catch(error=>console.error('[gmail] startup:',error.message));
   photosPicker.init().catch(error=>console.error('[google-photos-picker] startup:',error.message));
 
@@ -172,7 +173,7 @@ server.on('error', (err) => {
 function prepareStop() {
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
   const parts = [() => gmail.shutdown(), () => photosPicker.shutdown()];
-  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './status/renderer']) {
+  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer']) {
     const mod = loaded(name);
     if (mod && typeof mod.shutdown === 'function') parts.push(() => mod.shutdown());
   }

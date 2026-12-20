@@ -102,7 +102,7 @@ window.Workspace = (() => {
     node('library-title').firstChild.textContent=F.favorite?'Your favourites ':'Your library ';
     node('nav-media-count').textContent=allItems.length.toLocaleString();
     node('favorites-count').textContent=allItems.filter(item=>favoriteIds.has(item.id)).length.toLocaleString();
-    const canSelect = filteredCache.some(item => item.source !== 'keyphone');
+    const canSelect = filteredCache.some(item => !DashPure.isKeyphonePreview(item));
     node('export-matching').disabled=!canSelect;
     node('select-mode').disabled=!canSelect && !selecting;
     node('select-all').disabled=!canSelect;
@@ -148,7 +148,7 @@ window.Workspace = (() => {
         type.textContent = (kb >= 1024 ? (kb / 1024).toLocaleString(undefined, {maximumFractionDigits: 1}) + ' MB' : Math.ceil(kb).toLocaleString() + ' KB') + ' · ' + type.textContent;
       }
       meta.append(type,date);info.append(meta);el.append(info);
-      if (item.source === 'keyphone') {
+      if (DashPure.isKeyphonePreview(item)) {
         copyState.hidden = true;
         return;
       }
@@ -159,7 +159,7 @@ window.Workspace = (() => {
       label.append(check);label.addEventListener('click',event=>event.stopPropagation());
       check.addEventListener('change',()=>{selecting=true;check.checked?selected.add(item.id):selected.delete(item.id);updateSelection();});el.append(label);
     }
-    if (item.source === 'keyphone') return;
+    if (DashPure.isKeyphonePreview(item)) return;
     const star=el.querySelector('.tile-favorite'),active=favoriteIds.has(item.id);
     star.textContent=active?'★':'☆';star.setAttribute('aria-pressed',String(active));star.setAttribute('aria-label',(active?'Remove from':'Add to')+' favourites');
     el.classList.toggle('selected',selected.has(item.id));
@@ -172,10 +172,10 @@ window.Workspace = (() => {
     button.addEventListener('click',async()=>{button.disabled=true;if(await favorite([item.id],!favoriteIds.has(item.id))){button.textContent=favoriteIds.has(item.id)?'★ Favourite':'☆ Add to favourites';button.setAttribute('aria-pressed',String(favoriteIds.has(item.id)));}button.disabled=false;});els.lbMeta.append(button);
   }
   async function exportItems(items,button) {
-    const skipped = items.filter(item => item.source === 'keyphone').length;
+    const skipped = items.filter(DashPure.isKeyphonePreview).length;
     if (skipped) {
-      items = items.filter(item => item.source !== 'keyphone');
-      if (!items.length) toast('Keyphone photos stay in their own backup. Open a photo to download a copy.');
+      items = items.filter(item => !DashPure.isKeyphonePreview(item));
+      if (!items.length) toast('Import Keyphone previews to include them in a ZIP, or open a photo to download a copy.');
     }
     if(!items.length)return;
     if(items.length>10000){toast('Choose 10,000 files or fewer for one export.');return;}
@@ -183,7 +183,7 @@ window.Workspace = (() => {
     try {
       const data=await requestJson('/api/export/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:items.map(item=>item.id)})});
       const link=document.createElement('a');link.href='/api/export/media?ticket='+encodeURIComponent(data.ticket);link.download='';document.body.append(link);link.click();link.remove();
-      const note = skipped ? ' Excluded ' + skipped + ' Keyphone ' + (skipped === 1 ? 'photo' : 'photos') + '. Open a photo to download a copy.' : '';
+      const note = skipped ? ' Skipped ' + skipped + ' local Keyphone ' + (skipped === 1 ? 'preview' : 'previews') + '. Import these photos to include them.' : '';
       toast('Export prepared: '+items.length+' files. Your download is starting.' + note);
     }catch(error){toast('Could not export: '+error.message);}
     finally{button.textContent=original;button.disabled=false;}
@@ -211,8 +211,8 @@ window.Workspace = (() => {
   node('select-mode').addEventListener('click',()=>{selecting=!selecting;if(!selecting)selected.clear();updateSelection();});
   node('selection-clear').addEventListener('click',()=>{selecting=false;selected.clear();updateSelection();});
   node('select-all').addEventListener('click',()=>{
-    if (filteredCache.some(item => item.source === 'keyphone')) toast('Keyphone photos are read-only and stay in their own backup.');
-    filteredCache.forEach(item=>{ if (item.source !== 'keyphone') selected.add(item.id); });
+    if (filteredCache.some(DashPure.isKeyphonePreview)) toast('Import local Keyphone previews to include them in the selection.');
+    filteredCache.forEach(item=>{ if (!DashPure.isKeyphonePreview(item)) selected.add(item.id); });
     updateSelection();
   });
   node('selection-favorite').addEventListener('click',async event=>{event.currentTarget.disabled=true;await favorite([...selected],true);updateSelection();});

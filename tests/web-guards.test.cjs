@@ -74,7 +74,32 @@ async function startApp(t, { chats = [], overrides = {}, records = {} } = {}) {
   return { base: 'http://127.0.0.1:' + server.address().port, root, images, videos, settings, counts, revs, searchCalls, createApp };
 }
 
-test('Keyphone photos are private, opt-in, read-only and independent from the writable archive', async t => {
+test('Keyphone source control requires explicit local opt-in and reports its own storage totals', async t => {
+  const choices = [];
+  const source = { status: () => ({ available: true, enabled: !!choices.at(-1) }),
+    configure(value) { choices.push(value); return this.status(); } };
+  const app = await startApp(t, { overrides: {
+    './keyphone-import': source,
+    './store': { hiddenIds: () => new Set(), listRecords: () => [
+      { id:'1', source:'keyphone', size:120 }, { id:'2', size:10 }, { id:'3', source:'keyphone', sample:true, size:100 },
+    ] },
+  } });
+  const endpoint = '/api/keyphone/import';
+  assert.equal((await request(app.base, endpoint)).json.enabled, false);
+  for (const body of [{}, {enabled:'true'}, {enabled:1}]) {
+    assert.equal((await request(app.base, endpoint, { method:'POST', body })).status, 400);
+  }
+  assert.equal((await request(app.base, endpoint, { method:'POST', headers:{Origin:'https://example.org'}, body:{enabled:true} })).status, 403);
+  assert.deepEqual(choices, []);
+  for (const enabled of [true, false]) {
+    assert.equal((await request(app.base, endpoint, { method:'POST', body:{enabled} })).json.enabled, enabled);
+  }
+  const summary = (await request(app.base, '/api/sources/summary')).json;
+  assert.deepEqual(summary.keyphone, {count:1, bytes:120});
+  assert.deepEqual(summary.whatsapp, {count:1, bytes:10});
+});
+
+test('Keyphone local previews are private, opt-in, read-only and independent from the writable archive', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-keyphone-'));
   t.after(() => fs.rmSync(root, { recursive:true, force:true }));
   const phone = path.join(root, 'KeyphoneDesk'), usb = path.join(phone, 'USB', 'Phone', 'DCIM');
