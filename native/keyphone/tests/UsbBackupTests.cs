@@ -21,11 +21,11 @@ namespace Keyphone
             internal int Blocked => Volatile.Read(ref blocked);
             internal int Canceled => Volatile.Read(ref canceled);
 
-            public Task<string[]> FindAsync(CancellationToken token)
+            public Task<PairedDevice[]> FindAsync(CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref discoveries);
-                return Task.FromResult(Connected);
+                return Task.FromResult(Array.ConvertAll(Connected, id => new PairedDevice(id, "KP1")));
             }
 
             public async Task CopyAsync(string id, UsbArchive archive, UsbProgress progress,

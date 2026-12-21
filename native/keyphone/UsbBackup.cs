@@ -46,7 +46,7 @@ namespace Keyphone
                         DateTimeStyles.RoundtripKind, out _) && int.TryParse(record[1], out lastCount)) lastSync = record[0];
                 }
                 enabled = !string.IsNullOrEmpty(identity) && File.Exists(enabledPath);
-                if (enabled) SetStatus("checking", "Looking for your KP1…");
+                if (enabled) SetStatus("checking", "Looking for your phone…");
             }
             catch (Exception)
             {
@@ -87,7 +87,7 @@ namespace Keyphone
                 {
                     generation++;
                     job?.Cancel();
-                    SetStatus("waiting", "Waiting for your KP1 to reconnect.");
+                    SetStatus("waiting", "Waiting for your phone to reconnect.");
                 }
                 Signal();
             }
@@ -99,12 +99,21 @@ namespace Keyphone
             {
                 if (disposed || !enabled || status == "working" || status == "checking") return;
                 generation++;
-                SetStatus("checking", "Checking your KP1…");
+                SetStatus("checking", "Checking your phone…");
                 Signal();
             }
         }
 
         internal bool Enabled { get { lock (gate) return enabled; } }
+        internal bool Paired { get { lock (gate) return identity != null; } }
+        internal async Task<object[]> ChoicesAsync()
+        {
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token))
+            {
+                timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                return (await phone.FindAsync(timeout.Token)).Select(d => d.Choice).ToArray();
+            }
+        }
         internal string Status { get { lock (gate) return status; } }
         internal object Snapshot()
         {
@@ -116,7 +125,7 @@ namespace Keyphone
 
         private void SetStatus(string state, string text) { status = state; detail = text; }
 
-        internal async Task SetAsync(bool value)
+        internal async Task SetAsync(bool value, string token = null)
         {
             await settings.WaitAsync();
             try
@@ -127,12 +136,13 @@ namespace Keyphone
                     {
                         timeout.CancelAfter(TimeSpan.FromSeconds(12));
                         var devices = await phone.FindAsync(timeout.Token);
-                        if (devices.Length != 1)
-                            throw new InvalidOperationException("Connect just your KP1 by USB, choose File transfer and switch USB backup on again.");
-                        var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(devices[0]), null, DataProtectionScope.CurrentUser);
+                        var selected = PairedDevice.Select(devices, token);
+                        if (selected == null)
+                            throw new InvalidOperationException("Connect your phone by USB, choose File transfer and select it again.");
+                        var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(selected.Id), null, DataProtectionScope.CurrentUser);
                         using (var file = new FileStream(identityPath, FileMode.CreateNew, FileAccess.Write))
                             file.Write(bytes, 0, bytes.Length);
-                        lock (gate) identity = devices[0];
+                        lock (gate) identity = selected.Id;
                     }
                 }
                 lock (gate)
@@ -144,7 +154,7 @@ namespace Keyphone
                     enabled = value;
                     generation++;
                     job?.Cancel();
-                    if (enabled) SetStatus("checking", "Looking for your KP1…");
+                    if (enabled) SetStatus("checking", "Looking for your phone…");
                     else SetStatus("off", "");
                     Signal();
                 }
@@ -177,18 +187,18 @@ namespace Keyphone
                 {
                     try
                     {
-                        string[] devices;
+                        PairedDevice[] devices;
                         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
                         {
                             timeout.CancelAfter(TimeSpan.FromSeconds(15));
                             devices = await phone.FindAsync(timeout.Token);
                         }
-                        if (!devices.Any(d => SamePhone(d, id)))
+                        if (!devices.Any(d => SamePhone(d.Id, id)))
                         {
                             completed = -1;
                             retryGeneration = -1;
-                            if (devices.Length == 0) Report(current, "waiting", "Waiting for your KP1 to connect.");
-                            else Report(current, "other", "Only the linked KP1 can back up. Check the cable and choose File transfer.");
+                            if (devices.Length == 0) Report(current, "waiting", "Waiting for your phone to connect.");
+                            else Report(current, "other", "Only the linked phone can back up. Check the cable and choose File transfer.");
                         }
                         else if (current != completed && (retryGeneration != current || DateTime.UtcNow >= retry))
                         {
@@ -206,7 +216,7 @@ namespace Keyphone
                                     Report(current, "working", FileCount(s.Checked) + " checked. " + s.Saved + " saved so far…"), copyToken);
                                 copyToken.ThrowIfCancellationRequested();
                                 if (!stats.Accessible)
-                                    Report(current, "locked", "Unlock your KP1 and select File transfer (MTP). Backup will start automatically.");
+                                    Report(current, "locked", "Unlock your phone and select File transfer (MTP). Backup will start automatically.");
                                 else if (stats.Errors > 0)
                                 {
                                     Report(current, "partial", FileCount(stats.Saved) + " saved. Couldn’t read or save " +
@@ -217,7 +227,7 @@ namespace Keyphone
                                 else
                                 {
                                     var connected = await phone.FindAsync(copyToken);
-                                    if (!connected.Any(d => SamePhone(d, id))) throw new IOException();
+                                    if (!connected.Any(d => SamePhone(d.Id, id))) throw new IOException();
                                     lock (gate)
                                     {
                                         if (current != generation || disposed) continue;
@@ -243,7 +253,7 @@ namespace Keyphone
                         retryGeneration = current;
                         Report(current, "error", (ex.HResult & 0xffff) == 112 ?
                             "Your PC is out of space. Free up space and check again." :
-                            "USB backup interrupted. Check the cable and File transfer on your KP1. Retrying shortly.");
+                            "USB backup interrupted. Check the cable and File transfer on your phone. Retrying shortly.");
                     }
                 }
                 try { await wake.WaitAsync(id == null ? Timeout.Infinite : 4000, token); }

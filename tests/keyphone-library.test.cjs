@@ -52,10 +52,10 @@ function library() {
   return { ...api, context, select, home, refresh: context.window.refreshKeyphoneLibrary };
 }
 
-test('Keyphone is selectable at zero and never falls back to other sources', async () => {
+test('Phone is selectable at zero and never falls back to other sources', async () => {
   const l = library();
   await l.refresh();
-  assert.match(l.select.innerHTML, /value="keyphone">Keyphone \(0\)/);
+  assert.match(l.select.innerHTML, /value="keyphone">Phone \(0\)/);
   assert.match(l.select.innerHTML, /WhatsApp \(1\)/);
   assert.match(l.home.innerHTML, /data-source="keyphone"/);
   assert.equal(l.select.value, 'keyphone');
@@ -66,7 +66,7 @@ test('an incremental import replaces its local preview exactly once, including a
   const l = library();
   l.context.previews = [preview];
   await l.refresh();
-  assert.match(l.select.innerHTML, /Keyphone \(1\)/);
+  assert.match(l.select.innerHTML, /Phone \(1\)/);
   assert.deepEqual(Array.from(l.rows(), row => row.id), [other.id, preview.id]);
   l.context.lbId = preview.id;
   l.context.archive = { token: '2', added: [imported] };
@@ -75,14 +75,14 @@ test('an incremental import replaces its local preview exactly once, including a
   assert.deepEqual(Array.from(l.rows(), row => row.id), [imported.id, other.id]);
   l.context.archive = [imported, other];
   await l.refresh();
-  assert.match(l.select.innerHTML, /Keyphone \(1\)/);
+  assert.match(l.select.innerHTML, /Phone \(1\)/);
   assert.equal(l.rows().length, 2);
   l.context.previews = [];
   await l.refreshKeyphone();
   assert.deepEqual(Array.from(l.rows(), row => row.id), [imported.id, other.id]);
 });
 
-test('Keyphone imports participate in cloud filters and ZIP exports, local previews stay private', async () => {
+test('Phone imports participate in cloud filters and ZIP exports, local previews stay private', async () => {
   const l = library();
   l.context.F.backup = 'cloud';
   assert.equal(l.matchesAdvanced(imported), true);
@@ -95,6 +95,6 @@ test('Keyphone imports participate in cloud filters and ZIP exports, local previ
   const button = { textContent: 'Export view' };
   await l.exportItems([imported, other, { ...preview, id: 'keyphone-' + 'b'.repeat(64) }], button);
   assert.deepEqual(l.context.sent, [[imported.id, other.id]]);
-  assert.match(l.context.notices.at(-1), /Skipped 1 local Keyphone preview/);
+  assert.match(l.context.notices.at(-1), /Skipped 1 local Phone preview/);
   assert.equal(button.disabled, false);
 });

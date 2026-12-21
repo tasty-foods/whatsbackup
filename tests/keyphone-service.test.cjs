@@ -152,14 +152,20 @@ function dashboardHarness(t, phone, dialog = {}) {
   vm.runInNewContext(fs.readFileSync(path.join(dir, 'main.js'), 'utf8') +
     '\nregisterIpc();win=testWin;dashboardOrigin="http://127.0.0.1:8799";startEngine=()=>{};', context);
   const event = { senderFrame: frame, sender: webContents };
-  let desktop;
+  let desktop, listener;
+  const recipient = { textContent: "+12025550123", getClientRects: () => [1] };
+  const input = { id: "sms-text", value: "", getClientRects: () => [1] };
   vm.runInNewContext(fs.readFileSync(path.join(dir, 'preload.js'), 'utf8'), {
+    performance,
+    window: { addEventListener: (type, fn) => { listener = fn; } },
+    document: { hidden: false, getElementById: id => id === "sms-recipient" ? recipient : input },
     require: () => ({
       contextBridge: { exposeInMainWorld: (name, api) => { if (name === 'desktop') desktop = api; } },
       ipcRenderer: { invoke: (channel, ...args) => handler.get(channel)(event, ...args) },
     }),
   });
-  return { handler, app, context, desktop, frame, url, webContents, event, win: context.testWin };
+  return { handler, app, context, desktop, frame, url, webContents, event, win: context.testWin,
+    press(text, trusted = true) { input.value = text; listener({key:"Enter", type:"keydown", target:input, isTrusted:trusted}); } };
 }
 
 test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown even without capture', async t => {
@@ -311,12 +317,12 @@ for (const interruption of ['crash', 'timeout']) {
   });
 }
 
-test('only the visible, focused dashboard can open a native SMS confirmation via preload', async t => {
+test('one trusted SMS gesture sends once without a second confirmation and only in a focused dashboard', async t => {
   const { service, processes } = harness(t);
   service.start();
   const host = processes[0], prompts = [];
   let respond = () => ({ response: 0 });
-  const { handler, desktop, frame, webContents, win, url, context } = dashboardHarness(t, service, {
+  const { handler, desktop, frame, webContents, win, url, context, press } = dashboardHarness(t, service, {
     showMessageBox: (parent, options) => {
       assert.equal(parent, win);
       prompts.push(options);
@@ -328,7 +334,13 @@ test('only the visible, focused dashboard can open a native SMS confirmation via
   for (const event of [{}, { senderFrame: frame, sender: {} },
     { senderFrame: { url, parent: frame }, sender: webContents },
     { senderFrame: { url }, sender: webContents }]) assert.throws(() => invoke(event, draft));
-  const send = () => desktop.sendSms(draft.recipient, draft.text);
+  const direct = () => desktop.sendSms(draft.recipient, draft.text);
+  const send = () => { press(draft.text); return direct(); };
+  assert.equal((await direct()).cancelled, true);
+  press(draft.text, false);
+  assert.equal((await direct()).cancelled, true);
+  press("other body");
+  assert.equal((await direct()).cancelled, true);
   for (frame.url of [url + 'media/file', 'http://127.0.0.1:3000/', 'https://example.org/']) assert.throws(send);
   frame.url = url;
   assert.match((await desktop.keyphone('sendSms', draft)).error, /Invalid/);
@@ -344,28 +356,6 @@ test('only the visible, focused dashboard can open a native SMS confirmation via
     win[field] = () => true;
   }
   assert.equal(prompts.length, 0);
-  assert.deepEqual(await trySending(), { cancelled: true });
-  const [box] = prompts;
-  assert.deepEqual([...box.buttons], ['Cancel', 'Send SMS']);
-  assert.equal(box.defaultId, 0);
-  assert.equal(box.cancelId, 0);
-  assert.ok(box.message.includes(draft.recipient));
-  assert.ok(box.detail.endsWith(draft.text));
-  assert.match(box.detail, /charge/i);
-  respond = () => { win.isDestroyed = () => true; return { response: 1 }; };
-  await assert.rejects(trySending(), /dashboard/i);
-  win.isDestroyed = () => false;
-  respond = () => { webContents.mainFrame = { url }; return { response: 1 }; };
-  await assert.rejects(trySending(), /dashboard/i);
-  webContents.mainFrame = frame;
-  respond = () => { frame.url = 'https://example.org/'; return { response: 1 }; };
-  assert.deepEqual(await trySending(), { cancelled: true });
-  frame.url = url + 'index.html';
-  respond = () => { win.isVisible = () => false; return { response: 1 }; };
-  assert.deepEqual(await trySending(), { cancelled: true });
-  win.isVisible = () => true;
-  assert.ok(host.requests.every(r => r.action === 'state'));
-  respond = () => ({ response: 1 });
   const result = trySending();
   await flush();
   const sent = host.requests.at(-1);
@@ -374,5 +364,7 @@ test('only the visible, focused dashboard can open a native SMS confirmation via
   assert.deepEqual(await result, { submitted: true });
   vm.runInNewContext('quitting=true;', context);
   assert.deepEqual(await trySending(), { cancelled: true });
+  assert.equal(prompts.length, 0);
+  assert.equal((await direct()).cancelled, true);
   assert.equal(host.requests.filter(r => r.action === 'sendSms').length, 1);
 });

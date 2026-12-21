@@ -31,7 +31,8 @@
     tablist.hidden = false;
   }
   var downloads = document.querySelectorAll('[data-download]');
-  if (!downloads.length || !window.fetch) return;
+  var versions = document.querySelectorAll('[data-version]');
+  if ((!downloads.length && !versions.length) || !window.fetch) return;
   fetch('https://api.github.com/repos/tasty-foods/whatsbackup/releases/latest', { headers: { accept: 'application/vnd.github+json' } })
     .then(function (response) { return response.ok ? response.json() : null; })
     .then(function (release) {
@@ -42,9 +43,12 @@
       var expected = 'https://github.com/tasty-foods/whatsbackup/releases/download/' + release.tag_name + '/' + installer?.name;
       if (!installer || installer.browser_download_url !== expected) return;
       downloads.forEach(function (link) { link.href = installer.browser_download_url; });
-      document.querySelectorAll('[data-version]').forEach(function (node) { node.textContent = version; });
+      versions.forEach(function (node) { node.textContent = version; });
       if (Number.isFinite(installer.size) && installer.size > 0) {
-        document.querySelectorAll('[data-size]').forEach(function (node) { node.textContent = Math.round(installer.size / 1048576) + ' MB'; });
+        document.querySelectorAll('[data-size]').forEach(function (node) {
+          node.textContent = Math.round(installer.size / 1048576) + ' MB';
+          node.hidden = false;
+        });
       }
       document.querySelectorAll('[data-release]').forEach(function (link) { link.href = 'https://github.com/tasty-foods/whatsbackup/releases/tag/' + release.tag_name; });
     })

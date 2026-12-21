@@ -70,15 +70,21 @@ namespace Keyphone
         // Server failures may happen after queueing, so leave those uncertain.
         private static bool UploadRejected(byte code) => (code >= 0xc0 && code <= 0xcf) || code == 0xd1;
 
-        private async Task<string> PushSmsAsync(string recipient, string body, CancellationToken token)
+        private Task<string> PushSmsAsync(string recipient, string body, CancellationToken token)
         {
-            if (maxPacket < 255 || (uploadType != "SMS_GSM" && uploadType != "SMS_CDMA") ||
-                connection == null || putStarted || disposed != 0) return "unavailable";
+            if (uploadType != "SMS_GSM" && uploadType != "SMS_CDMA") return Task.FromResult("unavailable");
             var envelope = SmsEnvelope(uploadType, recipient, body);
             var type = Header(0x42, Encoding.ASCII.GetBytes(Message + "\0"));
             var name = Name("outbox");
             // MAP §5.8. Request a saved Sent copy, no network retries, UTF-8.
             var options = Header(0x4c, new byte[] { 0x0b,1,0, 0x0c,1,0, 0x14,1,1 });
+            return PutAsync(envelope, type, name, options, true, token);
+        }
+
+        private async Task<string> PutAsync(byte[] envelope, byte[] type, byte[] name, byte[] options,
+            bool sms, CancellationToken token)
+        {
+            if (maxPacket < 255 || connection == null || putStarted || disposed != 0) return "unavailable";
             // Never flush a failed or partially buffered PUT during Dispose.
             busy = 1;
             try
@@ -103,9 +109,9 @@ namespace Keyphone
                     if (UploadRejected(reply.Code)) { busy = 0; return "rejected"; }
                     if (last)
                     {
-                        if (reply.Code != 0xa0 || !ValidHandle(reply.Handle)) return "uncertain";
+                        if (reply.Code != 0xa0 || (sms && !ValidHandle(reply.Handle))) return "uncertain";
                         busy = 0;
-                        return "submitted";
+                        return sms ? "submitted" : "offered";
                     }
                     if (reply.Code != 0x90) return "uncertain";
                     offset += count;

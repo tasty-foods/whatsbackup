@@ -74,7 +74,7 @@ mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); colo
 .filetile .filetitle { font-size: 12px; color: var(--text); margin-top: 6px; padding: 0 10px; text-align: center; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .lb-meta .m-doc { display: block; font-size: 12.5px; color: var(--text-dim); max-width: 70ch; }
 .lb-meta .m-doc b { color: var(--text); }
-.lb-meta .m-transcript { display: block; font-size: 13px; color: var(--text-dim); max-width: 70ch; white-space: pre-wrap; border-left: 2px solid var(--accent2); padding-left: 10px; margin-top: 4px; max-height: 180px; overflow: auto; }
+.lb-meta .m-transcript { display: block; font-size: 13px; color: var(--text-dim); max-width: 70ch; white-space: pre-wrap; background: var(--bg); padding: 8px 10px; border-radius: var(--r-sm); margin-top: 4px; max-height: 180px; overflow: auto; }
 .lb-meta .final.on { color: var(--warn); }
 .lb-meta .m-set { font-size: 12px; color: var(--muted); }
 .ov-card .ov-sug { color: var(--accent); font-size: 11px; }

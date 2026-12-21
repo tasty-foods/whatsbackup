@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Help with your archive | WhatsBackUp</title>
-  <meta name="description" content="Get help linking WhatsApp, importing Gmail attachments and Google Photos, searching files, and checking cloud copies.">
+  <meta name="description" content="Learn how to save WhatsApp chats, send SMS by Bluetooth, match phone contacts, connect ChatGPT, import photos and back up files.">
   <meta name="theme-color" content="#fbfaf5">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <link rel="canonical" href="https://whatsbackup.cc/faq.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="WhatsBackUp">
   <meta property="og:title" content="Help with your archive | WhatsBackUp">
-  <meta property="og:description" content="Get help linking WhatsApp, importing Gmail attachments and Google Photos, searching files, and checking cloud copies.">
+  <meta property="og:description" content="Learn how to save WhatsApp chats, send SMS by Bluetooth, match phone contacts, connect ChatGPT, import photos and back up files.">
   <meta property="og:url" content="https://whatsbackup.cc/faq.html">
   <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=wb">
   <meta property="og:image:alt" content="WhatsBackUp for Windows">
@@ -27,16 +27,40 @@
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell topbar">
     <a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/wb-monogram.svg" width="30" height="30" alt="">WhatsBackUp</a>
-    <nav aria-label="Main navigation"><a href="/#solutions">Solutions</a><a href="/#setup">Set up</a><a href="/faq.html" aria-current="page">Help</a><a class="nav-cta" href="/download.html">Download</a></nav>
+    <nav aria-label="Main navigation"><a href="/#solutions">Features</a><a href="/#conversations">Conversations</a><a href="/faq.html" aria-current="page">Help</a><a class="nav-cta" href="/download.html">Download</a></nav>
   </div></header>
   <main id="main" class="shell">
     <section class="intro"><h1>Help with your archive.</h1><p class="lede">Choose a question to see the steps.</p></section>
-    <nav class="jump" aria-label="Jump to topic"><a href="#basics">Getting started</a><a href="#sources">Imports</a><a href="#ai">Search &amp; tools</a><a href="#privacy">Storage &amp; privacy</a></nav>
+    <nav class="jump" aria-label="Jump to topic"><a href="#basics">Getting started</a><a href="#phone">Phone &amp; SMS</a><a href="#sources">Imports</a><a href="#chatgpt">ChatGPT</a><a href="#ai">Search &amp; tools</a><a href="#sharing">Sharing</a><a href="#privacy">Storage &amp; privacy</a></nav>
     <section id="basics" class="band"><h2>Getting started</h2><div>
       <details><summary>How do I save my first WhatsApp chat?</summary><p>Finish setup to see the QR code on your PC. On your phone, open <b>Linked devices → Link a device</b> and scan the QR code. Keep the desktop app running to save new messages and the media types you select. <a href="/download.html#install">Installation steps</a></p></details>
       <details><summary>How far back can I go?</summary><p>Choose <b>Import older chats</b>. The app can request up to 100,000 messages per chat. How much it receives depends on the history and files WhatsApp still makes available to your linked device.</p></details>
       <details><summary>Can I restore these chats to a phone?</summary><p>Use WhatsApp’s own backup or transfer feature to restore chats on a phone. WhatsBackUp gives you a searchable desktop archive. <a href="/compare.html">Compare the options</a></p></details>
-      <details><summary>Is it free?</summary><p>Saving, browsing and basic search are free. Optional AI tools use your own provider key and may incur usage charges.</p></details>
+      <details><summary>Is it free?</summary><p>Saving, browsing and basic search are free. Mobile carriers may charge for SMS. Optional AI services use your own accounts and may charge for usage.</p></details>
+    </div></section>
+    <section id="phone" class="band"><h2>Phone &amp; SMS</h2><div>
+      <details id="phone-backup"><summary>Can I back up a phone without WhatsApp?</summary>
+        <p>Yes. Pair your phone in Windows Bluetooth settings, then connect it under <b>Phone</b> in WhatsBackUp. Allow message access on the handset. Enable automatic SMS backup for regular checks while the app runs. For individual files, choose <b>Receive files</b> and share them from the phone over Bluetooth.</p>
+        <p>For a USB backup, use a data cable and choose <b>File transfer</b> on a compatible phone. The app keeps new and changed files. With photo import on, existing and new pictures also enter your Library. Choose <b>Local preview only</b> if you just want to browse. <a href="/privacy.html#phone">Where phone copies go</a></p>
+      </details>
+      <details id="sms"><summary>How do I send a text from my PC?</summary>
+        <p>Your phone needs Bluetooth message access with SMS sending support. Some models only allow backup. Leave Bluetooth on and keep the phone nearby.</p>
+        <p>In <b>Conversations</b>, choose <b>All</b> or <b>SMS</b>. Open a contact or select <b>New SMS</b>. Check the number above the message box. <b>Send SMS</b> or <b>Enter</b> sends the text immediately through your phone’s SIM. Use <b>Shift + Enter</b> for a new line. Normal carrier charges may apply.</p>
+        <p>WhatsApp conversations are read-only. When the full phone number matches, <b>All</b> shows both histories together. Switch to <b>WhatsApp</b> to hide SMS. <a href="/#conversations">Try the sample conversation</a></p>
+      </details>
+      <details id="delivery"><summary>What do the clock and ticks mean?</summary>
+        <p>The clock means the phone accepted the text. One tick means it appears in Sent. Two ticks mean the phone reported delivery. These marks do not show whether anyone read the text. A phone or carrier that lacks delivery reports may only show one tick.</p>
+        <p>If the connection drops, check Sent on your phone before trying again. WhatsBackUp never retries a send automatically.</p>
+      </details>
+      <details id="contacts"><summary>Will contacts match across devices?</summary>
+        <p>Open <b>Phone → Contacts → Read phonebook</b>. Allow Bluetooth access on a supported handset. WhatsBackUp groups matching numbers from your phone and WhatsApp. Review conflicting names. Your WhatsApp contacts stay read-only.</p>
+        <p><b>Phone to Google.</b> Set up your Google desktop client in <b>Sources &amp; imports</b> and choose <b>Connect Google Contacts</b> on the Contacts tab. Use <b>+ Google</b> for individual contacts. You can also turn on automatic copying every 15 minutes for new phone contacts without conflicts.</p>
+        <p><b>Google or WhatsApp to phone.</b> Choose <b>Send to phone</b>, then accept and save the contact card on the handset. This requires Bluetooth Object Push. Each card needs your approval on the phone. <a href="/privacy.html#phone">Contact permissions</a></p>
+      </details>
+      <details id="duplicate-contacts"><summary>How do I handle duplicate contacts?</summary>
+        <p>In <b>Phone → Contacts</b>, choose <b>Review contacts</b>. Matching names or shared numbers can belong to different people. WhatsBackUp never deletes contacts automatically.</p>
+        <p>Choose <b>Open Google Merge &amp; fix</b>. Check the account and review its suggestions before merging. Repeat for each Google account, then select <b>Refresh Google</b> in WhatsBackUp. Edit repeated phone entries on the handset and select <b>Read phonebook</b> again.</p>
+      </details>
     </div></section>
     <section id="sources" class="band"><h2>Imports</h2><div>
       <details id="gmail"><summary>How do I collect Gmail attachments?</summary><p>In <b>Settings → Sources</b>, set up your Google desktop OAuth client and connect Gmail. Choose <b>Import attachments</b>. Add a Gmail search to narrow the import, for example to one supplier. The connection uses read-only access. <a href="https://github.com/tasty-foods/whatsbackup/blob/master/GOOGLE_SETUP.md">Google setup guide</a></p></details>
@@ -44,22 +68,62 @@
       <details id="ai-images"><summary>Can I keep images from ChatGPT and Gemini?</summary><p>Yes. In <b>Settings → Sources</b>, connect the account and choose <b>Import now</b>. ChatGPT imports uploaded and generated conversation images. Gemini imports generated images from its Library.</p></details>
       <details><summary>What should I try if an import stops?</summary><p>Open <b>Settings → Sources</b> and read the import result. Check the connection, sign in again if requested, then retry. Already imported files stay in your archive.</p></details>
     </div></section>
+    <section id="chatgpt" class="band"><h2>ChatGPT access</h2><div>
+      <details id="connect-chatgpt" open><summary>How is this different from importing ChatGPT images?</summary>
+        <p><b>Settings → Sources</b> copies images from ChatGPT into the Library. <b>Settings → ChatGPT access</b> works in the other direction. It lets ChatGPT query the archive on your PC. Each connection is optional and separate.</p>
+      </details>
+      <details id="tunnel"><summary>How do I connect my archive to ChatGPT?</summary>
+        <p>You need access to OpenAI tunnels and custom MCP servers. Create a dedicated private tunnel and a restricted runtime key, then enter them under <b>Settings → ChatGPT access</b>. Choose your permissions and start the connection. Add WhatsBackUp as a private custom MCP server in ChatGPT using the same tunnel.</p>
+        <p>Keep Windows awake and the app running. In a new chat, ask WhatsBackUp to check the backup status. Never paste keys into chat or share the tunnel. Anyone who can use that tunnel can query the same archive. <a href="https://github.com/tasty-foods/whatsbackup/blob/master/CHATGPT.md">Connection guide</a></p>
+      </details>
+      <details id="photo-detail"><summary>Can ChatGPT read small print in a photo?</summary>
+        <p>Ask for a close-up of a saved Library photo. With changes allowed, approve the specific photo or crop on your PC. ChatGPT receives that view at the saved pixel resolution. The original file stays unchanged. Any detail lost before the photo reached your archive stays lost.</p>
+      </details>
+      <details><summary>What else can ChatGPT do?</summary>
+        <p>Search saved messages, read indexed documents and transcripts, find chats that may need a reply or check backups. You can allow changes such as starring photos or starting an import. Approve each change on the PC. SMS searches require separate permission and approval. ChatGPT cannot send texts or WhatsApp messages. <a href="/privacy.html#chatgpt">What ChatGPT receives</a></p>
+      </details>
+    </div></section>
     <section id="ai" class="band"><h2>Search &amp; tools</h2><div>
       <details><summary>How do I find a document or quote?</summary><p>In <b>Library</b>, choose <b>Documents &amp; files</b>, then select a file type. Build the local document text index to search inside supported files. <b>Ask anything</b> also searches file names, document text, captions and messages together as you type. With AI enabled, it can answer questions with links to saved messages and files.</p></details>
       <details><summary>Can I transcribe just one voice note?</summary><p>Yes. Open the recording and choose <b>Transcribe this recording</b>. Connect a speech-capable AI provider first. Automatic transcription can stay off.</p></details>
       <details><summary>How do I keep the final version?</summary><p>Open a photo, video or document and choose <b>Keep as final</b>. The app copies it to the <b>Finals</b> folder and keeps the other versions. Optional AI can suggest related versions for review.</p></details>
-      <details><summary>Is duplicate cleanup reversible?</summary><p>The exact-duplicate scan checks full file contents. Review the matches, then set extra copies aside. You can restore them from quarantine before you choose to delete them permanently.</p></details>
+      <details id="save-space"><summary>Can I keep originals in pCloud and still search offline?</summary>
+        <p>Yes. <b>Storage &amp; copies → Save PC space</b> keeps the index and cached previews on your computer. Opening a cloud-only original or making a new preview needs pCloud Drive.</p>
+        <p><a href="#pcloud-setup">Connect pCloud</a>, choose <b>Review PC copies</b> and check the total. Each approved run checks older files from the default media folder against pCloud. Files from the last seven days stay on your PC. Copies that cannot be verified stay in place.</p>
+        <p>Verified PC copies go to the Windows Recycle Bin and still take up space there. Check your originals and keep an independent backup before removing anything permanently.</p>
+      </details>
+      <details id="duplicates"><summary>Can I undo duplicate cleanup?</summary>
+        <p>Yes. WhatsBackUp automatically checks file contents for exact matches. On <b>Home</b> or in <b>Clean up</b>, choose <b>Review duplicates</b>. It suggests extras from the same chat or source and protects favourites, marked finals and files queued for Status.</p>
+        <p>Check the total before confirming <b>Set aside</b>. One original stays. Extras move aside on the PC and in the cloud folder. Their chat attachments stay hidden until you restore them in <b>Clean up → Set aside</b>. Permanent deletion is a separate step.</p>
+      </details>
       <details><summary>Can I schedule a WhatsApp status?</summary><p><b>Status Studio</b> lets you queue a status, choose when it should run and preview it in dry run. Posting requires a linked WhatsApp account, the app running and live posting enabled.</p></details>
     </div></section>
+    <section id="sharing" class="band"><h2>Sharing files</h2><div>
+      <details id="attachments"><summary>How do I attach a file to an email?</summary>
+        <p>Open the file in the Windows app or select files in the Library. Choose <b>Copy for attachment</b>, then paste into a message or email that accepts files. <b>Copy local link</b> only works for someone who can access the same file path.</p>
+      </details>
+      <details id="pcloud"><summary>How do I share a pCloud link?</summary>
+        <p>Open a backed-up file in the Windows viewer or select 1–20 files in the Library. Choose <b>pCloud link…</b> beside <b>Copy for attachment</b>. <a href="#pcloud-setup">Connect pCloud</a> the first time.</p>
+        <p><b>Shared link</b> opens a preview page for a file you own. You can add a password and request an expiry. <b>Direct link</b> downloads the original. pCloud sets the expiry for direct links.</p>
+        <p>Select <b>Create link</b>. The app checks each file’s details and checksum against pCloud before creating its link. Copy the links and share any password separately. <a href="/privacy.html#pcloud">Who can access the files?</a></p>
+      </details>
+      <details id="pcloud-setup"><summary>How do I connect pCloud for sharing?</summary>
+        <p><b>For one file</b>, choose <b>pCloud link… → Show in pCloud Drive</b>. In Explorer, right-click the file and choose <b>pCloud → Share</b>. This works without an app key.</p>
+        <p><b>For links inside WhatsBackUp</b>, register a desktop app with access to existing files in <a href="https://docs.pcloud.com/my_apps/">pCloud My Apps</a>. Add this exact redirect address.</p>
+        <p><code>http://127.0.0.1:48241/pcloud/callback</code></p>
+        <p>Paste the app key into <b>pCloud link…</b>, select <b>Connect pCloud</b> and approve account access in your browser. Keep the app secret private. Connecting alone creates no links.</p>
+      </details>
+    </div></section>
     <section id="privacy" class="band"><h2>Storage &amp; privacy</h2><div>
-      <details><summary>What gets copied to my cloud folder?</summary><p>Choose a cloud folder for media. In <b>Settings → What to save</b>, you can also enable a daily copy of your conversations and archive index. The cloud client handles uploading. Check its sync status to confirm the files reached the cloud.</p></details>
+      <details id="offline"><summary>What works when my drive is offline?</summary><p>You can search indexed text and view thumbnails already saved on your PC. Opening originals or making new previews requires access to the files. Reconnect the drive or cloud app if the only copy is there.</p></details>
+      <details id="cloud"><summary>Has my cloud backup finished uploading?</summary><p>Check your cloud app for upload progress. WhatsBackUp checks the files and sizes in your chosen folder. In <b>Settings → What to save</b>, you can also enable a daily copy of your WhatsApp conversations and archive index.</p></details>
       <details><summary>What does the AI provider receive?</summary><p>It depends on the features you turn on. These may send photos, document text, chat excerpts, questions or audio to the provider you choose. Review the data notice in <b>Settings → AI &amp; search</b>. <a href="/privacy.html#ai-data">Privacy details</a></p></details>
       <details><summary>How do I report a problem?</summary><p>Include the app version, the source affected and the error wording. Review any diagnostic text before sharing it. <a href="/contact.html">Contact the developer</a></p></details>
     </div></section>
   </main>
   <footer><div class="shell">
     <div class="foot-row"><a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/wb-monogram.svg" width="30" height="30" alt="">WhatsBackUp</a>
-      <nav aria-label="Footer navigation"><a href="/#solutions">Solutions</a><a href="/download.html">Download</a><a href="/compare.html">Compare</a><a href="/faq.html" aria-current="page">Help</a><a href="/privacy.html">Privacy</a><a href="/contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">GitHub</a></nav>
+      <nav aria-label="Footer navigation"><a href="/#solutions">Features</a><a href="/download.html">Download</a><a href="/compare.html">Compare</a><a href="/faq.html" aria-current="page">Help</a><a href="/privacy.html">Privacy</a><a href="/contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">GitHub</a></nav>
     </div>
     <p>Independent software by Tasty Foods. WhatsApp, Meta, Google and OpenAI are separate companies.</p>
   </div></footer>

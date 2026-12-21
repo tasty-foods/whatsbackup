@@ -74,9 +74,9 @@ function context({ port, phoneRequest, ids, active }) {
       return request('GET', '/api/thumbnail/' + encodeURIComponent(id), undefined, true);
     },
     async keyphone(action, input) {
-      if (!active() || !phoneRequest) throw fail('Keyphone access is off.');
+      if (!active() || !phoneRequest) throw fail('Phone access is off.');
       const result = await phoneRequest(action, input);
-      if (!result || result.error) throw fail('Keyphone could not complete this request. Check the phone on this PC.');
+      if (!result || result.error) throw fail('Check the phone connection on this PC and try again.');
       return result;
     },
   };

@@ -35,6 +35,16 @@ const mcp = require(path.join(__dirname, 'mcp-connection.js')).createConnection(
 });
 
 const settings = require(path.join(ROOT, 'src', 'settings.js'));
+// Use Windows trust settings for desktop-only providers. No browser cookies or cached responses.
+const desktopFetch = (url, options) => require('electron').net.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' });
+const phoneContacts = require(path.join(__dirname, 'phone-contacts.js')).createContacts({ home: HOME, settings, safeStorage, shell, keyphone, fetchImpl: desktopFetch });
+const pcloudLinks = require(path.join(__dirname, 'pcloud-links.js')).createLinks({ home: HOME, safeStorage, shell, settings, get, fetchImpl: desktopFetch });
+const spacePass = require(path.join(__dirname, 'space-pass.js')).createPass({
+  home: HOME, settings, links:pcloudLinks, get: route => get(route, 120000),
+  trashItem: file => shell.trashItem(file),
+  releaseCopy: input => require(path.join(__dirname, 'pcloud-space.js')).releaseCopy(input),
+  isOpen: () => !!win && !win.isDestroyed() && win.isVisible() && !quitting,
+});
 const migrate = require('./migrate');
 const trayState = require(path.join(__dirname, 'tray-state'));
 const { isInside } = require(path.join(__dirname, 'file-actions'));
@@ -781,10 +791,10 @@ function post(route, body) {
   });
 }
 
-function get(route) {
+function get(route, timeout = 8000) {
   return new Promise((resolve) => {
     if (!serverPort) return resolve(null);
-    const req = http.get({ host: '127.0.0.1', port: serverPort, path: route, timeout: 8000 }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port: serverPort, path: route, timeout }, (res) => {
       let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (_) { resolve(null); } });
     }).on('error', () => resolve(null));
     req.on('timeout', () => req.destroy());
@@ -1014,21 +1024,36 @@ function registerIpc() {
   });
   handle('wb:keyphone', (event, action, input) => {
     requireDashboard(event);
+    if (['sendContact','syncContacts'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting))
+      return { error: 'Open Phone to manage contacts.' };
     return keyphone.request(action, input);
+  });
+  handle('wb:phoneContacts', (event, action, input) => {
+    requireDashboard(event);
+    if (!['state','list','connect','cancel','disconnect','auto','add','merge'].includes(action) ||
+        (!['state','list'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting)))
+      return { error: 'Open Phone to manage contacts.' };
+    return phoneContacts.request(action, input);
+  });
+  handle('wb:spacePass', (event, action, token) => {
+    requireDashboard(event);
+    if (action !== 'status' && action !== 'stop' && (!win.isVisible() || !win.isFocused() || quitting))
+      return {error:'Open Storage & copies on this PC.'};
+    return spacePass.request(action, token);
+  });
+  handle('wb:pcloudLinks', (event, action, input) => {
+    requireDashboard(event);
+    if (!['state', 'connect', 'disconnect', 'cancel', 'create', 'setup'].includes(action) ||
+        !trustedSender(event) || !win.isVisible() || !win.isFocused() || quitting)
+      return { error: 'Open the desktop app to manage pCloud links.' };
+    if (action === 'setup') return shell.openExternal('https://docs.pcloud.com/my_apps/').then(() => ({ ok: true }));
+    return pcloudLinks.request(action, input);
   });
   handle('wb:sendSms', (event, input) => {
     requireDashboard(event);
-    return keyphone.sendSms(input, async (recipient, text) => {
+    return keyphone.sendSms(input, () => {
       requireDashboard(event);
-      if (!trustedSender(event) || !win.isVisible() || !win.isFocused() || quitting) return false;
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question', title: 'Confirm SMS',
-        message: 'Send SMS to ' + recipient + ' through your KP1?',
-        detail: 'Your mobile plan may charge for one or more texts.\n\n' + text,
-        buttons: ['Cancel', 'Send SMS'], defaultId: 0, cancelId: 0, noLink: true,
-      });
-      requireDashboard(event);
-      return response === 1 && !quitting && win.isVisible() && trustedSender(event);
+      return trustedSender(event) && win.isVisible() && win.isFocused() && !quitting;
     });
   });
   handle('wb:gmailConfigure',async(_event,options={})=>{
@@ -1254,6 +1279,7 @@ if (!ownsInstance) {
 
   app.whenReady().then(() => {
     registerIpc();
+    if (isPackaged && process.platform === 'win32' && !process.env.WB_NO_WHATSAPP) phoneContacts.start();
 
     tray = new Tray(icon('tray-off.ico'));
     tray.on('click', () => openWindow());

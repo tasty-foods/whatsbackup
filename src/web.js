@@ -966,6 +966,21 @@ function createApp() {
 
   // ---- Clean up ----
   const cleanup = require('./cleanup');
+  app.get('/api/cleanup/ready', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { res.json(cleanup.ready()); }
+    catch { res.status(503).json({ error: 'Duplicate review is unavailable. Check the Library and try again.' }); }
+  });
+  app.post('/api/cleanup/ready', sameOrigin, async (req, res) => {
+    const invalid = { ok: false, moved: 0, skipped: 0 };
+    if (typeof req.body?.token !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.token) || Object.keys(req.body).length !== 1) {
+      return res.status(400).json({ ...invalid, error: 'Confirm the current duplicate review.' });
+    }
+    try {
+      const result = await cleanup.confirmReady(req.body.token);
+      res.status(result.ok ? 200 : 409).json(result);
+    } catch { res.status(503).json({ ...invalid, error: 'Check Set aside and refresh the duplicate review.' }); }
+  });
   app.get('/api/cleanup/exact',(_req,res)=>res.json(cleanup.exactStatus()));
   app.post('/api/cleanup/exact/scan',sameOrigin,(_req,res)=>res.json(cleanup.scanExact()));
   app.post('/api/cleanup/exact/stop',sameOrigin,(_req,res)=>res.json(cleanup.stopExact()));
@@ -1590,6 +1605,18 @@ function createApp() {
     const backup = path.join(cfg.DATA_DIR, 'index.before-captions-' + Date.now() + '.ndjson');
     fsx.copyFileSync(cfg.INDEX_FILE, backup);
     res.json({ dryRun: false, source, cleared: store.clearCaptions(source), backup });
+  });
+
+  // Read-only preparation. Only the desktop shell can recycle local copies.
+  app.get('/api/pcloud-cache', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { res.json(await require('./pcloud-cache').plan()); }
+    catch { res.json({ ids: [], bytes: 0, error: 'Could not check the local archive.' }); }
+  });
+  app.get('/api/pcloud-cache/:id', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { res.json(await require('./pcloud-cache').prepare(req.params.id)); }
+    catch { res.json({ ok: false }); }
   });
 
   // Where one item's files are: the copy on this PC and the one in the cloud

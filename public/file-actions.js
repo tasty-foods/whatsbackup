@@ -3,10 +3,11 @@ window.FileActions = (() => {
   const notify = text => window.Workspace?.toast(text);
   const locations = id => requestJson('/api/media/' + encodeURIComponent(id) + '/where');
   const preferred = where => where.local || where.cloud;
-  const label = { folder: 'Open folder', paths: 'Copy path', links: 'Copy file link', files: 'Copy for attachment' };
+  const label = { folder: 'Open folder', paths: 'Copy path', links: 'Copy local link', pcloud: 'pCloud link…', files: 'Copy for attachment' };
   const description = {
     folder: 'Open Explorer with this file selected',
     paths: 'Copy the full storage path',
+    pcloud: 'Create a shared link or a temporary download link with pCloud',
     links: 'Copy a file:/// link. It works only on computers that can access the same path; it is not a public share link.',
     files: 'Copy original files, then press Ctrl+V in a chat, email or folder that accepts file attachments.',
   };
@@ -46,6 +47,7 @@ window.FileActions = (() => {
   }
   async function run(action, records, button) {
     if (button?.dataset.fileBusy === '1') return;
+    if (action === 'pcloud') return window.CloudSharing.open(records);
     const original = button?.textContent;
     if (button) { button.dataset.fileBusy = '1'; button.disabled = true; button.textContent = 'Working…'; }
     try { notify(await perform(action, await resolveSelection(records))); }
@@ -71,14 +73,15 @@ window.FileActions = (() => {
       }
       if (preferred(where)) {
         const buttons = document.createElement('div'); buttons.className = 'file-action-buttons';
-        for (const action of ['folder', 'paths', 'files', 'links']) {
+        for (const action of ['folder', 'paths', 'files', 'pcloud', 'links']) {
+          if (action === 'pcloud' && (!where.cloud || !bridge?.pcloudLinks)) continue;
           const button = document.createElement('button'); button.type = 'button'; button.className = 'btn small';
           button.textContent = label[action]; button.title = description[action];
-          if (action === 'folder') button.classList.add('primary');
+          if (action === 'pcloud') button.classList.add('primary');
           button.addEventListener('click', () => run(action, [record], button)); buttons.append(button);
         }
         host.append(buttons);
-        const hint = document.createElement('p'); hint.className = 'file-location-note'; hint.textContent = 'File links work only where the same storage path is accessible.'; host.append(hint);
+        const hint = document.createElement('p'); hint.className = 'file-location-note'; hint.textContent = 'Local links require access to the same drive.'; host.append(hint);
       }
       for (const [key, name] of [['local', 'On this PC'], ['cloud', 'pCloud drive']]) {
         if (!where[key]) continue;

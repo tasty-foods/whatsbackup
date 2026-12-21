@@ -122,6 +122,13 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   } catch (e) { console.error('[backup] failed to start:', e.message); }
   // The conversations and the index follow, once a day, when that is switched on.
   try { require('./archive-backup').init(); } catch (e) { console.error('[archive-backup] failed to start:', e.message); }
+  // Defer duplicate detection until capture has loaded and imports are quiet.
+  // Scanning never moves a file. Only an explicit confirmation can do that.
+  require('./cleanup').init({ busy: () => {
+    const wa = require('./whatsapp').getState();
+    return wa.backfill.running || wa.sync.running || require('./keyphone-import').status().running ||
+      [gmail, photosPicker, require('./chatgpt'), require('./gemini'), require('./google-photos')].some(source => source.getState().busy);
+  } });
 
   // Run the history import on a schedule when one is set. Checked every ten
   // minutes rather than timed exactly: the machine sleeps, and a missed hour
@@ -175,6 +182,7 @@ server.on('error', (err) => {
 // stop the imports, then close the message database. Parts that are not loaded
 // are left alone; a part without shutdown() is skipped.
 function prepareStop() {
+  require('./cleanup').shutdown();
   require('./mcp/engine').stop();
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
   const parts = [() => gmail.shutdown(), () => photosPicker.shutdown()];

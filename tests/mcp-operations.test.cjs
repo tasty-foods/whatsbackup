@@ -174,7 +174,7 @@ test('operations round-trip through the actual dashboard on an isolated profile 
   const ctx = context({ port: server.address().port, active: () => true });
   assert.equal((await call('app_overview', {}, ctx)).whatsapp.disabled, true);
   assert.equal((await call('source_status', {}, ctx)).imports.keyphone.available, false);
-  await assert.rejects(call('run_import', { source: 'keyphone', action: 'start' }, ctx), /Keyphone/);
+  await assert.rejects(call('run_import', { source: 'keyphone', action: 'start' }, ctx), /Phone/);
   const phone = require('../src/keyphone-import');
   t.mock.method(phone, 'status', () => ({ enabled: true, available: true }));
   t.mock.method(phone, 'configure', value => ({ enabled: value, running: true }));

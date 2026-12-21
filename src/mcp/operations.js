@@ -99,12 +99,12 @@ async function sourceStatus(_, ctx) {
 
 async function runImport({ source, action }, ctx) {
   if (source === 'keyphone') {
-    if (action !== 'start') throw ctx.fail('Keyphone supports a photo rescan only.');
+    if (action !== 'start') throw ctx.fail('Phone supports a photo rescan only.');
     // Check and trigger synchronously. A delayed POST with enabled:true could
     // otherwise override the owner's decision to turn photo import off.
     const phone = require('../keyphone-import');
     const state = phone.status();
-    if (!state.available || !state.enabled) throw ctx.fail('Enable Keyphone photo import in WhatsBackUp on this PC first.');
+    if (!state.available || !state.enabled) throw ctx.fail('Enable Phone photo import in WhatsBackUp on this PC first.');
     return pick(phone.configure(true), phoneFields);
   }
   const [status, start, cancel] = sources[source];
@@ -339,9 +339,9 @@ const statusText = { type: 'string', minLength: 1, maxLength: 700 };
 module.exports = [
   tool('app_overview', 'Check WhatsBackUp version, WhatsApp connection, capture and database health, counts, gaps and import progress. Optionally measure storage and performance. Times are Unix milliseconds.',
     object({ includeStorage: bool, includePerformance: bool }), overview),
-  tool('source_status', 'Show archive counts and bytes by source, connected importers, schedules, last runs, progress and Keyphone photo import. No private phone backups or sign-in links.',
+  tool('source_status', 'Show archive counts and bytes by source, connected importers, schedules, last runs, progress and Phone photo import. No private phone backups or sign-in links.',
     object(), sourceStatus),
-  tool('run_import', 'Start or cancel an import from a linked source using existing cloud and AI settings. Keyphone start only rescans already-enabled photo imports. Google picker requires a completed selection. Only Gmail supports retry_skipped. Check source_status for completion.',
+  tool('run_import', 'Start or cancel an import from a linked source using existing cloud and AI settings. Phone start only rescans already-enabled photo imports. Google picker requires a completed selection. Only Gmail supports retry_skipped. Check source_status for completion.',
     object({ source: choice(...Object.keys(sources), 'keyphone'), action: choice('start', 'cancel', 'retry_skipped') }, ['source', 'action']), runImport, external),
   tool('whatsapp_sync', 'Sync recent activity in all changed chats (catch_up) or one chat by chatId (chat). History imports up to limit messages per chat across WhatsApp. Also stop history, sync contacts, repair unknown names or reconnect. Check app_overview for progress.',
     object({

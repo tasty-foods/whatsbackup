@@ -12,24 +12,44 @@ WhatsBackUp saves WhatsApp messages and media on Windows. It can also import ima
 
 Version 2.7.1 includes an optional private MCP server and the Windows tunnel client. Open **Settings → ChatGPT access**. You will need a private OpenAI tunnel and a restricted runtime key. [Follow the setup guide](CHATGPT.md) to connect, choose tools and test the connection. Existing connections keep their tunnel. Refresh the plugin’s tools in ChatGPT after updating.
 
-When connected, anyone allowed to use your tunnel can read archived messages, contacts, indexed text and Library previews. The connection starts off. Changes and Keyphone backup searches have separate controls. Importing images from a ChatGPT account does not enable this connection.
+When connected, anyone allowed to use your tunnel can read archived messages, contacts, indexed text and Library previews. The connection starts off. Changes and Phone backup searches have separate controls. Importing images from a ChatGPT account does not enable this connection.
 
-## Keyphone on Windows
+<a id="keyphone-on-windows"></a>
 
-The Windows installer includes Keyphone. Open **Keyphone** in the sidebar. The phone controls work locally, independently of your WhatsApp connection. Existing online sources, imports and status schedules in WhatsBackUp retain their own settings.
+## Phone on Windows
 
-- **USB backup**. Connect your KP1 with a data cable, unlock it and choose **File transfer (MTP)**. Turn on **Automatic USB backup**. WhatsBackUp remembers the linked device. The phone may need File transfer selected again on each connection. The first backup saves all exposed files. Later checks compare the contents and keep new and changed files, including earlier versions. Wait until the check finishes before disconnecting.
-- **SMS backup**. Pair your KP1 in Windows Bluetooth settings and choose **Connect KP1**. Choose **Back up SMS** and allow message access on your phone. Automatic SMS backup is optional and checks every two minutes.
-- **Conversations**. Choose **All** to see SMS and WhatsApp together, or **Keyphone → SMS** for texts alone. The Windows app matches direct chats by phone number. It uses names supplied by the phone during backup and matching WhatsApp contacts. Short codes, unknown senders and ambiguous matches stay separate. Select **WhatsApp** to hide texts. This view leaves the two archives separate and keeps SMS out of WhatsApp search, cloud copies and AI indexing.
-- **Sending a text**. Keep your KP1 nearby with Bluetooth on. In **All** or **SMS**, type at the bottom of a conversation that shows **SMS via KP1**. Or choose **New SMS** to find a contact or enter a full international number. Press **Enter** or **Send SMS** to review, then check the exact number and text in Windows. Only confirming in Windows submits the text to the KP1. WhatsApp stays read-only. Normal carrier charges may apply, including multiple parts for longer messages. A temporary “Submitted to KP1” bubble confirms submission only. Check Sent on the phone if the connection drops. The app does not automatically retry. Sent texts are archived on the next backup if the phone saves them. ChatGPT has no send control.
+Open **Phone** in the sidebar. The app keeps existing Keyphone backups. Bluetooth features depend on the phone and the permissions it shares with Windows. You can use Phone even when WhatsApp is disconnected.
+
+- **USB backup**. Connect your phone with a data cable, unlock it and choose **File transfer (MTP)**. Turn on **Automatic USB backup**. WhatsBackUp remembers the linked device. The phone may need File transfer selected again on each connection. The first backup saves all exposed files. Later checks compare the contents and keep new and changed files, including earlier versions. Wait until the check finishes before disconnecting.
+- **SMS backup**. Pair your phone in Windows Bluetooth settings, choose **Connect phone**, then pick it from the list. Choose **Back up SMS** and allow message access on your phone. Automatic SMS backup is optional and checks every two minutes.
+- **Conversations**. **All** combines SMS and WhatsApp history for matching phone numbers. Choose **SMS** or **WhatsApp** to see just that source. Each view opens at the newest messages. Short codes, unknown senders and ambiguous matches stay separate. The app keeps SMS out of WhatsApp search, cloud copies and AI indexing.
+- **Sending a text**. In **All** or **SMS**, check the number next to the text box or use **New SMS**. **Enter** and **Send SMS** send immediately through your Bluetooth phone. Use **Shift + Enter** for a new line. Normal carrier charges may apply, including multiple parts for longer texts. WhatsApp conversations are read-only. ChatGPT cannot send texts.
+- **SMS status**. The clock means the phone accepted the text. One tick means it appears in Sent. Two ticks mean the phone reported delivery. Some phones and carriers never provide delivery reports. If the connection drops, check Sent on the phone before trying again. WhatsBackUp does not retry automatically.
+- **Contacts**. Choose **Phone → Contacts → Read phonebook** and allow Bluetooth contact access. Compare contacts by phone number and review duplicates. You can [connect Google Contacts](GOOGLE_SETUP.md#google-contacts) separately. Choose **Send to phone** for a missing contact, then accept the card on a phone that supports Bluetooth Object Push.
 - **Bluetooth files**. Choose **Receive files** and then share selected files from your phone over Bluetooth. Turn receiving off when you finish.
-- **Photo import**. Open **Sources & imports → Keyphone → Turn on photo import** or use **Keyphone → Import photos into Library**. This saves copies of existing and new pictures from the USB and Bluetooth backups. The app checks about every 20 seconds while running and skips identical pictures. Choose **Library → Source → Keyphone** to browse them. Your normal cloud copy and AI settings apply. Turning off import keeps existing Library copies.
-- **Local preview only**. With photo import off, you can still show unimported pictures in the Library without uploading them. Open **Keyphone → All files** to find the original backups.
+- **Photo import**. Open **Sources & imports → Phone → Turn on photo import** or use **Phone → Import photos into Library**. This saves copies of existing and new pictures from the USB and Bluetooth backups. The app checks about every 20 seconds while running and skips identical pictures. Choose **Library → Source → Phone** to browse them. Your normal cloud copy and AI settings apply. Turning off import keeps existing Library copies.
+- **Local preview only**. With photo import off, you can still show unimported pictures in the Library without uploading them. Open **Phone → All files** to find the original backups.
 - **In the background**. Closing the window leaves WhatsBackUp running in the tray. Quit WhatsBackUp to stop all backups. Use its existing Start with Windows setting for automatic launch after sign-in.
 
 The integrated app reads the existing `%LOCALAPPDATA%\KeyphoneDesk` archive in place. Keep the same Windows account to open Windows-protected SMS. Your photo and file copies are ordinary files. SMS, other files and local previews stay out of the Library’s cloud and AI processing. Importing a photo does not schedule a status post. WhatsBackUp uninstall leaves your local backups in place.
 
 If upgrading from standalone Keyphone, exit it before opening this build. Remove the old Keyphone application in Windows Installed apps once you have checked your counts in WhatsBackUp. The old uninstaller turns off local previews. Choose **Local preview only** or enable photo import in WhatsBackUp.
+
+## pCloud links
+
+Select up to 20 backed-up files in Library, or open a photo or file and choose **pCloud link**. For a single file, **Show in pCloud Drive** selects it in Explorer. Right-click it and use pCloud’s sharing menu.
+
+To generate links in WhatsBackUp, register an app in [pCloud My Apps](https://docs.pcloud.com/my_apps/) with access to existing files. Add the redirect address shown in WhatsBackUp (`http://127.0.0.1:48241/pcloud/callback`). Enter the app key, choose **Connect pCloud**, then approve your own account in the browser. Windows encrypts the saved connection. **Disconnect pCloud** forgets it on this PC. Existing shared links remain active until they expire or you disable them in pCloud.
+
+**Shared link** opens a preview page and can request a password and expiry. **Direct link** downloads the original with an expiry chosen by pCloud. Check the selected filenames before choosing **Create link**. Anyone with a working link and any required password can access the file. Copy the generated links and share them yourself. WhatsBackUp checks the existing pCloud file against the archive before requesting its link.
+
+## Storage and identical files
+
+Open **Storage & copies → Save PC space**. Connect pCloud and select **Review PC copies** for a one-time check of the default media folder. After you approve, WhatsBackUp compares files at least seven days old with the pCloud server. Only eligible, verified local copies are moved to the Windows Recycle Bin. They still use disk space there. Check the cloud originals and keep an independent backup before permanently removing anything.
+
+Keep the search index and cached previews on the PC for offline use. Opening a cloud-only original or creating a missing thumbnail requires the drive. Check pCloud for completed uploads before relying on the cloud copy.
+
+Home and Clean up offer exact matches automatically. Review the originals and extra copies before confirming. Only extras with an independent matching original in each location are eligible for this batch. **Set aside** removes the selected duplicates from the Library and cloud folder and keeps recoverable files locally. Restore them under **Clean up**. Only **Delete forever** permanently removes the set-aside files and releases their disk space.
 
 ## Save your first items
 
@@ -53,7 +73,7 @@ The app depends on these services' web clients. A completed import may still inc
 
 In the redesigned workspace, **Library** searches chats, captions and filenames. Source, type, date and other filters narrow the results; **Clear all** removes the filters. Expand **Albums & tags** to explore groups. **Conversations** reads and searches saved WhatsApp message text.
 
-Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes matching files, including videos and documents. Both ZIP options include imported Keyphone pictures and skip local previews. You can access the originals under **Keyphone → All files**. If a selected file is unavailable, the app explains the problem before starting the download.
+Use the star on a file to add it to **Favourites**. **Save view** keeps your current search, filters and sort order in the sidebar. Choose **Select files**, mark the files you need and use **Export selected** for a ZIP of that selection. **Export view** includes matching files, including videos and documents. Both ZIP options include imported phone pictures and skip local previews. You can access the originals under **Phone → All files**. If a selected file is unavailable, the app explains the problem before starting the download.
 
 Open **Settings → Appearance** for light, dark or system colour, comfortable or compact density, grid/masonry/list layouts and your starting screen. Switch off hover video previews or reduce motion there. These changes save immediately. **Ctrl K** focuses search; **Ctrl ,** opens appearance settings; **Esc** closes a dialog or preview.
 

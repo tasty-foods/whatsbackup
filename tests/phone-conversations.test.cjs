@@ -77,25 +77,45 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
         text('52', '+12025550122', 'secretfixture <img src=x>', -180000, 'inbox', 'Luca'),
       ];
       window.calls = [];
+      window.contactActions = [];
+      window.phoneLoaded = false;
+      window.smsRows[0].Delivery = 'delivered';
       window.desktop = {
         keyphone: async (action, data) => {
-          if (action === 'state') return { paired: true, smsUpload: true, messages: window.smsRows.length };
+          if (action === 'syncContacts') window.phoneLoaded = true;
+          if (action === 'state' || action === 'syncContacts') return { paired: true, smsUpload: true, messages: window.smsRows.length,
+            deviceName:'Sample phone', contacts:window.phoneLoaded ? 2 : 0, phonebook:true, contactPush:true, contactsAt:window.phoneLoaded ? new Date().toISOString() : null };
+          if (action === 'contacts') return [{ Name:'Mira Cohen', Address:'+32470000001' }, { Name:'Simon', Address:'+12025550197' }];
+          if (action === 'sendContact') { window.contactActions.push([action,data.number]); return {offered:true}; }
           if (action === 'messages') return window.smsRows.slice(data.offset, data.offset + 51);
           throw Error('Unexpected action');
         },
-        sendSms: async (...args) => { window.calls.push(args); return window.calls.length === 1 ? { cancelled: true } : { submitted: true }; },
+        phoneContacts: async (action,data) => {
+          if (action === 'state') return {configured:true,connected:true};
+          if (action === 'list') return {items:[{name:'Mira Cohen',number:'+32470000001'},{name:'Joel',number:'+12025550180'}]};
+          if (action === 'add') { window.contactActions.push([action,data.number]); return {added:true}; }
+          throw Error('Unexpected contacts action');
+        },
       };
     }, ts);
+    // Use the real gesture guard with a synthetic IPC destination. No
+    // Bluetooth, account, native window or carrier is involved.
+    const preload = fs.readFileSync(path.resolve(__dirname, '../electron/preload.js'), 'utf8');
+    await page.evaluateOnNewDocument('((require) => {' + preload + '\n})(() => ({' +
+      'contextBridge: { exposeInMainWorld: (key, api) => { if(key==="desktop") window.desktop.sendSms=api.sendSms; } },' +
+      'ipcRenderer: { invoke:async (action,data) => { if(action!=="wb:sendSms") throw Error("Unexpected IPC");' +
+      'window.calls.push([data.recipient,data.text]); return window.calls.length === 1 ? {cancelled:true} : {submitted:true}; } } }))');
     await page.goto(base);
     const click = async selector => { await page.waitForSelector(selector, {visible:true}); await page.click(selector); };
     const open = id => click('#chats [data-chat="' + id + '"]');
     const ids = () => page.$$eval('#thread-body .bubble', list => list.map(b => b.dataset.messageId));
     await click('[data-v=convo]');
-    await page.waitForSelector('#chats .ci-channel');
+    await page.waitForSelector('#chats .source-text');
     await open(chatId);
     await page.waitForSelector('.bubble.sms.out');
     assert.deepEqual(await ids(), ['sms:51','wa1','sms:1','wa2','sms:2']);
     assert.equal(await page.$$eval('#thread-body .day-sep', rows => rows.length), 1);
+    assert.equal(await page.$eval('.sms.out .sms-check', e => e.title), 'Delivered');
     await capture('mixed');
     assert.equal(await page.$eval('#sms-recipient', e => e.textContent), '+32470000001');
     await click('#sms-text');
@@ -111,8 +131,9 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
     await page.type('#sms-text', 'draftfixture');
     await capture('compose');
     assert.deepEqual(await page.evaluate(() => window.calls), []);
+    assert.ok(await page.evaluate(async () => (await window.desktop.sendSms('+32470000001','draftfixture')).cancelled));
     await page.keyboard.press('Enter');
-    assert.match(await page.$eval('#sms-result', e => e.textContent), /Cancelled/);
+    assert.match(await page.$eval('#sms-result', e => e.textContent), /No text sent/);
     assert.deepEqual(await page.evaluate(() => window.calls), [['+32470000001','draftfixture']]);
     assert.equal(await page.$eval('#sms-text', e => e.value), 'draftfixture');
     await click('#sms-new');
@@ -124,7 +145,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
     await page.type('#sms-text', 'draftfixture');
     await click('#sms-review');
     await page.waitForSelector('.bubble.sms[data-message-id^="sms:submitted-"]');
-    assert.match(await page.$eval('.sms .b-meta', e => e.textContent), /Submitted/);
+    assert.match(await page.$eval('.sms .sms-check', e => e.title), /Submitted/);
     assert.equal(await page.$eval('#sms-text', e => e.value), '');
     await page.evaluate(() => {
       window.smsRows.unshift({ Id: 'saved', Address: '+12025550125', Direction: 'sent', Time: new Date().toISOString(), Body: 'draftfixture' });
@@ -132,6 +153,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
     });
     await page.waitForSelector('[data-message-id="sms:saved"]');
     assert.deepEqual(await ids(), ['wa3','sms:saved']);
+    assert.match(await page.$eval('.sms.out .sms-check', e => e.title), /Sent/);
     await open(chatId);
     assert.equal(await page.$eval('#sms-text', e => e.value), 'draftfixture');
     await click('[data-channel=sms]');
@@ -157,6 +179,17 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
     assert.equal(await page.$eval('#sms-reply', e => e.hidden), true);
     assert.equal(await page.$eval('#sms-new', e => e.hidden), true);
     await click('#nav-keyphone');
+    await capture('phone-settings');
+    await click('[data-kp-view=contacts]');
+    await page.waitForSelector('#kp-directory article');
+    await click('#kp-read');
+    await page.waitForFunction(() => document.querySelectorAll('#kp-directory article').length === 3);
+    await capture('phone-contacts');
+    assert.equal(await page.$$eval('#kp-directory article button', nodes => nodes.length), 2);
+    await click('#kp-directory [aria-label^="Send contact"]');
+    await page.waitForFunction(() => document.querySelector('#kp-directory').textContent.includes('Card offered'));
+    await click('#kp-directory [aria-label^="Add Simon"]');
+    assert.deepEqual(await page.evaluate(() => window.contactActions), [['sendContact','+12025550180'],['add','+12025550197']]);
     await click('#kp-messages');
     await page.waitForSelector('[data-channel=sms][aria-pressed=true]');
     await open(chatId);

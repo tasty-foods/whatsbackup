@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WhatsBackUp · Save and search your WhatsApp files on Windows</title>
-  <meta name="description" content="Save WhatsApp photos, messages and documents on your PC. Find words inside files, transcribe voice notes with optional AI, and keep a copy in your cloud folder.">
+  <title>WhatsBackUp · Your WhatsApp and phone archive for Windows</title>
+  <meta name="description" content="Save WhatsApp chats, phone photos and SMS on Windows. Find files by their contents, keep a second copy and send texts through your phone via Bluetooth.">
   <link rel="canonical" href="https://whatsbackup.cc/">
   <meta name="theme-color" content="#fbfaf5">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="WhatsBackUp">
   <meta property="og:title" content="Find that photo from the chat. · WhatsBackUp">
-  <meta property="og:description" content="A free Windows app for saving WhatsApp photos, messages and files somewhere you can find them again.">
+  <meta property="og:description" content="Save WhatsApp chats, phone photos and SMS on Windows. Search your archive and send texts through a compatible Bluetooth phone.">
   <meta property="og:url" content="https://whatsbackup.cc/">
   <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=wb">
   <meta property="og:image:width" content="1200">
@@ -23,9 +23,10 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" href="assets/wb-monogram.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/archive.css">
+  <script src="assets/site.js" defer></script>
   <script src="assets/analytics.js" defer></script>
   <script type="application/ld+json">
-    {"@context":"https://schema.org","@type":"SoftwareApplication","name":"WhatsBackUp","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10 or 11, 64-bit","url":"https://whatsbackup.cc/","installUrl":"https://whatsbackup.cc/download.html","releaseNotes":"https://github.com/tasty-foods/whatsbackup/releases/latest","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Save WhatsApp messages and media on Windows, search document text and optionally copy the archive to a cloud folder."}
+    {"@context":"https://schema.org","@type":"SoftwareApplication","name":"WhatsBackUp","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10 or 11, 64-bit","url":"https://whatsbackup.cc/","installUrl":"https://whatsbackup.cc/download.html","releaseNotes":"https://github.com/tasty-foods/whatsbackup/releases/latest","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Archive WhatsApp messages, phone photos and supported Bluetooth texts on Windows. Search inside documents and keep a copy in a cloud folder."}
   </script>
 </head>
 <body>
@@ -34,7 +35,7 @@
     <div class="wrap topbar-inner">
       <a class="brand" href="./" aria-label="WhatsBackUp home"><img src="assets/wb-monogram.svg" width="36" height="36" alt="">WhatsBackUp</a>
       <nav aria-label="Main navigation">
-        <a href="#solutions">Solutions</a><a href="#setup">Set up</a><a href="faq.html">Help</a>
+        <a href="#solutions">Features</a><a href="#conversations">Conversations</a><a href="faq.html">Help</a>
         <a href="download.html" class="nav-action">Download <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
@@ -42,11 +43,10 @@
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="kicker"><span class="eyeline" aria-hidden="true"></span> WhatsApp archive for Windows</p>
         <h1 id="hero-title">Find that photo<br><em>from the chat.</em></h1>
-        <p class="intro">Save WhatsApp photos, messages and files on your PC. Find a conversation by a word you remember.</p>
+        <p class="intro">Save WhatsApp chats and photos on your PC. Send texts through a compatible Bluetooth phone.</p>
         <div class="hero-actions"><a href="download.html" class="button"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 3.3 8.3 2.4v6.7H2zm7.8-1.1L18 1v8.1H9.8zM2 10.6h6.3v7L2 16.7zm7.8 0H18V19l-8.2-1.2z" fill="currentColor"/></svg>Download for Windows</a><a class="underlink" href="#solutions">See what it saves <span aria-hidden="true">↓</span></a></div>
-        <p class="fineprint">Free · Windows 10 &amp; 11 (64-bit)</p>
+        <p class="fineprint">Free · Windows 10 &amp; 11 (64-bit) · Version <span data-version>2.9.0</span></p>
       </div>
       <figure class="hero-art">
         <img src="assets/archive-hero-1120.webp" srcset="assets/archive-hero-620.webp 620w, assets/archive-hero-1120.webp 1120w" sizes="(max-width: 760px) 100vw, 52vw" alt="A golden folder holding photos of a lake trip, a spaniel and a flower." width="1120" height="747" fetchpriority="high">
@@ -55,6 +55,7 @@
     <aside class="sources" aria-label="Optional import sources">
       <div class="wrap sources-inner">
         <p>Also bring in</p>
+        <a href="faq.html#phone-backup"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>Phone</a>
         <a href="faq.html#gmail"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6v13h18V6l-9 7zM3 6l9 7 9-7"/></svg>Gmail</a>
         <a href="faq.html#google-photos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12H3a4.5 4.5 0 0 1 9 0Zm0 0V3a4.5 4.5 0 0 1 0 9Zm0 0h9a4.5 4.5 0 0 1-9 0Zm0 0v9a4.5 4.5 0 0 1 0-9Z"/></svg>Google Photos</a>
         <a href="faq.html#ai-images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8.6 5v10L12 22l-8.6-5V7z"/><path d="m12 7 4.4 2.5v5L12 17l-4.4-2.5v-5zM12 2v5m8.6 0-4.2 2.5m4.2 7.5-4.2-2.5M12 22v-5m-8.6 0 4.2-2.5M3.4 7l4.2 2.5"/></svg>ChatGPT</a>
@@ -63,55 +64,88 @@
     </aside>
     <section class="solutions wrap" id="solutions" aria-labelledby="solutions-title">
       <span class="legacy-anchor" id="features"></span><span class="legacy-anchor" id="tools"></span>
-      <p class="kicker"><span class="eyeline" aria-hidden="true"></span> Inside the archive</p>
-      <h2 id="solutions-title">Put your chats to use.</h2>
+      <h2 id="solutions-title">What goes into your archive?</h2>
       <div class="stories">
         <article>
           <img src="assets/solutions-capture.webp" width="1080" height="780" loading="lazy" decoding="async" alt="Capture settings for photos, videos and voice notes beside a sample hiking photo.">
-          <h3>Save what they send.</h3>
-          <p>Keep messages, photos and videos as they arrive. Turn on documents or voice notes when you need those too.</p>
+          <h3>WhatsApp on your PC</h3>
+          <p>Link once to save messages, photos and videos as they arrive. Add documents and voice notes if you want them.</p>
           <details><summary>Can I bring in older chats?</summary><p>Import the history still available to your linked WhatsApp device. Keep the app running to capture new messages.</p></details>
         </article>
         <article>
           <img src="assets/solutions-search.webp" width="1080" height="780" loading="lazy" decoding="async" alt="A search for “lake” finds the word in a transcribed hiking voice note.">
-          <h3>Find the words inside.</h3>
-          <p>Search messages or text inside PDFs and Office files. With optional AI, you can also search photo descriptions and transcribe a voice note.</p>
+          <h3>Search inside your files</h3>
+          <p>Type a word to find a chat, PDF or Office file. Optional AI makes photo descriptions and voice notes searchable too.</p>
           <details><summary>Which version did we approve?</summary><p>Optional AI groups related versions and suggests a final. Pick the one you want and the app copies it into your Finals folder.</p></details>
         </article>
         <article>
           <img src="assets/solutions-folders.webp" width="1080" height="780" loading="lazy" decoding="async" alt="A trail map filed by source, month and document type in a cloud folder.">
-          <h3>Keep a second copy.</h3>
-          <p>Pick a cloud-synced folder for your files. Switch on daily backups to keep a copy of your conversations and archive index there too.</p>
-          <details><summary>How do I check a copy?</summary><p>The app checks for missing files and compares their sizes in your chosen folder. Your cloud app shows when the upload finishes.</p></details>
+          <h3>Keep a second copy</h3>
+          <p>Send media to a cloud folder you choose. Turn on daily backups to include your WhatsApp chats and archive index.</p>
+          <details><summary>Can I search offline?</summary><p>Yes. Search indexed text and browse cached thumbnails on your PC. You need access to the files for originals and new previews. <a href="faq.html#cloud">Check cloud uploads</a></p></details>
         </article>
+      </div>
+    </section>
+    <section class="phone-story" id="conversations" aria-labelledby="conversation-title">
+      <div class="wrap conversation-inner">
+        <div class="conversation-copy">
+          <h2 id="conversation-title">One person.<br>One conversation.</h2>
+          <p>When the numbers match, texts and WhatsApp messages appear together in time order. Try switching sources in the sample.</p>
+          <dl class="routes">
+            <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5.1A9 9 0 1 1 21 11.5Z"/><path d="M8.5 11.5h.01m3.5 0h.01m3.5 0h.01"/></svg>WhatsApp</dt><dd>Read saved chats</dd></div>
+            <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>SMS</dt><dd>Reply via your phone’s SIM</dd></div>
+          </dl>
+          <p class="receipt-legend"><span><svg viewBox="0 0 22 16" aria-hidden="true"><circle cx="11" cy="8" r="6.5"/><path d="M11 4v4l3 1"/></svg>Submitted</span><span><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m4 8 4 4 9-9"/></svg>Sent</span><span><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m1 8 4 4 9-9m-4 8 1 1 9-9"/></svg>Delivered*</span></p>
+          <p class="receipt-limit">*Only when your phone reports delivery.</p>
+          <a href="faq.html#sms" class="underlink">Check Bluetooth support <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="sample-thread" role="group" aria-label="Sample conversation with Nina">
+          <div class="sample-head">
+            <strong>Nina</strong>
+            <span>Sample conversation</span>
+          </div>
+          <div class="switch-source" role="group" aria-label="Filter the sample by source">
+            <label><input type="radio" name="source" value="all" checked>All</label>
+            <label><input type="radio" name="source" value="wa">WhatsApp</label>
+            <label><input type="radio" name="source" value="sms">SMS</label>
+          </div>
+          <ol class="sample-messages">
+            <li class="wa">Here’s the ferry timetable.
+              <span class="sample-file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4"/></svg>Lake ferry.pdf</span>
+              <small>WhatsApp · 09:14</small>
+            </li>
+            <li class="sms outgoing">Where should we meet?<small>SMS · 09:17 <span role="img" aria-label="Delivered" title="Delivered"><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m1 8 4 4 9-9m-4 8 1 1 9-9"/></svg></span></small></li>
+            <li class="wa">At the pier by the café.<small>WhatsApp · 09:18</small></li>
+            <li class="sms outgoing">See you there at ten!<small>SMS · 09:19 <span role="img" aria-label="Sent" title="Sent"><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m4 8 4 4 9-9"/></svg></span></small></li>
+          </ol>
+        </div>
       </div>
     </section>
     <section class="updates" id="new" aria-labelledby="updates-title">
       <div class="wrap updates-inner">
-        <div><p class="kicker"><span class="eyeline" aria-hidden="true"></span> Recent updates</p>
-          <h2 id="updates-title">More ways to find it.</h2>
+        <div>
+          <h2 id="updates-title">More ways to use your archive.</h2>
+          <p class="version-line">Windows download · <a href="download.html">Version <span data-version>2.9.0</span></a></p>
           <a class="underlink" href="https://github.com/tasty-foods/whatsbackup/releases/latest">Release notes <span aria-hidden="true">↗</span></a>
         </div>
         <div class="short-list">
-          <details><summary>2.6.3 · Keyphone photos in your Library</summary><p>Choose Keyphone under Sources &amp; imports to add pictures already backed up from your KP1 and import new ones automatically. Select Keyphone in the Library to find them. Your cloud copy and AI settings apply to imported photos. SMS and other phone files stay on your PC.</p></details>
-          <details><summary>2.6.2 · Keyphone backups</summary><p>Connect a KP1 by USB and choose File transfer to back up new and changed files automatically. Over Bluetooth you can save texts or receive files you share from the phone. Turn on Show photos in Library to see your pictures alongside your existing archive. Keyphone backups stay on your PC.</p></details>
-          <details><summary>2.6.0 · Ask anything</summary><p>The app opens on one search box for photos, videos, documents, voice notes, messages, topics, chats and people. Type in any language and results appear as you type. With optional AI, press Enter to have the request understood and checked, get an answer with sources, or say the request aloud.</p></details>
-          <details><summary>2.5.2 · Yiddish voice notes</summary><p>Connect Yiddish Tools in AI settings to transcribe voice notes detected as Yiddish. Read them in Conversations or alongside the audio. Your Yiddish Tools plan or credits apply.</p></details>
-          <details><summary>2.5.1: subject folders and readable filenames</summary><p>Browse documents alongside photos in Library. Cloud copies can use the subject of each file for its folder and name. Preview existing files before reorganizing them, and find the release history in What’s new.</p></details>
-          <details><summary>2.5.0: steadier saving, clearer status</summary><p>The app reconnects by itself, catches up fully after a break and now saves archived chats too. The tray says what is going on, settings and archive files are kept safer, AI wastes less money and keeps document text on your PC unless you allow it, and the dashboard is smoother and cleaner.</p></details>
-          <details><summary>Bring your Google Photos along</summary><p>Pick individual photos, import a Google Takeout folder, or schedule scans of your main Google Photos timeline after signing in.</p></details>
-          <details><summary>Find an attachment from Gmail</summary><p>Connect Gmail with read-only access and browse its attachments in the Library. Choose Gmail under Source to find them. The <a href="faq.html#gmail">Gmail setup guide</a> explains the Google connection.</p></details>
-          <details><summary>Ask a question about your archive</summary><p>With optional AI, Ask anything can point you back to the messages and files behind an answer. Choose your provider and set a spending limit.</p></details>
+          <details open><summary>Ask ChatGPT about your archive</summary><p>“Where did Nina say to meet?” Connect ChatGPT through a private OpenAI tunnel to search saved messages, documents and transcripts. You can also approve a full-resolution photo or close-up on your PC. <a href="faq.html#chatgpt">How access works</a></p></details>
+          <details><summary>Match contacts across devices</summary><p>Compare phone numbers from your Bluetooth phonebook, WhatsApp and Google Contacts. Group duplicates, copy new contacts to Google or send a contact card to a compatible phone. <a href="faq.html#contacts">Check what can sync</a></p></details>
+          <details><summary>Back up a phone without WhatsApp</summary><p>Pair a compatible phone to save texts over Bluetooth, or use USB for files and photos. Turn on photo import to add existing and new pictures to your Library. <a href="faq.html#phone-backup">Connect your phone</a></p></details>
+          <details><summary>Find a quote in a voice note</summary><p>Transcribe one recording or turn on automatic transcription. You can route Yiddish recordings to Yiddish Tools with a separate account and credits. <a href="privacy.html#ai-data">What goes to your provider</a></p></details>
+          <details><summary>Keep originals in pCloud</summary><p>Search and browse saved previews offline. Review older PC copies and let WhatsBackUp check each one against pCloud before moving it to the Recycle Bin. <a href="faq.html#save-space">How to save PC space</a></p></details>
+          <details><summary>Share a file or a pCloud link</summary><p>Paste a file into an email or send a link to a backed-up copy. Choose a pCloud preview page with an optional password or a temporary download link. <a href="faq.html#pcloud">How to share</a></p></details>
+          <details><summary>Keep the final version and tidy up copies</summary><p>Save your final file in its own folder. WhatsBackUp finds identical copies automatically. Review the extras on Home, then set them aside in one step. <a href="faq.html#duplicates">What stays safe?</a></p></details>
         </div>
       </div>
     </section>
     <section class="setup" id="setup" aria-labelledby="setup-title">
       <span class="legacy-anchor" id="how"></span><span class="legacy-anchor" id="start"></span>
       <div class="wrap setup-inner">
-        <div><p class="kicker"><span class="eyeline" aria-hidden="true"></span> Getting started</p><h2 id="setup-title">Start with one chat.</h2>
+        <div><h2 id="setup-title">Start with one chat.</h2>
           <a class="button light-button" href="download.html">Get WhatsBackUp for Windows <span aria-hidden="true">↗</span></a>
         </div>
-        <ol class="steps"><li>Install the free Windows app.</li><li>Choose a folder on your PC.</li><li>Scan the QR code in WhatsApp’s Linked devices.</li></ol>
+        <ol class="steps"><li>Install the app and choose a folder.</li><li>Link WhatsApp or <a href="faq.html#phone-backup">pair a phone over Bluetooth</a>.</li><li>Open Conversations to see saved messages.</li></ol>
       </div>
     </section>
   </main>

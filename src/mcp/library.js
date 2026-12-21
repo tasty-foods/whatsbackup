@@ -1,7 +1,7 @@
 'use strict';
 
 // Operate on the running engine's archive. A dashboard record ID is never
-// a file name or a URL, and an imported KP1 picture has a normal Library ID.
+// a file name or a URL, and an imported phone picture has a normal Library ID.
 // These tools never access the separate phone catalogue or SMS.
 const path = require('node:path');
 const fs = require('node:fs/promises');
@@ -62,7 +62,7 @@ function visible(key) {
 }
 function selected(values, ctx) {
   const records = values.map(key => visible(raw(key, 'media')));
-  if (records.some(rec => !rec)) throw ctx.fail('Choose items currently in the Library. Only imported Keyphone photos are available.');
+  if (records.some(rec => !rec)) throw ctx.fail('Choose items currently in the Library. Only imported phone photos are available.');
   if (new Set(records).size !== records.length) throw ctx.fail('Choose each item once.');
   return records;
 }
@@ -100,7 +100,7 @@ const tools = [
     }),
 
   {
-    ...external('inspect_photo', 'Inspect one Library photo at the original saved resolution, including imported Keyphone photos. Use a raw ID or media:<id>. For tiny print, crop the upright original using percentages from the top left, e.g. left 50, top 0, width 50, height 50 for the top right quarter. Metadata is removed. Request only the photo the user wants to inspect.',
+    ...external('inspect_photo', 'Inspect one Library photo at the original saved resolution, including imported phone photos. Use a raw ID or media:<id>. For tiny print, crop the upright original using percentages from the top left, e.g. left 50, top 0, width 50, height 50 for the top right quarter. Metadata is removed. Request only the photo the user wants to inspect.',
       object({ id, crop: object({
         left: { type: 'integer', minimum: 0, maximum: 99 },
         top: { type: 'integer', minimum: 0, maximum: 99 },

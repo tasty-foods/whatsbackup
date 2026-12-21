@@ -1,35 +1,53 @@
 # WhatsBackUp
 
-> Free Windows desktop app for keeping a searchable archive of WhatsApp messages, photos and files. Optional sources bring in Gmail attachments, Google Photos, ChatGPT conversation images and Gemini Library images.
+> Free Windows desktop app for archiving WhatsApp messages, photos and files, and reading and sending SMS through a compatible Bluetooth phone. Optional sources bring in Gmail attachments, Google Photos, ChatGPT conversation images and Gemini Library images.
 
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.6.3
+- Version covered here: 2.9.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
 ## Archive and imports
 
-- Optional Keyphone support backs up new and changed KP1 files in USB File transfer mode, saves SMS over Bluetooth and receives files shared over Bluetooth. Optional photo import adds existing and new pictures to the Library with normal cloud and AI settings. Select Keyphone in the Library source list. Local previews, SMS and other Keyphone files stay on the PC.
 - Link WhatsApp with the phone's Linked devices menu. Capture new messages and selected media while the app is running. Request older history still available to the linked device. The app creates a desktop archive. Use WhatsApp's supported phone backup or transfer tools for restoring chats to a phone.
 - Connect Gmail with read-only permission to import attachments. Optional searches and schedules narrow the import.
 - Google Photos has three import paths. The official Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline and can run on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Automatic imports can retry after a failed attempt.
 - Gmail and Google Photos Picker require a user-supplied Google desktop OAuth client. Takeout folder imports do not need this setup.
 - Connect ChatGPT to import uploaded and generated conversation images. Connect Gemini to import generated Library images.
 
+## Phone, SMS and contacts
+
+- Use Phone on Windows to save SMS over Bluetooth on phones supporting message access. SMS backup can run automatically. File backup uses USB File transfer mode on supported devices. Bluetooth can also receive individually shared files.
+- Conversations groups saved SMS and WhatsApp history by matching phone number. Filter by All, WhatsApp or SMS. WhatsApp chat history is read-only. A supported phone with Bluetooth SMS sending capability can send texts through its SIM. Carrier charges may apply.
+- The clock means the handset accepted the text, one tick means it appears in Sent and two mean the phone reports delivery. Read status is unavailable. If disconnected, check the phone before retrying.
+- Phone → Contacts groups Bluetooth phonebook entries, WhatsApp and optional Google Contacts by full number. Review conflicting names. After Google authorization, add missing contacts individually or enable automatic copying of new phone contacts without conflicts every 15 minutes. Sending a contact to a compatible phone uses Bluetooth Object Push. Accept the contact card on the phone. No automatic two-way sync with the handset or direct editing of WhatsApp contacts.
+- Phone → Contacts → Review contacts identifies repeated entries. Use Google Merge & fix for each Google account, then refresh. WhatsBackUp never deletes contacts automatically.
+- Local photo previews stay on the PC. Optional photo import adds existing and new pictures to the Library with normal cloud and AI settings. SMS and other phone files stay outside the Library.
+
 ## Find and reuse files
 
 - Ask anything is the opening screen: one search box over file names, captions, messages, photo and video descriptions, document text, voice-note transcripts, topics, chats, albums and contacts. Without AI it matches words on the PC as the user types and understands kinds, dates and chat names in several languages. With optional AI it interprets a request in any language, checks the best results, answers questions with numbered sources and accepts spoken requests.
 - The Library’s Documents & files filter includes file types such as PDF, spreadsheet and audio. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
 - Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
-- Keep as final copies the chosen version. Full-file duplicate checks and reversible quarantine help manage extra copies.
+- Keep as final copies the chosen version. An automatic exact-file scan offers extras within the same chat or source on Home and Clean up. Favourites, marked finals and queued Status items are protected. Confirm Set aside to move extra PC and cloud copies together. Restore in Clean up.
 - Status Studio is an optional WhatsApp status scheduler. It starts in dry run and requires the user to enable live posting.
+
+## Private ChatGPT connection
+
+- Settings → ChatGPT access is separate from ChatGPT image import and local AI settings. The bundled MCP server and dedicated private OpenAI tunnel let ChatGPT query the archive while the PC and WhatsBackUp are running. Access starts off. Everyone with tunnel access can use the same archive.
+- Read-only requests can return saved messages, contacts, documents, transcripts, photos as previews and backup information. Enable changes and approve each action on Windows to run an import, organise media or share a Library photo or crop at its saved pixel resolution. The file on disk stays unchanged.
+- Phone backup status requires separate access. Each SMS or backup file name search also needs approval on Windows. The connector cannot send SMS or direct WhatsApp messages. Disconnect before uninstalling.
+- Guide: https://github.com/tasty-foods/whatsbackup/blob/master/CHATGPT.md
 
 ## Storage and privacy
 
 - Choose a local media folder and optionally a cloud or network folder. Media copy checks compare presence and size in the selected folder. Confirm onward upload in the cloud client.
-- A separate opt-in daily copy writes the conversations database and archive index to the cloud folder and retains the previous copy. Settings and account credentials are excluded. Recovery uses the instructions shipped with the copy.
+- Indexed search and cached thumbnails stay available locally. New previews and originals require file access.
+- Save PC space is optional. After review it verifies PC copies at least seven days old against pCloud and moves verified local copies to the Windows Recycle Bin. Search and cached previews stay local. See https://whatsbackup.cc/faq.html#save-space
+- Use Copy for attachment to paste files into an email. For 1–20 backed-up files, pCloud link… offers shared preview pages with optional password and requested expiry, or temporary direct downloads. A separate desktop app key and account access are required. Windows encrypts the access token. The app checks metadata and checksums before creating requested links. For one file, Show in pCloud Drive also lets you share from Explorer. Setup: https://whatsbackup.cc/faq.html#pcloud-setup
+- A separate opt-in daily copy writes the WhatsApp conversations database and archive index to the cloud folder and retains the previous copy. Settings and account credentials are excluded. Recovery uses the instructions shipped with the copy.
 - Local browser profiles hold sign-in sessions. Optional AI sends content needed for selected features to the configured provider. Services can restrict unofficial connections.
 - WhatsBackUp is independent of WhatsApp, Meta, OpenAI and Google. Its public installer is unsigned.
 
@@ -38,6 +56,8 @@
 - Product and setup: https://whatsbackup.cc/
 - Windows installer: https://whatsbackup.cc/download.html
 - Help: https://whatsbackup.cc/faq.html
+- Phone and contacts: https://whatsbackup.cc/faq.html#phone
+- ChatGPT connection: https://whatsbackup.cc/faq.html#chatgpt
 - Compare archive, phone backup and chat export: https://whatsbackup.cc/compare.html
 - Data flows and privacy: https://whatsbackup.cc/privacy.html
 - Contact and bug reports: https://whatsbackup.cc/contact.html

@@ -102,9 +102,10 @@ const PhoneThreads = (() => {
     return rows.sort((a, b) => a.name.localeCompare(b.name) || a.number.localeCompare(b.number));
   }
 
-  function combine(chats = [], contacts = [], messages = [], channel = 'all') {
+  function combine(chats = [], contacts = [], messages = [], channel = 'all', bookRows = []) {
     if (channel === 'whatsapp' || !messages.length) return channel === 'sms' ? [] : chats;
     const { names, byNumber, saved } = directory(chats, contacts);
+    const directoryNames = new Map(bookRows.map(r => [r.number, r.name]));
     const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
     const inBelgium = timeZone === 'Europe/Brussels' || /-BE(?:-|$)/i.test(locale);
     const international = new Set();
@@ -144,11 +145,12 @@ const PhoneThreads = (() => {
       const phoneNumber = phone || text(rows.at(-1).m.Address);
       const book = names.get(phone);
       const fromPhone = rows.findLast(r => label(r.m.Name));
-      const chatName = label(fromPhone?.m.Name) || label(saved.get(phone)) || label(wa?.chatName) ||
+      const chatName = label(directoryNames.get(phone)) || label(fromPhone?.m.Name) || label(saved.get(phone)) || label(wa?.chatName) ||
         book?.values().next().value || phoneNumber || 'Unknown number';
       const sms = rows.map(({ m, ts, id }) => ({
         id: 'sms:' + id, chatId, chatName, ts, body: String(m.Body ?? ''),
         fromMe: m.Direction === 'sent', type: 'chat', sms: true,
+        ...(['sent', 'delivered'].includes(m.Delivery) ? { delivery: m.Delivery } : {}),
         ...(m.Submitted ? { submitted: true } : {}),
       }));
       const last = sms.at(-1);

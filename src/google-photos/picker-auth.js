@@ -2,6 +2,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
+const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 
@@ -20,7 +21,8 @@ async function readJson(response, limit = 1024 * 1024) {
   catch (_) { throw new Error('Google returned an unreadable response. Retry the connection.'); }
 }
 
-async function tokenRequest(fields, { fetchImpl = fetch, signal } = {}) {
+async function tokenRequest(fields, { fetchImpl = fetch, signal, contacts = false } = {}) {
+  const scope = contacts ? CONTACTS_SCOPE : SCOPE;
   const response = await fetchImpl(TOKEN_URL, {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(fields).toString(), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
@@ -32,15 +34,15 @@ async function tokenRequest(fields, { fetchImpl = fetch, signal } = {}) {
     error.reconnect = revoked; throw error;
   }
   if (!data.access_token || typeof data.access_token !== 'string' || data.access_token.length > 16384 || (data.token_type && data.token_type.toLowerCase() !== 'bearer')) throw new Error('Google returned no usable access token. Connect Google Photos again.');
-  if (data.scope && !String(data.scope).split(/\s+/).includes(SCOPE)) throw new Error('Google Photos Picker access was not granted. Connect again and allow selected-photo access.');
+  if (data.scope && !String(data.scope).split(/\s+/).includes(scope)) throw new Error(contacts ? 'Google Contacts access was not granted.' : 'Google Photos Picker access was not granted. Connect again and allow selected-photo access.');
   return {
     accessToken: data.access_token, refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
     expiresAt: Date.now() + Math.max(60, Math.min(86400, Number(data.expires_in) || 3600)) * 1000,
-    scope: data.scope || SCOPE,
+    scope: data.scope || scope,
   };
 }
 
-async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, onTokens, timeoutMs = 5 * 60000 }) {
+async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, onTokens, timeoutMs = 5 * 60000, contacts = false }) {
   if (typeof clientId !== 'string' || !/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId.trim())) throw new Error('Add a Google OAuth Desktop app client ID in Google connection setup first.');
   clientId = clientId.trim();
   const state = crypto.randomBytes(32).toString('base64url'), verifier = crypto.randomBytes(48).toString('base64url');
@@ -73,13 +75,14 @@ async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, o
       if (!code || code.length > 8192) throw new Error('Google returned no authorization code. Connect Google Photos again.');
       const fields = { client_id: clientId, code, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: redirectUri };
       if (clientSecret) fields.client_secret = clientSecret;
-      const tokens = await tokenRequest(fields, { fetchImpl, signal: controller.signal });
+      const tokens = await tokenRequest(fields, { fetchImpl, signal: controller.signal, contacts });
       controller.signal.throwIfAborted();
       const value = await onTokens({ ...tokens, clientId }, controller.signal);
-      res.end('<!doctype html><title>Google Photos connected</title><h1>Google Photos is connected.</h1><p>Close this tab and return to WhatsBackUp. Only photos and videos you select can be imported.</p>');
+      res.end(contacts ? '<!doctype html><title>Google Contacts connected</title><h1>Google Contacts connected</h1><p>Return to WhatsBackUp to review contacts. Automatic copying starts off.</p>' :
+        '<!doctype html><title>Google Photos connected</title><h1>Google Photos is connected.</h1><p>Close this tab and return to WhatsBackUp. Only photos and videos you select can be imported.</p>');
       finish(null, value);
     } catch (error) {
-      res.writeHead(400); res.end('<!doctype html><title>Google Photos connection</title><h1>Google Photos could not connect.</h1><p>Close this tab and check the connection message in WhatsBackUp.</p>'); finish(error);
+      res.writeHead(400); res.end('<!doctype html><title>Google connection</title><h1>Google could not connect.</h1><p>Close this tab and check the connection message in WhatsBackUp.</p>'); finish(error);
     }
   });
   server.headersTimeout = 10000; server.requestTimeout = 15000; server.maxConnections = 8;
@@ -87,7 +90,7 @@ async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, o
   server.on('error', error => finish(error));
   redirectUri = `http://127.0.0.1:${server.address().port}/oauth2callback`;
   const authUrl = new URL(AUTH_URL);
-  authUrl.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent' }).toString();
+  authUrl.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: contacts ? CONTACTS_SCOPE : SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent' }).toString();
   const expiresAt = Date.now() + timeoutMs;
   timer = setTimeout(() => finish(new Error('Google Photos sign-in timed out. Connect again when you are ready.')), timeoutMs); timer.unref?.();
   return { authUrl: authUrl.href, result, expiresAt, cancel: () => finish(new Error('Google Photos sign-in was stopped.')) };

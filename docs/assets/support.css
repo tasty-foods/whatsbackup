@@ -23,7 +23,7 @@ a:hover { text-decoration-thickness: 2px; }
 header { border-bottom: 1px solid var(--line); }
 .topbar, .foot-row { display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
 .topbar { min-height: 72px; }
-.brand { display: inline-flex; align-items: center; gap: .5rem; color: var(--ink); text-decoration: none; font-size: 1.28rem; font-weight: 720; letter-spacing: -.055em; line-height: 1; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; color: var(--ink); text-decoration: none; font-size: 1.28rem; font-weight: 720; letter-spacing: -.04em; line-height: 1; }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(1rem, 2.8vw, 2.4rem); }
 nav a { text-decoration: none; font-size: .92rem; font-weight: 600; color: var(--ink); }
 nav a:hover, nav a[aria-current="page"]:not(.nav-cta) { text-decoration: underline; }
@@ -32,7 +32,7 @@ nav a:hover, nav a[aria-current="page"]:not(.nav-cta) { text-decoration: underli
 .button { min-height: 50px; padding-inline: 1.55rem; }
 .intro { padding: clamp(48px, 7vw, 96px) 0 clamp(36px, 5vw, 66px); max-width: 820px; }
 .intro .crumb { display: inline-block; color: var(--green); font-size: .84rem; font-weight: 650; margin-bottom: 1rem; }
-h1, h2 { font-family: var(--serif); font-weight: 400; letter-spacing: -.045em; line-height: 1.06; }
+h1, h2 { font-family: var(--serif); font-weight: 400; letter-spacing: -.04em; line-height: 1.06; }
 h1 { font-size: clamp(2.75rem, 6.3vw, 5.35rem); }
 h2 { font-size: clamp(1.8rem, 3.25vw, 2.65rem); }
 h3 { font-size: 1.09rem; font-weight: 650; line-height: 1.35; }
@@ -44,6 +44,10 @@ h3 { font-size: 1.09rem; font-weight: 650; line-height: 1.35; }
 .button-row { display: flex; flex-wrap: wrap; gap: .8rem 1.25rem; align-items: center; margin-top: 1.65rem; }
 .meta, .fine { font-size: .9rem; color: var(--muted); }
 .meta { margin-top: .8rem; }
+[data-size]::before { content: " · "; }
+::selection { background: #c5e8cb; color: var(--ink); }
+.band details:target summary { color: var(--green); }
+.band details:target { scroll-margin-top: 20px; }
 .band { display: grid; grid-template-columns: minmax(13rem, .8fr) minmax(0, 1.6fr); gap: clamp(2rem,7vw,7rem); padding: clamp(32px,5vw,66px) 0; border-top: 1px solid var(--line); }
 .band > div, .band > ol, .band > dl { max-width: 730px; }
 .band p, dd { color: var(--muted); }

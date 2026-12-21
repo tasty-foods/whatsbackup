@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.Devices.Bluetooth;
@@ -14,11 +16,25 @@ namespace Keyphone
     {
         public string Id { get; }
         public string Name { get; }
+        internal string Token { get; }
 
         internal PairedDevice(string id, string name)
         {
             Id = id;
-            Name = string.IsNullOrWhiteSpace(name) ? "Unnamed device" : name.Trim();
+            Name = string.IsNullOrWhiteSpace(name) || name.Length > 180 || name.Any(char.IsControl) ?
+                "Unnamed device" : name.Trim();
+            using (var sha = SHA256.Create())
+                Token = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(id))).Replace("-", "").ToLowerInvariant();
+        }
+
+        internal object Choice => new { id = Token, name = Name };
+        internal static PairedDevice Select(PairedDevice[] devices, string token)
+        {
+            // Older clients know only the unique KP1. A new enrollment must
+            // resolve a fresh, exact match. Never infer a phone from list order.
+            var choices = devices.Where(d => token != null ? d.Token == token :
+                string.Equals(d.Name, "KP1", StringComparison.OrdinalIgnoreCase)).ToArray();
+            return choices.Length == 1 ? choices[0] : null;
         }
 
         public override string ToString() => Name;
@@ -45,6 +61,19 @@ namespace Keyphone
 
     internal static class BluetoothCheck
     {
+        internal sealed class Capabilities
+        {
+            internal string Name;
+            internal bool? SmsUpload, Phonebook, ContactPush;
+            internal bool Phone;
+        }
+
+        internal static async Task<object[]> ChoicesAsync()
+        {
+            var all = await ListAsync();
+            var checks = await Task.WhenAll(all.Select(d => CachedAsync(d.Id)));
+            return all.Where((d,i) => checks[i]?.Phone == true).Select(d => d.Choice).ToArray();
+        }
         public static async Task<PairedDevice[]> ListAsync()
         {
             return await RunAsync(ListPairedAsync, 12, "Windows couldn't list paired devices. Check Bluetooth and try again.");
@@ -110,27 +139,37 @@ namespace Keyphone
 
         // On Windows these two RFCOMM APIs use the system cache only in Cached
         // mode, even on a miss. No connection, OBEX command or test SMS.
-        internal static async Task<bool?> CachedSmsUploadAsync(string id)
+        internal static async Task<Capabilities> CachedAsync(string id)
         {
             try
             {
-                return await RunAsync<bool?>(async token =>
+                return await RunAsync<Capabilities>(async token =>
                 {
                     using (var device = await BluetoothDevice.FromIdAsync(id).AsTask(token))
                     {
                         if (device == null || !device.DeviceInformation.Pairing.IsPaired) return null;
-                        var mas = RfcommServiceId.FromShortId(0x1132);
-                        var result = await device.GetRfcommServicesForIdAsync(mas, BluetoothCacheMode.Cached)
+                        var result = await device.GetRfcommServicesAsync(BluetoothCacheMode.Cached)
                             .AsTask(token);
+                        var services = result.Services?.ToArray();
                         try
                         {
-                            if (result.Error != BluetoothError.Success || result.Services == null) return null;
-                            return await ReadSmsSupportAsync(result.Services.ToArray(), BluetoothCacheMode.Cached, true, token);
+                            if (result.Error != BluetoothError.Success || services == null) return null;
+                            var mas = RfcommServiceId.FromShortId(0x1132).Uuid;
+                            var map = services.Where(s => s.ServiceId.Uuid == mas).ToArray();
+                            var pbap = services.Any(s => s.ServiceId.Uuid == RfcommServiceId.FromShortId(0x112f).Uuid);
+                            var push = services.Any(s => s.ServiceId.Uuid == RfcommServiceId.ObexObjectPush.Uuid);
+                            return new Capabilities {
+                                Name = new PairedDevice(id, device.Name).Name,
+                                Phone = map.Length != 0 || pbap || device.ClassOfDevice.MajorClass == BluetoothMajorClass.Phone,
+                                Phonebook = services.Length == 0 ? (bool?)null : pbap,
+                                ContactPush = services.Length == 0 ? (bool?)null : push,
+                                SmsUpload = await ReadSmsSupportAsync(map, BluetoothCacheMode.Cached, true, token)
+                            };
                         }
                         finally
                         {
-                            if (result.Services != null)
-                                foreach (var service in result.Services) service.Dispose();
+                            if (services != null)
+                                foreach (var service in services) service.Dispose();
                         }
                     }
                 }, 5, "Bluetooth service details unavailable.");
@@ -162,6 +201,21 @@ namespace Keyphone
             return result;
         }
 
+        // MAP §6.4.1 excludes the SupportedFeatures CONNECT header unless
+        // the server advertises bit 19. Advertise listing v1.1 for receipts.
+        internal static async Task<byte[]> MapConnectFeaturesAsync(RfcommDeviceService service, CancellationToken token)
+        {
+            try
+            {
+                var attributes = await service.GetSdpRawAttributesAsync(BluetoothCacheMode.Cached)
+                    .AsTask(token).ConfigureAwait(false);
+                if (attributes.TryGetValue(0x0317, out var record) && (FeatureBits(record) & 0x80000) == 0x80000)
+                    return new byte[] { 0x4c,0,9, 0x29,4,0,8,2,12 };
+            }
+            catch (Exception) when (!token.IsCancellationRequested) { }
+            return Array.Empty<byte>();
+        }
+
         // Never use a cached capability as permission to write. Confirm both
         // flags on the actual instance selected for this single submission.
         internal static async Task<string> LiveUploadTypeAsync(RfcommDeviceService server, CancellationToken token)
@@ -179,12 +233,18 @@ namespace Keyphone
             if (sms != true) return sms;
             // MAP 1.4.3 Table 7.1. MapSupportedFeatures is an SDP uint32.
             // Legacy records may omit it. Only bit 3 advertises uploading.
+            var bits = FeatureBits(features);
+            return bits.HasValue ? (bool?)((bits.Value & 0x08) != 0) : null;
+        }
+
+        private static uint? FeatureBits(IBuffer features)
+        {
             if (features == null || features.Length != 5) return null;
             using (var reader = DataReader.FromBuffer(features))
             {
                 reader.ByteOrder = ByteOrder.BigEndian;
                 if (reader.ReadByte() != 0x0a) return null;
-                return (reader.ReadUInt32() & 0x08) != 0;
+                return reader.ReadUInt32();
             }
         }
 

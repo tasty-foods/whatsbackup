@@ -59,7 +59,7 @@ const KeyphonePhotos = (() => {
         if (settingsOpen) fillSourceWhere();
       }
     } catch {
-      error = 'Could not check photo import. Reopen Keyphone to try again.';
+      error = 'Could not check photo import. Reopen Phone to try again.';
     } finally {
       if (ticket === serial) {
         busy = false;
@@ -98,6 +98,28 @@ const KeyphonePhotos = (() => {
   const count = n => Number(n || 0).toLocaleString();
   const toggle = ['usb', 'automatic', 'whatsbackup'];
   const needsPair = ['automatic', 'receive', 'sync'];
+  const contacts = createContactPanel(send);
+  const picker = byId('picker');
+  byId('picker-close').onclick = () => picker.close();
+  async function chooseDevice(usb) {
+    const list = byId('choices');
+    list.replaceChildren();
+    notify(byId('picker-title'), usb ? 'Choose a USB phone' : 'Choose a Bluetooth phone');
+    notify(byId('picker-note'), 'Looking for phones…');
+    picker.showModal();
+    try {
+      const devices = await send(usb ? 'usbDevices' : 'devices');
+      if (!picker.open) return;
+      notify(byId('picker-note'), devices.length ? 'Choose the phone to back up.' :
+        usb ? 'Connect a data cable and choose File transfer on your phone.' : 'Pair a phone in Windows Bluetooth settings first.');
+      for (const device of devices) {
+        const button = part('button', device.name);
+        button.className = 'btn';
+        button.onclick = () => { picker.close(); update(usb ? 'usb' : 'enroll', device.id); };
+        list.append(button);
+      }
+    } catch (e) { notify(byId('picker-note'), e.message); }
+  }
 
   function notify(element, value) {
     if (element.textContent !== value) element.textContent = value;
@@ -117,7 +139,9 @@ const KeyphonePhotos = (() => {
     state = next;
     const usb = state.usbStatus || {};
     byId('main').hidden = false;
-    notify(byId('device'), state.paired ? 'Paired via Bluetooth' : 'Pair your KP1 in Windows Bluetooth settings, then select Connect KP1.');
+    notify(byId('title'), state.deviceName || 'Your phone');
+    notify(byId('device'), state.paired ? 'Paired via Bluetooth' : 'Pair in Windows, then choose Connect phone.');
+    notify(byId('contact-count'), state.contacts ? count(state.contacts) : '');
     action('enroll').hidden = state.paired;
     for (const name of toggle) {
       const button = action(name);
@@ -127,24 +151,23 @@ const KeyphonePhotos = (() => {
     notify(byId('message-count'), count(state.messages));
     notify(byId('file-count'), count(state.files));
     notify(byId('usb-last'), usb.lastSync ? 'Last backup ' + time(usb.lastSync) + ' · ' + count(usb.lastCount) + (usb.lastCount === 1 ? ' file' : ' files') + ' checked' : '');
-    notify(byId('usb-state'), usb.detail || (!state.usb ? 'Use a data cable and select File transfer on your KP1.' : ''));
+    notify(byId('usb-state'), usb.detail || (!state.usb ? 'Use a data cable and select File transfer on your phone.' : ''));
     byId('usb-state').classList.toggle('kp-failed', ['error','partial','other'].includes(usb.status));
     action('usbscan').hidden = !state.usb || !['done','partial','error'].includes(usb.status);
     notify(action('sync'), state.working ? 'Cancel backup' : 'Back up SMS');
     notify(byId('sms-last'), state.lastSync ? 'Last backup ' + time(state.lastSync) : '');
     notify(byId('sms-capability'), !state.paired ? '' : state.smsUpload === true ?
-      'Open Conversations to read or send SMS through this phone.' : state.smsUpload === false ?
-      'This phone does not advertise SMS sending over Bluetooth.' : 'Open Conversations to read saved texts.');
-    notify(byId('sms-state'), state.working ? (state.progress ? 'Saving texts… ' + count(state.progress) : 'Connecting to your KP1…') :
+      'SMS sending available' : state.smsUpload === false ? 'Backup only' : '');
+    notify(byId('sms-state'), state.working ? (state.progress ? 'Saving texts… ' + count(state.progress) : 'Connecting to your phone…') :
       (state.result || '') + (state.failed && state.automatic ? ' Retrying automatically.' : ''));
     byId('sms-state').classList.toggle('kp-failed', !!state.failed);
     notify(action('receive'), state.receiving ? 'Stop receiving' : 'Receive files');
-    notify(byId('bt-note'), state.receiving ? 'Choose files on your KP1, then use Share → Bluetooth → ' + state.pc + '.' :
+    notify(byId('bt-note'), state.receiving ? 'Choose files on your phone, then use Share → Bluetooth → ' + state.pc + '.' :
       'Receive individual files you share from your phone.');
     notify(byId('bt-state'), state.transfer || '');
     byId('library').hidden = page !== 'overview';
     disable();
-    if (old && page !== 'overview' && old[page] !== state[page] && !offset && !query.value) {
+    if (old && page === 'files' && old[page] !== state[page] && !offset && !query.value) {
       list();
     }
   }
@@ -157,7 +180,7 @@ const KeyphonePhotos = (() => {
     return result;
   }
 
-  async function update(name = 'state') {
+  async function update(name = 'state', device) {
     const manual = name !== 'state';
     if (!active || document.hidden || busy || (!manual && polling)) return;
     clearTimeout(refreshTimer);
@@ -168,6 +191,7 @@ const KeyphonePhotos = (() => {
       disable();
     } else polling = true;
     const data = {};
+    if (device) data.device = device;
     if (toggle.includes(name)) data.enabled = !state[name];
     if (name === 'receive') data.enabled = !state.receiving;
     if (name === 'sync' && state.working) name = 'cancel';
@@ -232,6 +256,8 @@ const KeyphonePhotos = (() => {
   }
   function changePage(next, focus = false) {
     request++;
+    contacts.close();
+    if (picker.open) picker.close();
     clearTimeout(searchTimer);
     offset = 0;
     query.value = '';
@@ -240,7 +266,9 @@ const KeyphonePhotos = (() => {
     byId('results').replaceChildren();
     byId('pager').hidden = true;
     byId('controls').hidden = privatePage;
-    byId('private').hidden = byId('hide').hidden = !privatePage;
+    byId('private').hidden = page !== 'files';
+    byId('contacts').hidden = page !== 'contacts';
+    byId('hide').hidden = !privatePage;
     byId('library').hidden = privatePage;
     action('usbfolder').hidden = action('folder').hidden = page !== 'files';
     for (const button of root.querySelectorAll('[data-kp-view]')) {
@@ -248,7 +276,9 @@ const KeyphonePhotos = (() => {
       button.classList.toggle('active', on);
       button.setAttribute('aria-pressed', String(on));
     }
-    if (privatePage) {
+    if (page === 'contacts') {
+      contacts.open();
+    } else if (privatePage) {
       query.placeholder = 'Search file names';
       query.setAttribute('aria-label', query.placeholder);
       list();
@@ -267,7 +297,12 @@ const KeyphonePhotos = (() => {
       update();
     }
   }
-  for (const button of root.querySelectorAll('[data-kp]')) button.onclick = () => update(button.dataset.kp);
+  for (const button of root.querySelectorAll('[data-kp]')) button.onclick = () => {
+    const cmd = button.dataset.kp;
+    if (cmd === 'enroll') return chooseDevice(false);
+    if (cmd === 'usb' && !state.usb && !state.usbPaired) return chooseDevice(true);
+    update(cmd);
+  };
   for (const button of root.querySelectorAll('[data-kp-view]')) button.onclick = () => changePage(button.dataset.kpView, true);
   byId('hide').onclick = () => changePage('overview', true);
   query.oninput = () => {
@@ -288,7 +323,7 @@ const KeyphonePhotos = (() => {
   byId('library').onclick = () => window.openKeyphoneLibrary();
   byId('messages').onclick = () => Convo.showSms();
   document.addEventListener('keydown', event => {
-    if (!active || page === 'overview' || event.key !== 'Escape' || document.querySelector('[aria-modal="true"]:not(.hidden)')) return;
+    if (!active || page === 'overview' || event.key !== 'Escape' || document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden)')) return;
     event.preventDefault();
     changePage('overview', true);
   });

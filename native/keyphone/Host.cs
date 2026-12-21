@@ -28,15 +28,26 @@ namespace Keyphone
             public bool? enabled { get; set; }
             public string recipient { get; set; }
             public string text { get; set; }
+            public string device { get; set; }
+            public string name { get; set; }
+            public string number { get; set; }
 
             internal bool Valid()
             {
                 if (id < 1 || offset < 0 || offset > 10000000 || (query?.Length ?? 0) > 256) return false;
                 if (action != "sendSms" && (recipient != null || text != null)) return false;
+                if (action != "sendContact" && (name != null || number != null)) return false;
+                if (device != null && ((action != "enroll" && !(action == "usb" && enabled == true)) ||
+                    device.Length != 64 || !device.All(c => "0123456789abcdef".Contains(c)))) return false;
                 switch (action)
                 {
                     case "sendSms":
                         return offset == 0 && query == null && enabled == null && MapClient.ValidSms(recipient, text);
+                    case "sendContact":
+                        return offset == 0 && query == null && enabled == null && MapClient.ValidContact(name, number);
+                    case "devices": case "usbDevices": case "syncContacts":
+                        return offset == 0 && query == null && enabled == null;
+                    case "contacts": return enabled == null;
                     case "state": case "enroll": case "pair": case "folder": case "usbfolder":
                     case "usbscan": case "sync": case "cancel": case "messages": case "files":
                         return true;
@@ -68,7 +79,7 @@ namespace Keyphone
                     try
                     {
                         // Previously enabled jobs run while the main WhatsBackUp
-                        // window is closed, even if the Keyphone tab is never opened.
+                        // window is closed, even if the Phone tab is never opened.
                         if (!test && first && Directory.Exists(Desk.Home))
                         {
                             try { desk = new Desk(); }
@@ -84,18 +95,19 @@ namespace Keyphone
                             try
                             {
                                 object result;
-                                if (!command.Valid()) result = new { error = "Invalid Keyphone request." };
+                                if (!command.Valid()) result = new { error = "Invalid phone request." };
                                 else if (!first) result = new { error = "Quit the old Keyphone program and restart WhatsBackUp." };
                                 else if (test) result = sample.Run(command);
                                 else
                                 {
                                     if (desk == null) desk = new Desk();
                                     var action = desk.RouteAsync(command.action, command);
-                                    if (command.action == "sendSms")
+                                    if (command.action == "sendSms" || command.action == "syncContacts" ||
+                                        command.action == "sendContact" || command.action == "devices" || command.action == "usbDevices")
                                     {
                                         // Keep reading state requests and parent EOF while
                                         // Bluetooth connects. Responses carry request IDs.
-                                        _ = ReplyToSmsAsync(output, command.id, action);
+                                        _ = ReplyToTransferAsync(output, command.id, command.action, action);
                                         continue;
                                     }
                                     result = action.GetAwaiter().GetResult();
@@ -104,7 +116,7 @@ namespace Keyphone
                             }
                             catch
                             {
-                                response = json.Serialize(new { id = command.id, result = new { error = "Couldn’t open your local Keyphone backup. Check Windows folder access." } });
+                                response = json.Serialize(new { id = command.id, result = new { error = "Couldn’t open your local phone backup. Check Windows folder access." } });
                             }
                             output.WriteLine(response);
                         }
@@ -116,11 +128,11 @@ namespace Keyphone
             catch { return 1; }
         }
 
-        private static async Task ReplyToSmsAsync(TextWriter output, int id, Task<object> action)
+        private static async Task ReplyToTransferAsync(TextWriter output, int id, string route, Task<object> action)
         {
             object result;
             try { result = await action.ConfigureAwait(false); }
-            catch { result = SmsSubmission.Uncertain(); }
+            catch { result = route == "sendSms" ? SmsSubmission.Uncertain() : new { error = "Check the phone before trying again." }; }
             try { output.WriteLine(new JavaScriptSerializer().Serialize(new { id, result })); }
             catch (IOException) { /* Parent disconnected. Never repeat the request. */ }
             catch (ObjectDisposedException) { }
@@ -130,7 +142,7 @@ namespace Keyphone
         internal sealed class Sample
         {
             private bool automatic, usb, receiving, whatsbackup = true;
-            private string lastSync;
+            private string lastSync, contactsAt;
 
             internal object Run(Input cmd)
             {
@@ -142,19 +154,29 @@ namespace Keyphone
                     case "whatsbackup": whatsbackup = cmd.enabled.Value; break;
                     case "sync": lastSync = DateTime.UtcNow.ToString("o"); break;
                     case "sendSms": return new { submitted = true };
+                    case "sendContact": return new { offered = true };
+                    case "devices": case "usbDevices": return new[] { new { id = new string('a', 64), name = "Example phone" } };
+                    case "syncContacts": contactsAt = DateTime.UtcNow.ToString("o"); break;
+                    case "contacts":
+                        if (contactsAt == null) return Array.Empty<PhoneContact>();
+                        return new[] { new PhoneContact("Sample contact", "+12025550123") }
+                            .Where(c => (c.Name + c.Address).IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0)
+                            .Skip(cmd.offset).ToArray();
                     case "messages":
                         return new[] {
                             new LocalSms("sample-in", "2026-01-03T09:01:00Z", "inbox", "Sample", "Sample café <b>photo</b>", "Sample contact"),
-                            new LocalSms("sample-out", "2026-01-03T09:02:00Z", "sent", "Example", "שלום", "Example contact")
+                            new LocalSms("sample-out", "2026-01-03T09:02:00Z", "sent", "Example", "שלום", "Example contact", "delivered")
                         }.Where(m => (m.Body + m.Address).IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
                     case "files":
                         return new[] { new { name = "Sample.jpg", id = "sample", folder = "USB / Pictures", size = 5120, time = "2026-01-03T08:01:00Z" } }
                             .Where(f => f.name.IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
                 }
                 return new { paired = true, automatic, working = false, smsUpload = true, sending = false,
+                    deviceName = "Example phone", usbPaired = true, phonebook = true, contactPush = true, contactBusy = false,
+                    contacts = contactsAt == null ? 0 : 1, contactsAt,
                     result = "", failed = false, progress = 0,
                     lastSync, messages = 2, files = 1, bluetoothFiles = 0, receiving, transfer = "", pc = "SAMPLE-PC",
-                    usb, whatsbackup, usbStatus = new { status = usb ? "waiting" : "off", detail = usb ? "Waiting for your KP1 to connect." : "", lastCount = 0 } };
+                    usb, whatsbackup, usbStatus = new { status = usb ? "waiting" : "off", detail = usb ? "Waiting for your phone to connect." : "", lastCount = 0 } };
             }
         }
     }

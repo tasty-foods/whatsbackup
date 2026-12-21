@@ -15,6 +15,52 @@ namespace Keyphone
         {
             RunIsolated(CheckArchive);
             RunIsolated(CheckNames);
+            RunIsolated(CheckDelivery);
+            RunIsolated(CheckPhonebook);
+        }
+
+        private static Task CheckPhonebook(string home)
+        {
+            var rows = new[] { new PhoneContact("SYNTHETIC", "+12025550123") };
+            var contactBook = new Phonebook(rows, DateTime.UtcNow);
+            contactBook.Save(home, "A");
+            var stored = Phonebook.Load(home, "A");
+            var file = Path.Combine(home, "contacts.dat");
+            Check(stored.Imported == contactBook.Imported && stored.Rows.Single().Name == "SYNTHETIC" &&
+                !Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("SYNTHETIC"), "Protected phonebook snapshot");
+            Check(Phonebook.Load(home, "B").Rows.Length == 0, "Only original phone can use the snapshot");
+            File.WriteAllBytes(file, new byte[] { 1,2,3 });
+            Check(Phonebook.Load(home, "A").Rows.Length == 0, "Corrupted contacts don't block SMS access");
+            return Task.CompletedTask;
+        }
+
+        private static async Task CheckDelivery(string home)
+        {
+            var phone = new Phone();
+            var archive = new SmsArchive(home);
+            const string address = "recipient_addressing='+1555' ";
+            phone.Inbox = new[] { Item("1", attributes: "sender_addressing='+1555' delivery_status='delivered'") };
+            phone.Sent = new[] { Item("2", attributes: address + "read='yes' sent='no'") };
+            await phone.Copy(archive);
+            Check(archive.Search("", 0, 10).All(m => m.Delivery == "unknown"), "Read flag and inbox are not delivery");
+            var first = archive.Search("", 0, 10).Single(m => m.Direction == "sent");
+            var original = File.ReadAllBytes(Path.Combine(home, "sms.dat"));
+            phone.Reads.Clear();
+            foreach (var fields in new[] { "sent='yes'", "delivery_status='unknown'", "delivery_status='delivered'",
+                "sent='yes'", "delivery_status='sent'", "delivery_status='unknown'" })
+            {
+                phone.Sent = new[] { Item("2", attributes: address + fields) };
+                Check(await phone.Copy(archive) == 0, "Status refresh never duplicates SMS");
+                archive = new SmsArchive(home);
+                var next = archive.Search("", 0, 10).Single(m => m.Id == first.Id);
+                Check(next.Delivery == (fields.Contains("delivered") || first.Delivery == "delivered" ? "delivered" : "sent"),
+                    "Sent and delivered reports persist without downgrades");
+                first = next;
+            }
+            Check(phone.Reads.Count == 0 && original.SequenceEqual(File.ReadAllBytes(Path.Combine(home, "sms.dat"))),
+                "Receipt refresh leaves protected bodies intact");
+            Check(Item("3", attributes: "delivery_status='SENT'").Delivery == "sent" &&
+                Item("4", attributes: "delivery_status='read'").Delivery == "unknown", "Receipt values restricted to MAP");
         }
 
         private static void RunIsolated(Func<string, Task> test)

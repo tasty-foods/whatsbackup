@@ -93,7 +93,7 @@ async function roots() {
   return (await Promise.all(values.map(value => fsp.realpath(value).catch(() => null)))).filter(Boolean);
 }
 function inside(root, file) { const relative = path.relative(canonical(root), canonical(file)); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
-async function filePaths(rec) {
+async function filePaths(rec, allowed, strict = false) {
   if (!rec.filename || path.basename(rec.filename) !== rec.filename) return [];
   const backup = require('../backup');
   let candidates;
@@ -102,13 +102,18 @@ async function filePaths(rec) {
     const directories = area(rec) === 'videos' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : area(rec) === 'images' ? [cfg.IMAGES_DIR] : [cfg.FILES_DIR];
     candidates = [...directories.filter(Boolean).map(dir => path.join(dir, rec.filename)), backup.cloudPathFor?.(rec)].filter(Boolean);
   }
-  const allowed = await roots(), seen = new Set(), result = [];
+  allowed ||= await roots();
+  const seen = new Set(), result = [];
   for (const candidate of candidates) {
     try {
-      const file = await fsp.realpath(candidate), stat = await fsp.stat(file), key = canonical(file);
+      const stat = await fsp.stat(candidate);
+      const file = await fsp.realpath(candidate), key = canonical(file);
+      if (strict && (!stat.isFile() || stat.nlink !== 1 || path.relative(candidate, file) || !allowed.some(root => inside(root, file)))) {
+        throw Error('The file is shared or redirected.');
+      }
       if (!stat.isFile() || !allowed.some(root => inside(root, file)) || seen.has(key)) continue;
       seen.add(key); result.push({ file, stat });
-    } catch (_) {}
+    } catch (error) { if (strict && !['ENOENT','ENOTDIR'].includes(error.code)) throw error; }
   }
   return result;
 }
@@ -118,6 +123,7 @@ function item(rec, keep, extra = {}) {
     keep: keep ? { id: keep.id, serve: keep.serve, filename: keep.filename } : null, ...extra };
 }
 function publicGroups(groups) {
+  if (!groups.length) return [];
   const active = new Set(visible().map(rec => rec.id));
   return groups.map(group => {
     const units = group.units.filter(unit => unit.records.some(rec => active.has(rec.id)));
@@ -132,32 +138,55 @@ function publicGroups(groups) {
   }).filter(Boolean);
 }
 function exactStatus() { return { ...scan, groups: publicGroups(scannedGroups), issues: scan.issues.slice(-25) }; }
-function scanExact({ force = false } = {}) {
+let lastRevision, scanNonce, autoTimer, lastCloud;
+function scanExact({ force = false, automatic = false } = {}) {
   if (scan.running) return { ok: true, alreadyRunning: true };
   if (mutationBusy) return { ok: false, error: 'Wait for the current cleanup action to finish.' };
-  const records = visible(); scannedGroups = []; scanController = new AbortController(); const signal = scanController.signal;
+  let records = visible();
+  lastRevision = store.catalogRevision?.();
+  lastCloud = cfg.CLOUD_AVAILABLE;
+  scanNonce = crypto.randomUUID();
+  scannedGroups = []; scanController = new AbortController(); const signal = scanController.signal;
   scan = { running: true, phase: 'locating', processed: 0, total: records.length, records: records.length, bytesRead: 0, cached: 0, failed: 0, missing: 0, sharedRecords: 0, cancelled: false, startedAt: Date.now(), groups: [], issues: [] };
+  // Most files in a large archive have a unique size. Avoid looking them up
+  // on a mounted cloud drive for every arrival. An explicit full scan checks
+  // actual sizes even when the index is stale or incomplete.
+  if (automatic && records.every(rec => Number.isSafeInteger(rec.size) && rec.size >= 0)) {
+    const sizes = new Map();
+    for (const rec of records) sizes.set(rec.size, (sizes.get(rec.size) || 0) + 1);
+    records = records.filter(rec => rec.size && sizes.get(rec.size) > 1);
+    scan.total = records.length;
+  }
   (async () => {
     try {
-      const units = [], pathOwners = new Map();
-      for (const record of records) {
-        signal.throwIfAborted(); const files = await filePaths(record); scan.processed++;
-        if (!files.length) { scan.missing++; continue; }
-        const keys = files.flatMap(entry => [canonical(entry.file), ...(entry.stat.nlink > 1 && entry.stat.ino ? [`inode:${entry.stat.dev}:${entry.stat.ino}`] : [])]);
-        const owners = [...new Set(keys.map(key => pathOwners.get(key)).filter(Boolean))];
-        let unit = owners[0];
-        if (!unit) { unit = { records: [], files: [], size: files[0].stat.size, merged: false }; units.push(unit); }
-        for (const other of owners.slice(1)) { if (other === unit) continue; unit.records.push(...other.records); unit.files.push(...other.files); other.merged = true; for (const [key, owner] of pathOwners) if (owner === other) pathOwners.set(key, unit); }
-        unit.records.push(record);
-        for (const entry of files) if (!unit.files.some(previous => canonical(previous.file) === canonical(entry.file))) unit.files.push(entry);
-        for (const key of keys) pathOwners.set(key, unit);
+      scan.cloudOffline = !!cfg.CLOUD_ROOT && !await cloudReachable();
+      const units = [], pathOwners = new Map(), allowed = await roots();
+      // Resolve roots once, then keep at most four metadata requests in
+      // flight. Consume the results in input order for stable keeper choices.
+      for (let start = 0; start < records.length; start += 4) {
+        signal.throwIfAborted();
+        const batch = records.slice(start, start + 4);
+        const located = await Promise.all(batch.map(record => filePaths(record, allowed)));
+        for (const [index, record] of batch.entries()) {
+          const files = located[index]; scan.processed++;
+          if (!files.length) { scan.missing++; continue; }
+          const keys = files.flatMap(entry => [canonical(entry.file), ...(entry.stat.nlink > 1 && entry.stat.ino ? [`inode:${entry.stat.dev}:${entry.stat.ino}`] : [])]);
+          const owners = [...new Set(keys.map(key => pathOwners.get(key)).filter(Boolean))];
+          let unit = owners[0];
+          if (!unit) { unit = { records: [], files: [], size: files[0].stat.size, merged: false }; units.push(unit); }
+          for (const other of owners.slice(1)) { if (other === unit) continue; unit.records.push(...other.records); unit.files.push(...other.files); other.merged = true; for (const [key, owner] of pathOwners) if (owner === other) pathOwners.set(key, unit); }
+          unit.records.push(record);
+          for (const entry of files) if (!unit.files.some(previous => canonical(previous.file) === canonical(entry.file))) unit.files.push(entry);
+          for (const key of keys) pathOwners.set(key, unit);
+        }
       }
+      signal.throwIfAborted();
       const bySize = new Map();
       for (const unit of units.filter(value => !value.merged)) { scan.sharedRecords += Math.max(0, unit.records.length - 1); const list = bySize.get(unit.size) || []; list.push(unit); bySize.set(unit.size, list); }
       const candidates = [...bySize.values()].filter(list => list.length > 1).flat(), results = new Map();
       scan.phase = 'hashing'; scan.processed = 0; scan.total = candidates.length;
       let cursor = 0;
-      await Promise.all([0, 1].map(async () => {
+      await Promise.all((automatic ? [0] : [0, 1]).map(async () => {
         while (cursor < candidates.length) {
           signal.throwIfAborted(); const unit = candidates[cursor++];
           try {
@@ -167,6 +196,7 @@ function scanExact({ force = false } = {}) {
           scan.processed++;
         }
       }));
+      signal.throwIfAborted();
       scannedGroups = [...results].filter(([, values]) => values.length > 1).map(([hash, values]) => ({ hash, units: values.sort((a, b) => (a.records[0].ts || 0) - (b.records[0].ts || 0)) }));
       scan.phase = 'complete'; await saveHashes();
     } catch (error) { scan.cancelled = signal.aborted; scan.phase = signal.aborted ? 'cancelled' : 'error'; if (!signal.aborted) { scan.failed++; scan.issues.push({ error: error.message }); } }
@@ -174,7 +204,149 @@ function scanExact({ force = false } = {}) {
   })();
   return { ok: true, started: true };
 }
-function stopExact() { scanController?.abort(); return { ok: true }; }
+function stopExact() {
+  if (!scan.running) return { ok: true };
+  lastRevision = store.catalogRevision?.();
+  lastCloud = cfg.CLOUD_AVAILABLE;
+  scanController?.abort();
+  return { ok: true };
+}
+
+// A cancelled scan stays stopped until another library change, reconnect or
+// explicit scan. Wait for a quiet interval after bursts of captures/imports.
+function init({ delay = 25000, interval = 30000, busy = () => false } = {}) {
+  if (autoTimer) return;
+  let observed = store.catalogRevision();
+  const tick = () => {
+    try {
+      const revision = store.catalogRevision();
+      const changed = observed !== revision;
+      observed = revision;
+      if (!changed && !mutationBusy && !scan.running && (lastRevision !== revision || lastCloud !== cfg.CLOUD_AVAILABLE) &&
+          !cfg.CLOUD_ORGANIZING && !require('../backup').statusBusy?.() && !busy()) scanExact({ automatic: true });
+    } catch (error) { console.warn('[cleanup] scan deferred:', error.message); }
+    autoTimer = setTimeout(tick, interval);
+    autoTimer.unref?.();
+  };
+  autoTimer = setTimeout(tick, delay);
+  autoTimer.unref?.();
+}
+function shutdown() { clearTimeout(autoTimer); autoTimer = null; stopExact(); }
+
+// A bulk confirmation must not turn the suggestions for similar photos into
+// an instruction to remove them. Only independently stored exact matches in
+// the same conversation can enter this plan. WhatsApp names are not unique.
+function scope(rec) {
+  if (!rec || rec.purged || rec.hidden || rec.sample || rec.localPreview || !rec.filename ||
+      /[\\/:\0]|[. ]$/.test(rec.filename) || /^(sample_|keyphone-)/i.test(rec.id)) return null;
+  const source = rec.source || 'whatsapp';
+  let chat = rec.chat || '';
+  if (source === 'whatsapp') {
+    chat = rec.chatId || /^(?:true|false)_([^_]+@(?:c\.us|g\.us|lid))_/.exec(rec.id)?.[1] || rec.number;
+    if (!chat || chat === 'unknown') return null;
+  } else if (source === 'gmail') {
+    if (!rec.gmailAccount || !rec.gmailMessageId) return null;
+    chat = [rec.gmailAccount, rec.gmailMessageId];
+  } else if (!['chatgpt', 'gemini', 'googlephotos', 'keyphone'].includes(source)) return null;
+  return JSON.stringify([source, chat, rec.kind, rec.caption || '', rec.dir || '']);
+}
+
+function protectedRecords() {
+  const ids = new Set(require('../library').read().favorites);
+  const names = new Set();
+  for (const row of ai.db().prepare("SELECT ref_id FROM ai_group_members WHERE source = 'user' UNION SELECT ref_id FROM finals_marks").iterate()) ids.add(row.ref_id);
+  for (const row of require('../status/store').listQueue()) {
+    if (row.record_id) ids.add(row.record_id);
+    if (row.type !== 'text' && row.body) names.add(canonical(path.basename(row.body)));
+  }
+  return rec => ids.has(rec.id) || names.has(canonical(rec.filename));
+}
+
+function copies(unit) {
+  // Preserve the last copy on the PC as well as the last one in the cloud.
+  return unit.files.reduce((mask, f) => mask | (cfg.CLOUD_ROOT && inside(cfg.CLOUD_ROOT, f.file) ? 2 : 1), 0);
+}
+function readyPlan() {
+  const { running, phase, processed, total, finishedAt = 0, failed = 0, missing = 0 } = scan;
+  const stale = lastRevision !== store.catalogRevision?.();
+  const cloudOffline = !!cfg.CLOUD_ROOT && (cfg.CLOUD_AVAILABLE === false || !!scan.cloudOffline);
+  const out = { running, phase, processed, total, finishedAt, failed, missing, stale, cloudOffline, busy: mutationBusy,
+    count: 0, bytes: 0, token: null, groups: [], truncated: false, skipped: 0 };
+  const pairs = new Map();
+  if (running || mutationBusy || stale || cloudOffline || phase !== 'complete' || !scannedGroups.length) return { out, pairs };
+  if (store.health?.().ok === false) throw Error('Archive index unavailable.');
+  const protectedItem = protectedRecords(), digest = crypto.createHash('sha256').update(scanNonce);
+  const describe = unit => {
+    const rec = unit.records[0];
+    return { id: rec.id, chat: rec.chat || '', source: rec.source || 'whatsapp', kind: rec.kind, ts: rec.ts, bytes: unit.size, filename: rec.filename };
+  };
+  for (const { hash, units } of scannedGroups) {
+    const homes = new Map();
+    const previous = pairs.size;
+    for (const unit of units) {
+      const rec = unit.records[0], key = scope(rec);
+      if (!key || unit.records.length !== 1 || !unit.size || store.isHidden(rec.id) || store.get(rec.id) !== rec ||
+          unit.files.some(f => f.stat.nlink !== 1 || f.stat.size !== unit.size)) continue;
+      if (!homes.has(key)) homes.set(key, []);
+      homes.get(key).push({ unit, mask: copies(unit), keep: protectedItem(rec) });
+    }
+    for (const [key, entries] of homes) {
+      // Prefer curated and fully backed-up records. Otherwise keep the oldest.
+      entries.sort((a, b) => b.keep - a.keep || b.mask - a.mask);
+      const keepers = [];
+      for (const entry of entries) {
+        const keeper = keepers.find(k => (k.mask & entry.mask) === entry.mask);
+        if (!keeper || entry.keep) { keepers.push(entry); continue; }
+        const { unit } = entry, id = unit.records[0].id;
+        pairs.set(id, { unit, keeper: keeper.unit, key, hash });
+        digest.update(JSON.stringify([id, keeper.unit.records[0].id, key, hash, entry.mask, keeper.mask]));
+        out.count++; out.bytes += unit.size;
+        if (!keeper.preview && out.groups.length < 20) {
+          keeper.preview = { keeper: describe(keeper.unit), items: [] };
+          out.groups.push(keeper.preview);
+        }
+        if (keeper.preview && keeper.preview.items.length < 10) keeper.preview.items.push(describe(unit));
+        else out.truncated = true;
+      }
+    }
+    out.skipped += units.length - 1 - (pairs.size - previous);
+  }
+  if (out.count) out.token = digest.digest('hex');
+  return { out, pairs };
+}
+
+function ready() { return readyPlan().out; }
+async function confirmReady(token) {
+  const declined = error => ({ ok: false, moved: 0, skipped: 0, error });
+  if (cfg.CLOUD_ORGANIZING || require('../backup').statusBusy?.()) return declined('Wait for the current cloud operation to finish.');
+  const { out, pairs } = readyPlan();
+  if (!token || token !== out.token) return declined('The duplicate list changed. Review the current list before confirming.');
+  // Consume before the first await. Neither a retry nor a second window can
+  // reuse an accepted plan. A failed item stays eligible for the next scan.
+  scanNonce = crypto.randomUUID();
+  const r = await quarantine([...pairs.keys()], 'Exact duplicates', pairs);
+  if (r.moved !== pairs.size) lastRevision = null; // Reconsider skipped rows from fresh metadata.
+  return { ok: r.ok, moved: r.moved, skipped: pairs.size - r.moved, ...(r.error ? { error: r.error } : {}) };
+}
+
+// A scan is evidence for the preview only. At confirmation require precisely
+// the same independent copies in the same locations, and read their contents
+// again. Refuse a lost, changed, shared, aliased or offline keeper.
+async function verifyUnit(unit, key, hash, verified) {
+  const rec = unit.records[0];
+  if (store.get(rec.id) !== rec || store.isHidden(rec.id) || scope(rec) !== key) throw Error('The item changed.');
+  const files = await filePaths(rec, null, true);
+  if (files.length !== unit.files.length) throw Error('The available copies changed.');
+  for (const entry of files) {
+    const old = unit.files.find(f => canonical(f.file) === canonical(entry.file));
+    if (!old || signature(entry.stat) !== signature(old.stat) || entry.stat.ino !== old.stat.ino || entry.stat.dev !== old.stat.dev ||
+        await hashAt(entry, { force: !verified.has(unit) }) !== hash) throw Error('A copy changed since the scan.');
+    if (cfg.CLOUD_ROOT && inside(cfg.CLOUD_ROOT, entry.file) &&
+        require('../cloud-catalog').shared(path.relative(cfg.CLOUD_ROOT, entry.file), rec.id)) throw Error('A cloud copy is shared.');
+  }
+  verified.add(unit);
+  return files;
+}
 
 const REASONS = {
   duplicate: { label: 'Exact duplicates', detail: 'The entire files matched in the last SHA-256 scan. Copies are rechecked before removal, and one independent copy is kept. Shared archive entries are protected.', sure: 'exact' },
@@ -296,15 +468,24 @@ async function activeCopy(hash, excluded = new Set(), expectedSize) {
   }
   return false;
 }
-async function quarantine(ids, reason) {
+async function quarantine(ids, reason, pairs = null) {
   if (mutationBusy || scan.running) return { ok: false, moved: 0, failed: [], error: 'Finish or stop the duplicate scan/current cleanup action first.' };
   mutationBusy = true;
-  const selected = new Set(ids || []), done = [], failed = [], protectedIds = new Set(), records = visible();
+  const selected = new Set(ids || []), done = [], failed = [], protectedIds = new Set(), verified = new Set();
+  // Build the alias index once. Checking every archived name for every
+  // selected record makes even small batches slow in a large Library.
+  const filenameKey = rec => area(rec) + '\0' + canonical(rec.filename || '');
+  const names = new Map();
+  let expectedRevision = store.catalogRevision?.();
   // With the cloud drive away its copies cannot be found, so only the local
   // file would be set aside and the cloud copy would outlive "Delete forever".
-  const cloudAway = !!cfg.CLOUD_ROOT && !(await cloudReachable());
   try {
-    for (const group of scannedGroups) {
+    for (const rec of visible()) {
+      const key = filenameKey(rec);
+      names.set(key, (names.get(key) || 0) + 1);
+    }
+    const cloudAway = !!cfg.CLOUD_ROOT && !(await cloudReachable());
+    for (const group of pairs ? [] : scannedGroups) {
       if (!group.units.some(unit => unit.records.some(rec => selected.has(rec.id)))) continue;
       if (!await activeCopy(group.hash, selected)) {
         // Preserve one selected verified copy when the nominal keeper disappeared.
@@ -322,15 +503,16 @@ async function quarantine(ids, reason) {
     for (const id of selected) {
       const rec = store.get(id); let manifest = null, logged = false, moved = [];
       try {
-        if (!rec || store.hiddenIds().has(id)) throw new Error('This item is missing or already set aside.');
+        if (!rec || (store.isHidden ? store.isHidden(id) : store.hiddenIds().has(id))) throw new Error('This item is missing or already set aside.');
         if (protectedIds.has(id)) throw new Error('This is the last verified active copy. Keep it, or restore another copy first.');
         if (cloudAway) throw new Error(CLOUD_OFFLINE);
-        const key = area(rec) + '\0' + canonical(rec.filename);
-        if (records.some(other => other.id !== id && area(other) + '\0' + canonical(other.filename) === key)) throw new Error('This physical file is shared by several archive entries and is protected.');
-        const files = await filePaths(rec);
+        if (names.get(filenameKey(rec)) > 1) throw new Error('This physical file is shared by several archive entries and is protected.');
+        const pair = pairs?.get(id);
+        if (pair && store.catalogRevision() !== expectedRevision) throw Error('The Library changed. Review again.');
+        const files = pair ? await verifyUnit(pair.unit, pair.key, pair.hash, verified) : await filePaths(rec);
         if (!files.length) throw new Error('The original file is missing or its drive is offline.');
-        const group = scannedGroups.find(group => group.units.some(unit => unit.records.some(record => record.id === id)));
-        if (group?.units.some(unit => unit.records.length > 1 && unit.records.some(record => record.id === id))) throw new Error('This physical file is shared by several archive entries and is protected.');
+        const group = pair || scannedGroups.find(group => group.units.some(unit => unit.records.some(record => record.id === id)));
+        if (group?.units?.some(unit => unit.records.length > 1 && unit.records.some(record => record.id === id))) throw new Error('This physical file is shared by several archive entries and is protected.');
         const token = crypto.createHash('sha256').update(id).digest('hex').slice(0, 16) + '-' + crypto.randomBytes(5).toString('hex');
         const planned = [];
         for (let index = 0; index < files.length; index++) {
@@ -338,10 +520,18 @@ async function quarantine(ids, reason) {
           if (group && hash !== group.hash) throw new Error('A copy changed since the scan. Rescan before setting it aside.');
           planned.push({ from: files[index].file, storedName: token + (index ? '-copy' + index : '') + '__' + rec.filename, bytes: files[index].stat.size, hash });
         }
+        if (pair) {
+          await verifyUnit(pair.keeper, pair.key, pair.hash, verified);
+          if (cfg.CLOUD_ORGANIZING || require('../backup').statusBusy?.() || (cfg.CLOUD_ROOT && !await cloudReachable()) ||
+              store.catalogRevision() !== expectedRevision || protectedRecords()(rec)) throw Error('Review this item again.');
+        }
         manifest = { op: 'in', id, filename: planned[0].storedName, originalFilename: rec.filename, from: planned[0].from, kind: rec.kind, bytes: rec.size || planned[0].bytes, physicalBytes: planned.reduce((sum, file) => sum + file.bytes, 0), reason: reason || '', duplicateHash: group?.hash || null, files: planned, at: Date.now() };
         // Persist recovery information before moving any copy. A crash can be
         // recovered whether a file remains at its original path or in quarantine.
-        await appendManifest(manifest); logged = true; store.hide([id]);
+        await appendManifest(manifest); logged = true;
+        if (pair && store.catalogRevision() !== expectedRevision) throw Error('Review this item again.');
+        store.hide([id]);
+        expectedRevision = store.catalogRevision?.();
         for (const file of planned) { await moveFile(file.from, payloadPath(file.storedName), file.hash); moved.push(file); }
         done.push(id);
       } catch (error) {
@@ -426,5 +616,5 @@ async function purge(ids) {
     return { ok: true, removed, failed };
   } finally { markPurgedAll(purged); mutationBusy = false; }
 }
-module.exports = { suggest, quarantine, restore, list, purge, scanExact, exactStatus, stopExact, REASONS, QUARANTINE_DIR };
+module.exports = { init, shutdown, busy: () => mutationBusy || scan.running, ready, confirmReady, suggest, quarantine, restore, list, purge, scanExact, exactStatus, stopExact, REASONS, QUARANTINE_DIR };
 }

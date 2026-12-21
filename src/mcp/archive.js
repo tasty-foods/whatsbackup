@@ -328,7 +328,7 @@ module.exports = [
   tool('search', 'Search the local WhatsBackUp archive across messages, chats, contacts, photos, video descriptions, documents, OCR, transcripts, topics and albums. Up to 20 ranked matches. Use fetch on a result id.', { query }, ['query'], search),
   tool('fetch', 'Read a search result with its citation and raw IDs. Continue long text with read_content using metadata.nextOffset.', { id }, ['id'], readContent),
   tool('read_content', 'Read indexed text, a document page, transcript, video descriptions or long message. Repeat with metadata.nextOffset and the same page until null. No new analysis.', { id, page: integer(1, 100000), offset, limit: integer(1, 20000) }, ['id'], readContent),
-  tool('browse_library', 'Browse archived files including imported Keyphone photos, newest first. Optional query requires all words in names, captions or indexed content. Use nextOffset to continue and mediaId for file actions.', {
+  tool('browse_library', 'Browse archived files including imported phone photos, newest first. Optional query requires all words in names, captions or indexed content. Use nextOffset to continue and mediaId for file actions.', {
     ...paging, ...interval, source: choice(...sources), kind: choice(...kinds), direction, query,
     chat: string(160, 'Part of chat name or sender.'), albumId: string(500, 'Media group id.'), favorite: { type: 'boolean' }, order: choice('newest', 'oldest'),
   }, [], browse),

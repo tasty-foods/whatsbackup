@@ -9,14 +9,35 @@ function run(release, opts={}) {
   const tabs = panels.map((_,i)=>({tabIndex:i? -1:0,attrs:{'aria-controls':String(i),'aria-selected':String(i===0)},listeners:{},setAttribute(k,v){this.attrs[k]=v;},getAttribute(k){return this.attrs[k];},addEventListener(k,fn){this.listeners[k]=fn;},focus(){this.focused=true;}}));
   const tablist = {hidden:true,querySelectorAll(){return tabs;},getAttribute(){return 'vertical';}};
   const download = {href:base+'download/v1.4.1/WhatsBackUp-Setup-1.4.1.exe'};
-  const version = {textContent:'1.4.1'},size={textContent:'237 MB'},notes={href:base+'tag/v1.4.1'};
+  const version = {textContent:'1.4.1'},size={textContent:'',hidden:true},notes={href:base+'tag/v1.4.1'};
   const nodes = {'[data-download]':[download],'[data-version]':[version],'[data-size]':[size],'[data-release]':[notes]};
+  if (opts.home) {
+    nodes['[data-download]'] = [];
+    nodes['[data-release]'] = [];
+    nodes['[data-size]'] = [];
+  }
   const document = {querySelector(){return opts.noTour?null:tablist;},querySelectorAll(q){return nodes[q];},getElementById(id){return panels[Number(id)];}};
   const fetch = opts.fail ? ()=>Promise.reject(new Error('offline')) : async()=>({ok:true,json:async()=>release});
   vm.runInNewContext(script,{document,window:{fetch:opts.noFetch?undefined:fetch},fetch});
   return {panels,tabs,tablist,download,version,size,notes};
 }
 const flush = ()=>new Promise(resolve=>setImmediate(resolve));
+test('site links open existing pages and help topics',()=>{
+  const origin = 'https://whatsbackup.cc';
+  const pages = new Map(fs.readdirSync('docs').filter(name=>name.endsWith('.html'))
+    .map(name=>['/'+name,fs.readFileSync('docs/'+name,'utf8')]));
+  for (const [source,html] of pages) {
+    for (const [,href] of html.matchAll(/<a\s[^>]*?href="([^"]+)"/g)) {
+      const link = new URL(href,origin+source);
+      if (link.origin !== origin) continue;
+      const target = link.pathname === '/' ? '/index.html' : link.pathname;
+      assert.ok(pages.has(target) || fs.existsSync('docs'+target),source+' → '+href);
+      if (link.hash && pages.has(target)) {
+        assert.ok(pages.get(target).includes('id="'+link.hash.slice(1)+'"'),source+' → '+href);
+      }
+    }
+  }
+});
 test('tour changes one panel at a time and supports keyboard navigation',()=>{
   const x=run(null,{noFetch:true});
   assert.equal(x.tablist.hidden,false);
@@ -41,12 +62,20 @@ test('tour changes one panel at a time and supports keyboard navigation',()=>{
 test('offline release lookup retains the working published installer',async()=>{
   const x=run(null,{fail:true,noTour:true}); await flush();
   assert.equal(x.version.textContent,'1.4.1');
+  assert.equal(x.size.hidden,true);
   assert.match(x.download.href,/v1\.4\.1\/WhatsBackUp-Setup-1\.4\.1\.exe$/);
 });
 test('new stable release updates installer, label, size and notes together',async()=>{
   const url=base+'download/v1.4.2/WhatsBackUp-Setup-1.4.2.exe';
   const x=run({tag_name:'v1.4.2',assets:[{name:'WhatsBackUp-Setup-1.4.2.exe',browser_download_url:url,size:250*1048576}]}); await flush();
   assert.equal(x.download.href,url); assert.equal(x.version.textContent,'1.4.2'); assert.equal(x.size.textContent,'250 MB'); assert.equal(x.notes.href,base+'tag/v1.4.2');
+  assert.equal(x.size.hidden,false);
+});
+test('home shows the matching release without a direct installer button',async()=>{
+  const url=base+'download/v1.4.2/WhatsBackUp-Setup-1.4.2.exe';
+  const x=run({tag_name:'v1.4.2',assets:[{name:'WhatsBackUp-Setup-1.4.2.exe',browser_download_url:url}]},{home:true,noTour:true});
+  await flush();
+  assert.equal(x.version.textContent,'1.4.2');
 });
 test('untrusted installer URLs, prereleases and missing assets retain the fallback',async()=>{
   for(const rel of [{tag_name:'v1.4.2',assets:[{name:'WhatsBackUp-Setup-1.4.2.exe',browser_download_url:'https://example.com/fake.exe'}]},{tag_name:'v1.4.2',prerelease:true,assets:[]},{tag_name:'v1.4.2',assets:[]}]) {

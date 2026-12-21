@@ -11,7 +11,7 @@ window.Workspace = (() => {
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
-  const title = { overview:'Home', media:'Library', convo:'Conversations', keyphone:'Keyphone', search:'Ask anything', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
+  const title = { overview:'Home', media:'Library', convo:'Conversations', keyphone:'Phone', search:'Ask anything', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
   function toast(message) {
     const box = node('workspace-toast'); box.textContent = message; box.classList.remove('hidden');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.add('hidden'), 5500);
@@ -175,7 +175,7 @@ window.Workspace = (() => {
     const skipped = items.filter(DashPure.isKeyphonePreview).length;
     if (skipped) {
       items = items.filter(item => !DashPure.isKeyphonePreview(item));
-      if (!items.length) toast('Import Keyphone previews to include them in a ZIP, or open a photo to download a copy.');
+      if (!items.length) toast('Import Phone previews to include them in a ZIP, or open a photo to download a copy.');
     }
     if(!items.length)return;
     if(items.length>10000){toast('Choose 10,000 files or fewer for one export.');return;}
@@ -183,7 +183,7 @@ window.Workspace = (() => {
     try {
       const data=await requestJson('/api/export/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:items.map(item=>item.id)})});
       const link=document.createElement('a');link.href='/api/export/media?ticket='+encodeURIComponent(data.ticket);link.download='';document.body.append(link);link.click();link.remove();
-      const note = skipped ? ' Skipped ' + skipped + ' local Keyphone ' + (skipped === 1 ? 'preview' : 'previews') + '. Import these photos to include them.' : '';
+      const note = skipped ? ' Skipped ' + skipped + ' local Phone ' + (skipped === 1 ? 'preview' : 'previews') + '. Import these photos to include them.' : '';
       toast('Export prepared: '+items.length+' files. Your download is starting.' + note);
     }catch(error){toast('Could not export: '+error.message);}
     finally{button.textContent=original;button.disabled=false;}
@@ -211,7 +211,7 @@ window.Workspace = (() => {
   node('select-mode').addEventListener('click',()=>{selecting=!selecting;if(!selecting)selected.clear();updateSelection();});
   node('selection-clear').addEventListener('click',()=>{selecting=false;selected.clear();updateSelection();});
   node('select-all').addEventListener('click',()=>{
-    if (filteredCache.some(DashPure.isKeyphonePreview)) toast('Import local Keyphone previews to include them in the selection.');
+    if (filteredCache.some(DashPure.isKeyphonePreview)) toast('Import local Phone previews to include them in the selection.');
     filteredCache.forEach(item=>{ if (!DashPure.isKeyphonePreview(item)) selected.add(item.id); });
     updateSelection();
   });

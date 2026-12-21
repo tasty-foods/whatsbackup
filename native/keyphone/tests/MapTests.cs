@@ -14,6 +14,7 @@ namespace Keyphone
         {
             ConnectReply();
             SmsSending();
+            PhonebookTransfer();
             CountOnly();
             ParseListing();
             ListingNames();
@@ -88,6 +89,16 @@ namespace Keyphone
         private static void ListingNames()
         {
             var empty = new byte[] { 0xa0,0,10, 0x4c,0,7, 0x12,2,0,0 };
+            using (var wire = new Session(new byte[] { 0xc0,0,3 }.Concat(empty).Concat(empty).ToArray()))
+            {
+                for (int i = 0; i < 2; i++)
+                    wire.Client.ListAsync("sent", 0, 256, CancellationToken.None).GetAwaiter().GetResult();
+                var sent = wire.Requests();
+                int size = sent[2];
+                Check(sent.Length == size*3 && sent.Take(size).Skip(size-4).SequenceEqual(new byte[] { 0,1,0x20,0x7e }) &&
+                    sent[2*size-3] == 0 && sent[2*size-2] == 0 && sent[3*size-1] == 0x7e,
+                    "Receipt mask fallback keeps participant names without repeated requests");
+            }
             using (var wire = new Session(empty))
             {
                 wire.Client.ListAsync("inbox", 0, 256, CancellationToken.None).GetAwaiter().GetResult();

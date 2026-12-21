@@ -238,7 +238,7 @@ window.Connections = (() => {
   function stop() { active = false; clearInterval(timer); timer = null; if ($('gmail-client-secret')) $('gmail-client-secret').value = ''; }
   setupPhotos(); setupGmail();
   const shortcuts=document.createElement('nav');shortcuts.className='source-shortcuts row wrap';shortcuts.setAttribute('aria-label','Jump to a source');
-  for(const [name,id]of [['WhatsApp','conn-status'],['ChatGPT','cgpt-status'],['Gemini','gem-status'],['Google Photos','gp-sec'],['Gmail','gmail-sec'],['Keyphone','kp-sec'],['Cloud folder','cloud-sec']]){
+  for(const [name,id]of [['WhatsApp','conn-status'],['ChatGPT','cgpt-status'],['Gemini','gem-status'],['Google Photos','gp-sec'],['Gmail','gmail-sec'],['Phone','kp-sec'],['Cloud folder','cloud-sec']]){
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn small';

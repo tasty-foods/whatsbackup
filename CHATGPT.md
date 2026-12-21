@@ -17,7 +17,7 @@ Requires WhatsBackUp 2.7.0 for Windows, or 2.7.1 for full-resolution photos. The
 - “Find the quote I received last month. Show me the amount, the exact source and the messages around it.”
 - “Which direct chats have an incoming message more than a day old with no later saved reply? Flag possible sync gaps.”
 - “Find the voice note about delivery and show its transcript. Use the saved text only.”
-- “Show my latest imported Keyphone photos, then star the two I choose.”
+- “Show my latest imported phone photos, then star the two I choose.”
 - “Find the photo of the label. Use inspect_photo to read the serial number in the bottom right corner.”
 - “Compare files saved this week by source. Which ones still need a cloud copy?”
 - “Find duplicate photos and show me the candidates before moving anything.”
@@ -34,7 +34,7 @@ Local citation links open the original on this PC while WhatsBackUp is running o
 
 ChatGPT may resize images for analysis. For small print, ask for a close-up of just that area. Crop coordinates are percentages of the upright image, measured from the top left. Large results that exceed 32 megapixels or 3 MB encoded require a smaller crop. Source files must be supported raster images up to 80 megapixels and 96 MiB. Only the first frame of an animation is used.
 
-**Keyphone** adds backup status and separately approved searches of SMS and file names. With both options on, a fourth phone tool can request a backup or cancel an SMS backup. File searches return names, sizes, dates and the backup source. Private file contents and preview-only photos stay outside MCP. Imported photos are already part of the Library.
+**Phone** adds backup status and separately approved searches of SMS and file names. With both options on, a fourth phone tool can request a backup or cancel an SMS backup. File searches return names, sizes, dates and the backup source. Private file contents and preview-only photos stay outside MCP. Imported photos are already part of the Library.
 
 Use **Edit access → Reconnect** to change permissions. Refresh the plugin’s tool list in ChatGPT after a change. The server enforces the current permissions even if an old tool list is cached. The encrypted connection resumes with the app. **Disconnect** stops it and removes the stored profile. Disconnect before uninstalling. Revoke the runtime key on OpenAI Platform if you no longer use it. Disconnecting does not undo actions, stop jobs already started or remove prior chat results.
 
@@ -49,7 +49,7 @@ Use **Edit access → Reconnect** to change permissions. Refresh the plugin’s 
 | App and sources | `app_overview`, `source_status`, `run_import`, `whatsapp_sync`, `preferences`, `update_preferences` |
 | Copies and cleanup | `backup_status`, `run_backup`, `organize_cloud`, `cleanup_review`, `cleanup_scan`, `cleanup_files`, `archive_maintenance` |
 | WhatsApp Status | `status_studio`, `queue_status`, `schedule_status`, `manage_status` |
-| Private KP1 backups | `keyphone_status`, `keyphone_sms`, `keyphone_files`, `keyphone_backup` |
+| Private phone backups | `keyphone_status`, `keyphone_sms`, `keyphone_files`, `keyphone_backup` |
 
 Exports save a ZIP or one conversation as JSON Lines under `%LOCALAPPDATA%\WhatsBackUp\data\exports`. Only the export name and counts are returned. The connector has no arbitrary file access, direct messaging, immediate posting, permanent purge, device pairing, account linking or permission changes. Sign-ins, provider keys and sharing settings stay on the PC.
 

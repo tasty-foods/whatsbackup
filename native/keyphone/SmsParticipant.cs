@@ -71,11 +71,11 @@ namespace Keyphone
             return a.Length > 0 && a == b;
         }
 
-        private static string Unescape(string value) =>
+        internal static string Unescape(string value) =>
             value.Replace(@"\,", ",").Replace(@"\;", ";").Replace(@"\\", @"\");
 
         // N is family;given;additional;prefix;suffix. Preserve escaped punctuation.
-        private static string StructuredName(string value)
+        internal static string StructuredName(string value)
         {
             var fields = new string[5];
             var text = new StringBuilder();

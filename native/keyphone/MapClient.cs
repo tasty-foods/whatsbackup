@@ -22,6 +22,7 @@ namespace Keyphone
         public string Recipient { get; }
         public string SenderName { get; }
         public string RecipientName { get; }
+        public string Delivery { get; }
 
         internal MapItem(XmlReader xml)
         {
@@ -32,6 +33,12 @@ namespace Keyphone
             Recipient = xml.GetAttribute("recipient_addressing") ?? "";
             SenderName = xml.GetAttribute("sender_name") ?? "";
             RecipientName = xml.GetAttribute("recipient_name") ?? "";
+            // MAP 1.4.3 §3.1.6. Neither the local read flag nor a successful
+            // PushMessage operation demonstrates delivery to the recipient.
+            string status = xml.GetAttribute("delivery_status");
+            Delivery = string.Equals(status, "delivered", StringComparison.OrdinalIgnoreCase) ? "delivered" :
+                string.Equals(status, "sent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(xml.GetAttribute("sent"), "yes", StringComparison.OrdinalIgnoreCase) ? "sent" : "unknown";
         }
     }
 
@@ -53,7 +60,7 @@ namespace Keyphone
         private DataReader reader;
         private DataWriter writer;
         private byte[] connection;
-        private bool legacyListing;
+        private bool legacyListing, skipReceipts;
         private int busy, disposed;
         private MapClient() { }
 
@@ -76,7 +83,7 @@ namespace Keyphone
             }
         }
 
-        private async Task ConnectAsync(string id, CancellationToken token, bool forUpload = false)
+        private async Task OpenServiceAsync(string id, Guid profile, CancellationToken token, bool forUpload = false)
         {
             token.ThrowIfCancellationRequested();
             phone = await BluetoothDevice.FromIdAsync(id).AsTask(token).ConfigureAwait(false);
@@ -84,7 +91,6 @@ namespace Keyphone
                 throw new InvalidOperationException("Pair the phone with this PC first.");
             var result = await phone.GetRfcommServicesAsync(BluetoothCacheMode.Uncached)
                 .AsTask(token).ConfigureAwait(false);
-            var messageServer = RfcommServiceId.FromShortId(0x1132).Uuid;
             var services = result.Services?.ToArray();
             if (services == null) throw Disconnected();
             try
@@ -92,7 +98,7 @@ namespace Keyphone
                 if (result.Error != BluetoothError.Success) throw Disconnected();
                 foreach (var candidate in services)
                 {
-                    if (candidate.ServiceId.Uuid != messageServer) continue;
+                    if (candidate.ServiceId.Uuid != profile) continue;
                     if (forUpload)
                     {
                         uploadType = await BluetoothCheck.LiveUploadTypeAsync(candidate, token).ConfigureAwait(false);
@@ -115,9 +121,15 @@ namespace Keyphone
                 SocketProtectionLevel.BluetoothEncryptionWithAuthentication).AsTask(token).ConfigureAwait(false);
             reader = new DataReader(socket.InputStream);
             writer = new DataWriter(socket.OutputStream);
+        }
+
+        private async Task ConnectAsync(string id, CancellationToken token, bool forUpload = false)
+        {
+            await OpenServiceAsync(id, RfcommServiceId.FromShortId(0x1132).Uuid, token, forUpload).ConfigureAwait(false);
             // OBEX 1.0, maximum incoming packet 65,535 bytes. Target is in network order.
+            var features = await BluetoothCheck.MapConnectFeaturesAsync(service, token).ConfigureAwait(false);
             var response = await ExchangeAsync(Request(0x80, new byte[] { 0x10,0,255,255 },
-                Header(0x46, Target)), token).ConfigureAwait(false);
+                Header(0x46, Target), features), token).ConfigureAwait(false);
             if (response.Code != 0xa0 || response.Id == null || !response.ValidTarget) throw InvalidPacket();
             connection = response.Id;
             maxPacket = response.MaxPacket;
@@ -144,13 +156,20 @@ namespace Keyphone
             CheckFolder(folder);
             if (offset < 0 || offset > 65535) throw new ArgumentOutOfRangeException(nameof(offset));
             if (limit < 1 || limit > 65535) throw new ArgumentOutOfRangeException(nameof(limit));
-            // MAP 5.5.4.4. Date, names, addresses and type. Older phones can
-            // reject the optional name fields, so remember that for this session.
+            // MAP 5.5.4.4. Request sent (bit 13) and delivery_status (bit 16)
+            // only for outbound SMS. Fall back to names, then legacy fields.
+            bool receipts = folder == "sent" && !skipReceipts;
             var parameters = new byte[] {
                 1,2,(byte)(limit >> 8),(byte)limit, 2,2,(byte)(offset >> 8),(byte)offset,
-                0x10,4,0,0,0,(byte)(legacyListing ? 0x6a : 0x7e)
+                0x10,4,0,(byte)(receipts ? 1 : 0),(byte)(receipts ? 0x20 : 0),(byte)(legacyListing ? 0x6a : 0x7e)
             };
-            var reply = await GetAsync(Listing, folder, parameters, false, token, !legacyListing).ConfigureAwait(false);
+            var reply = await GetAsync(Listing, folder, parameters, false, token, receipts || !legacyListing).ConfigureAwait(false);
+            if (receipts && UnsupportedMask(reply.Code))
+            {
+                skipReceipts = true;
+                parameters[parameters.Length - 3] = parameters[parameters.Length - 2] = 0;
+                reply = await GetAsync(Listing, folder, parameters, false, token, !legacyListing).ConfigureAwait(false);
+            }
             if (UnsupportedMask(reply.Code))
             {
                 legacyListing = true;
@@ -285,12 +304,13 @@ namespace Keyphone
 
         private sealed class Reply
         {
-            public bool CountOnly, ValidTarget;
+            public bool CountOnly, ValidTarget, ValidPhonebook;
             public byte Code;
             public byte[] Id;
             public int MaxPacket;
             public string Handle;
             public int? Size;
+            public int? PhonebookSize;
             public readonly MemoryStream Body = new MemoryStream();
 
             public void Parse(byte[] data, int pos)
@@ -323,6 +343,7 @@ namespace Keyphone
                             break;
                         case 0x4a:
                             ValidTarget = length == Target.Length && data.Skip(pos).Take(length).SequenceEqual(Target);
+                            ValidPhonebook = length == PhonebookTarget.Length && data.Skip(pos).Take(length).SequenceEqual(PhonebookTarget);
                             break;
                         case 0x4c:
                             ParseParameters(data, pos, pos + length);
@@ -344,6 +365,7 @@ namespace Keyphone
                     byte tag = data[pos++], length = data[pos++];
                     if (pos + length > end) throw InvalidPacket();
                     if (tag == 0x12 && length == 2) Size = (data[pos] << 8) + data[pos+1];
+                    if (tag == 0x08 && length == 2) PhonebookSize = (data[pos] << 8) + data[pos+1];
                     pos += length;
                 }
             }

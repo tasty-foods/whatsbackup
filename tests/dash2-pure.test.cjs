@@ -74,7 +74,7 @@ test('Forget removes the key of the provider on screen (dash2-05)', () => {
 });
 
 test("Home's 'on this PC only' button filters through the gallery's render (dash3-04)", () => {
-  assert.ok(APP.includes("l.addEventListener('click', () => Backup.showOnlyHere())"));
+  assert.ok(APP.includes("if (button.id === 'ov-local') Backup.showOnlyHere()"));
 });
 
 test('Quick play no longer keeps a hidden window alive (dash2-08)', () => {

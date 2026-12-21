@@ -20,20 +20,20 @@ namespace Keyphone
 
     internal interface IUsbPhone
     {
-        Task<string[]> FindAsync(CancellationToken token);
+        Task<PairedDevice[]> FindAsync(CancellationToken token);
         Task CopyAsync(string id, UsbArchive archive, UsbProgress progress, Action<UsbProgress> report, CancellationToken token);
     }
 
     internal sealed class UsbPhone : IUsbPhone
     {
-        public async Task<string[]> FindAsync(CancellationToken token)
+        public async Task<PairedDevice[]> FindAsync(CancellationToken token)
         {
             var devices = await DeviceInformation.FindAllAsync(StorageDevice.GetDeviceSelector()).AsTask(token);
-            return devices.Where(d => d.IsEnabled && d.Name.Equals("KP1", StringComparison.OrdinalIgnoreCase)
-                && d.Id.StartsWith(@"\\?\USB#", StringComparison.OrdinalIgnoreCase)).Select(d => d.Id).ToArray();
+            return devices.Where(d => d.IsEnabled && d.Id.StartsWith(@"\\?\USB#", StringComparison.OrdinalIgnoreCase))
+                .Select(d => new PairedDevice(d.Id, d.Name)).ToArray();
         }
 
-        // Explorer exposes more KP1 folders than StorageFolder (including app media).
+        // Explorer exposes more folders than StorageFolder (including app media).
         // Match the full device interface, then use shell items, never phone-supplied paths.
         public async Task CopyAsync(string id, UsbArchive archive, UsbProgress progress,
             Action<UsbProgress> report, CancellationToken token)
@@ -49,7 +49,6 @@ namespace Keyphone
                     dynamic phone = item;
                     try
                     {
-                        if (!string.Equals((string)phone.Name, "KP1", StringComparison.OrdinalIgnoreCase)) continue;
                         string path = phone.Path;
                         if (path == null || !path.EndsWith(@"\" + id, StringComparison.OrdinalIgnoreCase)) continue;
                         await WalkAsync(item, Array.Empty<string>(), archive, progress, report, token);

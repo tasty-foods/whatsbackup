@@ -75,7 +75,7 @@ if (!process.versions.electron) {
       const draft = { recipient: '+12025550123', text: 'שלום' };
       assert.equal((await testWindow.webContents.executeJavaScript(
         'window.desktop.sendSms("+12025550123","שלום")')).cancelled, true);
-      assert.equal((await service.request('sendSms', draft)).error, 'Invalid Keyphone request.');
+      assert.equal((await service.request('sendSms', draft)).error, 'Invalid phone request.');
       assert.equal((await service.sendSms(draft, () => true)).submitted, true);
     } finally {
       await service.stop();

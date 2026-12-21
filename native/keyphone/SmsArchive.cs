@@ -17,6 +17,7 @@ namespace Keyphone
         public string Address { get; }
         public string Body { get; }
         public string Name { get; }
+        public string Delivery { get; }
         internal string Key { get; }
 
         // Stable across pages, address-book edits and restarts. The device ID and
@@ -30,7 +31,7 @@ namespace Keyphone
             }
         }
 
-        internal LocalSms(string key, string time, string direction, string address, string body, string name = "")
+        internal LocalSms(string key, string time, string direction, string address, string body, string name = "", string delivery = "unknown")
         {
             Key = key;
             Time = time;
@@ -38,6 +39,15 @@ namespace Keyphone
             Address = address;
             Body = body;
             Name = name;
+            Delivery = direction == "sent" && (delivery == "sent" || delivery == "delivered") ? delivery : "unknown";
+        }
+
+        internal LocalSms WithMetadata(string name, string delivery)
+        {
+            if (name.Length == 0) name = Name;
+            if (Direction != "sent" || Delivery == "delivered" || delivery == "unknown") delivery = Delivery;
+            return name == Name && delivery == Delivery ? this :
+                new LocalSms(Key, Time, Direction, Address, Body, name, delivery);
         }
     }
 
@@ -107,7 +117,7 @@ namespace Keyphone
             {
                 current = Load();
                 var known = current.Messages.ToDictionary(m => m.Key, StringComparer.Ordinal);
-                var names = new Dictionary<string, string>(StringComparer.Ordinal);
+                var updates = new Dictionary<string, LocalSms>(StringComparer.Ordinal);
                 var pending = new List<LocalSms>();
                 int copied = 0;
                 int skipped = 0;
@@ -148,8 +158,11 @@ namespace Keyphone
                                     {
                                         // Enrich previously saved texts from the regular listing.
                                         // Never fetch a known body just to look for a name.
-                                        if (previous.Direction == folder && previous.Address == address &&
-                                            name.Length != 0 && previous.Name != name) names[key] = name;
+                                        if (previous.Direction == folder && previous.Address == address)
+                                        {
+                                            var next = previous.WithMetadata(name, item.Delivery);
+                                            if (next != previous) known[key] = updates[key] = next;
+                                        }
                                         continue;
                                     }
                                     var time = FormatTime(item.Timestamp);
@@ -160,15 +173,16 @@ namespace Keyphone
                                     var body = ExtractText(bytes, item.Type, out header);
                                     if (body == null) { skipped++; continue; }
                                     if (name.Length == 0) name = SmsParticipant.FromHeader(header, incoming, address);
-                                    if (name.Length != 0) names[key] = name;
                                     var sms = new LocalSms(key, time, folder, address, body);
                                     pending.Add(sms);
-                                    known.Add(key, sms);
+                                    var enriched = sms.WithMetadata(name, item.Delivery);
+                                    known.Add(key, enriched);
+                                    if (enriched != sms) updates[key] = enriched;
                                     copied++;
                                     progress?.Invoke(copied);
                                 }
                                 if (items.Count < PageSize) break;
-                                if (pending.Count != 0) Save(pending, current.LastSync, names);
+                                if (pending.Count != 0) Save(pending, current.LastSync, updates);
                             }
                         }
                     }
@@ -184,14 +198,14 @@ namespace Keyphone
                 {
                     // Keep successfully decoded messages on interruption, but never mark a
                     // partial sync complete. A later attempt resumes by identity.
-                    if (pending.Count != 0 && !(ex is SaveError)) Save(pending, current.LastSync, names);
+                    if (pending.Count != 0 && !(ex is SaveError)) Save(pending, current.LastSync, updates);
                     token.ThrowIfCancellationRequested();
                     if (ex is ArchiveError) throw;
                     if (ex is OperationCanceledException)
                         throw new ArchiveError("The phone took too long to respond. Try again.");
                     throw new ArchiveError("Couldn't finish copying texts. Check Bluetooth and allow message access on the phone.");
                 }
-                Save(pending, DateTime.UtcNow, names);
+                Save(pending, DateTime.UtcNow, updates);
                 return copied;
             }
         }
@@ -287,14 +301,15 @@ namespace Keyphone
                         long ticks = reader.ReadInt64();
                         int count = reader.ReadInt32();
                         if (count < 0 || count > plain.Length / 25) throw new InvalidDataException();
-                        var names = ReadNames();
+                        var names = ReadMetadata(".names", NamesPurpose);
+                        var receipts = ReadMetadata(".delivery", DeliveryPurpose);
                         var messages = new LocalSms[count];
                         for (int i = 0; i < count; i++)
                         {
                             var key = reader.ReadString();
-                            string name;
                             messages[i] = new LocalSms(key, reader.ReadString(), reader.ReadString(),
-                                reader.ReadString(), reader.ReadString(), names.TryGetValue(key, out name) ? name : "");
+                                reader.ReadString(), reader.ReadString(), names.TryGetValue(key, out var name) ? name : "",
+                                receipts.TryGetValue(key, out var status) ? status : "unknown");
                         }
                         if (data.Position != data.Length) throw new InvalidDataException();
                         var id = ArchiveId(encrypted);
@@ -337,17 +352,18 @@ namespace Keyphone
         // readable by older apps and protect the separate cache under the same
         // Windows account. A missing or damaged cache must not hide any messages.
         private static readonly byte[] NamesPurpose = Utf8.GetBytes("WhatsBackUp SMS names v1");
+        private static readonly byte[] DeliveryPurpose = Utf8.GetBytes("WhatsBackUp SMS delivery v1");
 
-        private Dictionary<string, string> ReadNames()
+        private Dictionary<string, string> ReadMetadata(string suffix, byte[] purpose)
         {
             var names = new Dictionary<string, string>(StringComparer.Ordinal);
             try
             {
-                using (var file = new FileStream(path + ".names", FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var file = new FileStream(path + suffix, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
                 using (var input = new BinaryReader(file))
                 {
                     if (file.Length < 1 || file.Length > SizeLimit) return names;
-                    var plain = ProtectedData.Unprotect(input.ReadBytes((int)file.Length), NamesPurpose, DataProtectionScope.CurrentUser);
+                    var plain = ProtectedData.Unprotect(input.ReadBytes((int)file.Length), purpose, DataProtectionScope.CurrentUser);
                     try
                     {
                         using (var data = new MemoryStream(plain, false))
@@ -365,16 +381,23 @@ namespace Keyphone
             return names;
         }
 
-        private void Save(List<LocalSms> pending, DateTime? lastSync, Dictionary<string, string> names)
+        private void Save(List<LocalSms> pending, DateTime? lastSync, Dictionary<string, LocalSms> updates)
         {
             // Publish the new sync stamp and participant labels together. The
             // desktop may refresh its conversation list as soon as the stamp changes.
             var saved = SaveMessages(pending, lastSync);
-            if (names.Count == 0) { current = saved; return; }
-            var next = saved.Messages.Select(m => names.TryGetValue(m.Key, out var name)
-                ? new LocalSms(m.Key, m.Time, m.Direction, m.Address, m.Body, name) : m).ToArray();
+            if (updates.Count == 0) { current = saved; return; }
+            var next = saved.Messages.Select(m => updates.TryGetValue(m.Key, out var row) ? row : m).ToArray();
             current = new Snapshot(next, saved.LastSync, saved.ArchiveId);
-            names.Clear();
+            if (updates.Values.Any(m => m.Name.Length != 0))
+                WriteMetadata(next, ".names", NamesPurpose, m => m.Name);
+            if (updates.Values.Any(m => m.Delivery != "unknown"))
+                WriteMetadata(next, ".delivery", DeliveryPurpose, m => m.Delivery == "unknown" ? "" : m.Delivery);
+            updates.Clear();
+        }
+
+        private void WriteMetadata(LocalSms[] next, string suffix, byte[] purpose, Func<LocalSms, string> select)
+        {
             try
             {
                 using (var data = new MemoryStream())
@@ -384,16 +407,17 @@ namespace Keyphone
                     {
                         foreach (var sms in next)
                         {
-                            if (sms.Name.Length == 0) continue;
+                            var value = select(sms);
+                            if (value.Length == 0) continue;
                             writer.Write(sms.Key);
-                            writer.Write(sms.Name);
+                            writer.Write(value);
                             if (data.Length > SizeLimit) return;
                         }
                         var plain = data.ToArray();
                         try
                         {
-                            var encrypted = ProtectedData.Protect(plain, NamesPurpose, DataProtectionScope.CurrentUser);
-                            if (encrypted.Length <= SizeLimit) ReplaceFile(path + ".names", encrypted);
+                            var encrypted = ProtectedData.Protect(plain, purpose, DataProtectionScope.CurrentUser);
+                            if (encrypted.Length <= SizeLimit) ReplaceFile(path + suffix, encrypted);
                         }
                         finally { Array.Clear(plain, 0, plain.Length); }
                     }
@@ -445,7 +469,7 @@ namespace Keyphone
             catch (Exception) { throw new SaveError(); }
         }
 
-        private static void ReplaceFile(string target, byte[] encrypted)
+        internal static void ReplaceFile(string target, byte[] encrypted)
         {
             string temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

@@ -7,7 +7,7 @@ function createPhoneView(openRecipient, onSubmitted) {
   const channels = el('convo-channels'), notice = el('convo-notice');
   const compose = el('sms-compose'), start = el('sms-new');
   const enabled = typeof window.desktop?.keyphone === 'function';
-  let info = null, revision = '', snapshot = [], contacts = [], recipients = [];
+  let info = null, revision = '', snapshot = [], contacts = [], recipients = [], book = [];
   let generation = 0, pending, directoryAt = 0;
 
   function clear(keepSms) {
@@ -16,7 +16,7 @@ function createPhoneView(openRecipient, onSubmitted) {
     pending = null;
     revision = '';
     directoryAt = 0;
-    snapshot = []; contacts = []; recipients = [];
+    snapshot = []; contacts = []; recipients = []; book = [];
     notice.hidden = true;
   }
 
@@ -29,7 +29,7 @@ function createPhoneView(openRecipient, onSubmitted) {
     }
     start.hidden = channel === 'whatsapp' || !info?.paired || info.smsUpload !== true || !window.desktop?.sendSms;
     el('convo-search').placeholder = channels.hidden || channel === 'whatsapp'
-      ? 'Chat name or words in a message' : 'Name, number or message';
+      ? 'Search chats and messages' : 'Name, number or message';
   }
 
   function load(channel) {
@@ -66,16 +66,24 @@ function createPhoneView(openRecipient, onSubmitted) {
         snapshot = rows;
         revision = next;
       }
-      if ((state.paired || state.messages) && Date.now() - directoryAt > 60000) {
+      if (channel !== 'whatsapp' && (state.paired || state.messages) && Date.now() - directoryAt > 60000) {
         try {
           const directory = await requestJson('/api/contacts/directory', { method: 'POST', timeoutMs: 8000 });
           if (!current()) return;
           contacts = directory;
-          directoryAt = Date.now();
+          const local = await PhoneDirectory.phonebook((cmd, data) => window.desktop.keyphone(cmd, data), state);
+          if (!current()) return;
+          // Slow or offline Google access must not hold up saved messages.
+          const google = window.desktop.phoneContacts ? await Promise.race([
+            window.desktop.phoneContacts('list'), new Promise(resolve => setTimeout(() => resolve({ deferred:true }), 1200)),
+          ]) : {};
+          if (!current()) return;
+          book = PhoneDirectory.group(local, google.items || []).filter(row => row.number && !row.conflict);
+          directoryAt = google.deferred ? 0 : Date.now();
         } catch (_) { problem = 'Some contact names are unavailable. Trying again shortly.'; }
       }
     } catch (_) {
-      if (info || channel === 'sms') problem = 'Could not refresh SMS. Check the backup in Keyphone.';
+      if (info || channel === 'sms') problem = 'Could not refresh SMS. Check the backup in Phone.';
     }
     if (!current()) return;
     notice.textContent = problem;
@@ -108,10 +116,15 @@ function createPhoneView(openRecipient, onSubmitted) {
 
   function combine(chats, channel) {
     if (!enabled || channel === 'whatsapp') return chats;
-    const rows = PhoneThreads.combine(chats, contacts, submitted.length ? [...snapshot, ...submitted] : snapshot, channel);
+    const rows = PhoneThreads.combine(chats, contacts, submitted.length ? [...snapshot, ...submitted] : snapshot, channel, book);
     if (!start.hidden) {
       recipients = PhoneThreads.recipients(chats, contacts);
       const numbers = new Set(recipients.map(r => r.number));
+      for (const person of book) {
+        if (numbers.has(person.number)) continue;
+        recipients.push({name:person.name, number:person.number, chatId:null});
+        numbers.add(person.number);
+      }
       for (const chat of rows) {
         if (!chat.chatId.startsWith('sms:') || !validNumber(chat.phoneNumber)) continue;
         if (!numbers.has(chat.phoneNumber)) {
@@ -230,14 +243,14 @@ function createPhoneView(openRecipient, onSubmitted) {
     const known = new Set(snapshot.map(m => 'sms:' + m.Id));
     busy = true;
     start.disabled = message.disabled = review.disabled = true;
-    result.textContent = 'Waiting for confirmation and a reply from the KP1…';
-    const unknown = 'No reply from the KP1. Check Sent on the phone before sending again.';
+    result.textContent = 'Sending…';
+    const unknown = 'No reply from the phone. Check Sent on the phone before sending again.';
     let response;
     try { response = await window.desktop.sendSms(target.number, text); }
     catch (_) { response = { error: unknown }; }
     busy = start.disabled = message.disabled = false;
     const ok = response?.submitted === true;
-    const status = ok ? '' : response?.cancelled ? 'Cancelled. No text sent.' : response?.error || unknown;
+    const status = ok ? '' : response?.cancelled ? 'No text sent. Check the number and try again.' : response?.error || unknown;
     if (generation === ticket) {
       if (ok) {
         drafts.delete(target.number);
@@ -251,7 +264,7 @@ function createPhoneView(openRecipient, onSubmitted) {
       result.textContent = status;
       message.focus();
     } else {
-      window.Workspace?.toast(ok ? 'SMS submitted to the KP1.' : status);
+      window.Workspace?.toast(ok ? 'SMS submitted to phone.' : status);
     }
     updateDraft();
     if (ok && generation === ticket) onSubmitted(target.number);

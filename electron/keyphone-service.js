@@ -4,12 +4,12 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const NO_INPUT = new Set(['state', 'enroll', 'pair', 'usbscan', 'sync', 'cancel', 'folder', 'usbfolder']);
+const NO_INPUT = new Set(['state', 'devices', 'usbDevices', 'enroll', 'syncContacts', 'pair', 'usbscan', 'sync', 'cancel', 'folder', 'usbfolder']);
 const SWITCH = new Set(['usb', 'whatsbackup', 'automatic', 'receive']);
-const SEARCH = new Set(['messages', 'files']);
+const SEARCH = new Set(['messages', 'files', 'contacts']);
 const MAX_REPLY = 16 * 1024 * 1024;
-const unavailable = () => ({ error: 'Keyphone is unavailable. Reopen WhatsBackUp or try again shortly.' });
-const unconfirmed = () => ({ error: 'No reply from the KP1. Check Sent on the phone before sending again.' });
+const unavailable = () => ({ error: 'Phone service unavailable. Reopen WhatsBackUp or try again shortly.' });
+const unconfirmed = () => ({ error: 'No reply. Check Sent on the phone before sending again.' });
 
 // This command never passes through the generic keyphone IPC or the MCP.
 // Preview exactly what we pass to the private native pipe.
@@ -25,6 +25,14 @@ function validate(action, input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const keys = Object.keys(input);
   if (NO_INPUT.has(action) && !keys.length) return { action };
+  if (typeof input.device === 'string' && /^[a-f0-9]{64}$/.test(input.device)) {
+    if (action === 'enroll' && keys.length === 1) return { action, device: input.device };
+    if (action === 'usb' && keys.length === 2 && input.enabled === true) return { action, device: input.device, enabled: true };
+  }
+  if (action === 'sendContact' && keys.length === 2 && typeof input.number === 'string' &&
+      /^\+[1-9]\d{7,14}$/.test(input.number) && typeof input.name === 'string' && input.name.trim() &&
+      input.name.length <= 100 && !/[\p{Cc}\p{Cs}\p{Cf}]/u.test(input.name))
+    return { action, name: input.name.trim(), number: input.number };
   if (SWITCH.has(action) && keys.length === 1 && keys[0] === 'enabled' && typeof input.enabled === 'boolean')
     return { action, enabled: input.enabled };
   if (SEARCH.has(action) && keys.every(k => k === 'query' || k === 'offset')) {
@@ -162,7 +170,7 @@ function createService(options, spawnHost = spawn) {
 
   async function request(action, input) {
     const fields = validate(action, input);
-    if (!fields) return { error: 'Invalid Keyphone request.' };
+    if (!fields) return { error: 'Invalid phone request.' };
     return dispatch(fields);
   }
 
@@ -176,7 +184,7 @@ function createService(options, spawnHost = spawn) {
     try {
       const info = await request('state');
       if (info.error) return info;
-      if (info.paired !== true || info.smsUpload !== true) return { error: 'Cannot confirm SMS sending support. Connect the KP1 and back up SMS first.' };
+      if (info.paired !== true || info.smsUpload !== true) return { error: 'Connect your phone and back up SMS first.' };
       if (info.working || info.sending) return { error: 'Wait for the current SMS operation to finish.' };
       if (await confirm(fields.recipient, fields.text) !== true) return { cancelled: true };
       if (host !== current) return unavailable();
@@ -188,12 +196,13 @@ function createService(options, spawnHost = spawn) {
     const { action } = fields;
     const state = current;
     if (!active || !state || state.closing) return unavailable();
-    if (state.requests.size >= 16) return { error: 'Keyphone is busy. Try again shortly.' };
+    if (state.requests.size >= 16) return { error: 'Phone is busy. Try again shortly.' };
     const id = nextId++;
     if (nextId > 2147483647) nextId = 1;
     return new Promise(resolve => {
       const sms = action === 'sendSms';
-      const timeout = sms ? 120000 : action === 'enroll' || action === 'receive' ? 70000 : 20000;
+      const timeout = action === 'syncContacts' ? 160000 : sms || action === 'sendContact' ? 120000 :
+        ['devices','usbDevices','enroll','receive'].includes(action) ? 70000 : 20000;
       const timer = setTimeout(() => close(state), timeout);
       state.requests.set(id, { resolve, timer, sms });
       try { state.child.stdin.write(JSON.stringify({ id, ...fields }) + '\n'); }

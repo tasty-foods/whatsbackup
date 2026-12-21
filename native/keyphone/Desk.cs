@@ -29,7 +29,10 @@ namespace Keyphone
         private PushReceiver receiver;
         private string device, result = "", transfer = "";
         private bool automatic, working, scheduledJob, failed, receiving, disposed;
-        private bool? smsUpload;
+        private bool? smsUpload, phonebook, contactPush;
+        private bool contactBusy;
+        private string deviceName = "";
+        private volatile Phonebook directory;
         private DateTime? lastAttempt;
         private int progress;
         private CancellationTokenSource sync;
@@ -40,37 +43,44 @@ namespace Keyphone
             PushReceiver.CleanupStaging(Files);
             if (File.Exists(DevicePath))
                 device = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(DevicePath), null, DataProtectionScope.CurrentUser));
+            directory = Phonebook.Load(Home, device);
             automatic = device != null && File.Exists(Enabled);
             timer = new Timer(_ => StartBackup(true), null, automatic ? 2000 : Timeout.Infinite, 120000);
             usb = new UsbBackup(Home);
-            if (device != null) _ = RefreshSmsUploadAsync(device);
+            if (device != null) _ = RefreshCapabilitiesAsync(device);
         }
 
         // Report advertised support, independently of whether a backup succeeds.
         // MapClient refreshes Windows' service discovery during normal backups.
-        private async Task RefreshSmsUploadAsync(string id)
+        private async Task RefreshCapabilitiesAsync(string id)
         {
-            var advertised = await BluetoothCheck.CachedSmsUploadAsync(id);
-            lock (gate) if (!disposed && device == id) smsUpload = advertised;
+            var advertised = await BluetoothCheck.CachedAsync(id);
+            lock (gate)
+            {
+                if (disposed || device != id || advertised == null) return;
+                deviceName = advertised.Name;
+                smsUpload = advertised.SmsUpload;
+                phonebook = advertised.Phonebook;
+                contactPush = advertised.ContactPush;
+            }
         }
 
-        // Enroll only the unique, already paired KP1. Keep the original Windows
-        // device identity even if a different phone subsequently uses its name.
-        internal async Task EnrollAsync()
+        // Keep the original Windows device identity even if another phone
+        // subsequently uses its name. Only explicit enrollment selects a phone.
+        internal async Task EnrollAsync(string token)
         {
             await setup.WaitAsync();
             try
             {
                 if (device != null) return;
-                var phones = (await BluetoothCheck.ListAsync()).Where(x =>
-                    string.Equals(x.Name, "KP1", StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (phones.Length != 1)
-                    throw new InvalidOperationException("Pair one phone named KP1 in Windows Bluetooth settings, then try again.");
-                var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(phones[0].Id), null, DataProtectionScope.CurrentUser);
+                var phone = PairedDevice.Select(await BluetoothCheck.ListAsync(), token);
+                if (phone == null || (token != null && (await BluetoothCheck.CachedAsync(phone.Id))?.Phone != true))
+                    throw new InvalidOperationException("Select a paired phone in Bluetooth settings and try again.");
+                var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(phone.Id), null, DataProtectionScope.CurrentUser);
                 using (var output = new FileStream(DevicePath, FileMode.CreateNew, FileAccess.Write))
                     output.Write(bytes, 0, bytes.Length);
-                lock (gate) device = phones[0].Id;
-                _ = RefreshSmsUploadAsync(phones[0].Id);
+                lock (gate) { device = phone.Id; deviceName = phone.Name; }
+                await RefreshCapabilitiesAsync(phone.Id);
             }
             finally { setup.Release(); }
         }
@@ -79,7 +89,7 @@ namespace Keyphone
         {
             lock (gate)
             {
-                if (working || submission.Sending || disposed || device == null || (scheduled && !automatic)) return;
+                if (working || submission.Sending || contactBusy || disposed || device == null || (scheduled && !automatic)) return;
                 working = true;
                 scheduledJob = scheduled;
                 failed = false;
@@ -93,7 +103,7 @@ namespace Keyphone
                     try
                     {
                         int added = await archive.SyncAsync(device, token, n => { lock (gate) progress = n; });
-                        _ = RefreshSmsUploadAsync(device);
+                        _ = RefreshCapabilitiesAsync(device);
                         lock (gate) result = added == 0 ? "No new texts." : added == 1 ? "1 new text saved." : added + " new texts saved.";
                     }
                     catch (OperationCanceledException) { lock (gate) result = "Backup stopped. Saved texts are still available."; }
@@ -102,7 +112,7 @@ namespace Keyphone
                         lock (gate)
                         {
                             failed = true;
-                            result = ex is InvalidOperationException ? ex.Message : "Check Bluetooth and allow message access on your KP1, then retry.";
+                            result = ex is InvalidOperationException ? ex.Message : "Check Bluetooth and allow message access on your phone, then retry.";
                         }
                     }
                     finally
@@ -204,11 +214,49 @@ namespace Keyphone
             var fileCount = bluetoothFiles + SavedFiles(UsbFiles, true).Count();
             var usbStatus = usb.Snapshot();
             lock (gate) return new {
-                paired = device != null, automatic, working, result, failed, progress, smsUpload, sending = submission.Sending,
+                paired = device != null, deviceName, automatic, working, result, failed, progress, smsUpload, sending = submission.Sending,
+                phonebook, contactPush, contactBusy, contacts = directory.Rows.Length, contactsAt = directory.Imported?.ToString("o"),
                 lastAttempt = lastAttempt?.ToString("o"), lastSync = archive.LastSyncUtc?.ToString("o"),
                 messages = archive.Count, files = fileCount, bluetoothFiles, receiving, transfer, pc = Environment.MachineName,
-                usb = usb.Enabled, usbStatus, whatsbackup = PhotosShared()
+                usb = usb.Enabled, usbPaired = usb.Paired, usbStatus, whatsbackup = PhotosShared()
             };
+        }
+
+        private async Task<object> TransferContactAsync(Host.Input input)
+        {
+            bool offer = input.action == "sendContact";
+            lock (gate)
+            {
+                if (disposed || device == null) return new { error = "Connect your paired phone first." };
+                if (working || submission.Sending || contactBusy)
+                    return new { busy = true, error = "Wait for the current Bluetooth transfer to finish." };
+                if (offer && contactPush != true)
+                    return new { error = "This phone hasn’t advertised Bluetooth contact transfer." };
+                if (!offer && phonebook == false)
+                    return new { error = "This phone hasn’t advertised Bluetooth phonebook access." };
+                contactBusy = true;
+            }
+            try
+            {
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(offer ? 45 : 120));
+                    if (offer)
+                    {
+                        var result = await MapClient.OfferContactAsync(device, input.name, input.number, timeout.Token);
+                        if (result == "offered") return new { offered = true };
+                        if (result == "rejected") return new { error = "Your phone declined the contact card." };
+                        return new { error = "Contact transfer unconfirmed. Check the phone before trying again." };
+                    }
+                    var rows = await MapClient.ReadContactsAsync(device, timeout.Token);
+                    timeout.Token.ThrowIfCancellationRequested();
+                    var snapshot = new Phonebook(rows, DateTime.UtcNow);
+                    snapshot.Save(Home, device);
+                    lock (gate) directory = snapshot;
+                }
+            }
+            finally { lock (gate) contactBusy = false; }
+            return State();
         }
 
         public async Task<object> RouteAsync(string path, Host.Input input)
@@ -218,7 +266,9 @@ namespace Keyphone
                 switch (path)
                 {
                     case "state": break;
-                    case "enroll": await EnrollAsync(); break;
+                    case "devices": return await BluetoothCheck.ChoicesAsync();
+                    case "usbDevices": return await usb.ChoicesAsync();
+                    case "enroll": await EnrollAsync(input.device); break;
                     case "pair": Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); break;
                     case "folder":
                         if ((File.GetAttributes(Files) & FileAttributes.ReparsePoint) != 0) throw new IOException();
@@ -228,18 +278,24 @@ namespace Keyphone
                         if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
                         Process.Start(new ProcessStartInfo(UsbFiles) { UseShellExecute = true });
                         break;
-                    case "usb": await usb.SetAsync(input.enabled.Value); break;
+                    case "usb": await usb.SetAsync(input.enabled.Value, input.device); break;
                     case "usbscan": usb.Rescan(); break;
                     case "whatsbackup": SetPhotoSharing(input.enabled.Value); break;
                     case "messages": return archive.Search(input.query, input.offset, 51);
+                    case "contacts":
+                        return directory.Rows.Where(c => c.Name.IndexOf(input.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            c.Address.IndexOf(input.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0)
+                            .Skip(input.offset).Take(51).ToArray();
+                    case "syncContacts":
+                    case "sendContact": return await TransferContactAsync(input);
                     case "sendSms":
                         // Take the same lock as the backup timer through the synchronous
                         // reservation. Never queue or retry a confirmed carrier message.
                         Task<object> attempt;
                         lock (gate)
                         {
-                            if (disposed) return new { error = "Keyphone is closing." };
-                            attempt = submission.SubmitAsync(input, device, smsUpload, working, lifetime.Token);
+                            if (disposed) return new { error = "Phone support is closing." };
+                            attempt = submission.SubmitAsync(input, device, smsUpload, working || contactBusy, lifetime.Token);
                         }
                         return await attempt.ConfigureAwait(false);
                     case "files":
@@ -252,7 +308,7 @@ namespace Keyphone
                     case "sync":
                     case "receive":
                     case "automatic":
-                        if (device == null) return new { error = "Connect your paired KP1 first." };
+                        if (device == null) return new { error = "Connect your paired phone first." };
                         if (path == "sync") StartBackup(false);
                         else if (path == "receive") await ReceiveAsync(input.enabled.Value);
                         else lock (gate)
@@ -270,9 +326,11 @@ namespace Keyphone
                 return State();
             }
             catch when (path == "sendSms") { return SmsSubmission.Uncertain(); }
+            catch when (path == "syncContacts") { return new { error = "Contact import failed. Check Bluetooth and allow contact sharing on your phone. Your previous contacts are unchanged." }; }
+            catch when (path == "sendContact") { return new { error = "Contact transfer unconfirmed. Check your phone before trying again." }; }
             catch (InvalidOperationException ex) when (path == "receive" || path == "enroll") { return new { error = ex.Message }; }
-            catch (InvalidOperationException ex) when (path == "usb" && ex.Message.StartsWith("Connect just your KP1")) { return new { error = ex.Message }; }
-            catch when (path.StartsWith("usb", StringComparison.Ordinal)) { return new { error = "Check your KP1’s USB connection and local storage, then try again." }; }
+            catch (InvalidOperationException ex) when (path == "usb" && ex.Message.StartsWith("Connect your phone")) { return new { error = ex.Message }; }
+            catch when (path.StartsWith("usb", StringComparison.Ordinal)) { return new { error = "Check your phone’s USB connection and local storage, then try again." }; }
             catch { return new { error = "Windows couldn't complete that action. Check Bluetooth and folder permissions, then try again." }; }
         }
 

@@ -714,7 +714,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .empty-state .empty-hint { font-size: 13px; color: var(--muted); max-width: 52ch; }
 .empty-state .empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
 .empty-state.is-error .empty-title { color: var(--bad); }
-.empty-state.is-error { border: 1px solid var(--line); border-left: 3px solid var(--bad); border-radius: 9px; background: var(--panel); margin-block: 16px; }
+.empty-state.is-error { border: 1px solid var(--bad); border-radius: 9px; background: var(--panel); margin-block: 16px; }
 .gallery > .empty-state, .ov-grid > .empty-state, .cl-grid > .empty-state, .tp-list > .empty-state { grid-column: 1 / -1; }
 .chats > .empty-state { padding: 32px 16px; }
 .dim { opacity: .65; }

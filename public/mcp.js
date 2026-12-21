@@ -38,7 +38,7 @@
     if (refresh) edit(!state.saved);
     el('state').textContent = { off: 'Off', waiting: 'Connecting…', ready: 'Tunnel ready', offline: 'Reconnecting…' }[state.state];
     el('state').classList.toggle('ok-text', state.state === 'ready');
-    const access = [state.write ? 'Changes with approval' : 'Read only', state.phone && 'Keyphone access',
+    const access = [state.write ? 'Changes with approval' : 'Read only', state.phone && 'Phone access',
       state.count && state.count + ' tools', state.last && 'Last used ' + new Date(state.last.at).toLocaleString() + ' (' + state.last.name.replaceAll('_', ' ') + ')'];
     el('last').textContent = access.filter(Boolean).join(' · ');
     el('last').hidden = !state.saved || state.state === 'off';

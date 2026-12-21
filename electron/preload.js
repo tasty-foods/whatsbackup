@@ -3,11 +3,66 @@
 // is the only bridge: a fixed set of desktop actions, no arbitrary access.
 const { contextBridge, ipcRenderer } = require('electron');
 
+// A trusted click or Enter press is the entire SMS approval. Capture the
+// visible draft in this isolated world before dashboard handlers run. Neither
+// a scripted click nor a later IPC invocation can reuse a different draft.
+let intent = null, shareIntent = null, spaceIntent = null;
+function captureSms(event) {
+  intent = null;
+  if (!event.isTrusted || event.defaultPrevented || document.hidden) return;
+  if (event.type === 'click') {
+    if (!event.target?.closest?.('#sms-review:not(:disabled)')) return;
+  } else if (event.target?.id !== 'sms-text' || event.key !== 'Enter' || event.shiftKey || event.repeat || event.isComposing) return;
+  const field = document.getElementById('sms-text');
+  const recipient = document.getElementById('sms-recipient');
+  if (!field?.getClientRects().length || !recipient?.getClientRects().length || field.disabled) return;
+  intent = { recipient: recipient.textContent, text: field.value, time: performance.now() };
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('click', captureSms, true);
+  window.addEventListener('click', event => {
+    shareIntent = null;
+    spaceIntent = null;
+    const approve = event.target?.closest?.('#space-approve:not(:disabled)');
+    if (event.isTrusted && !document.hidden && approve?.getClientRects().length && approve.closest('dialog[open]'))
+      spaceIntent = { token:approve.dataset.token, at:performance.now() };
+    const target = event.target?.closest?.('#pc-create:not(:disabled)');
+    if (event.isTrusted && !document.hidden && target?.getClientRects().length && target.closest('dialog[open]'))
+      shareIntent = { ids: target.dataset.ids, type: target.dataset.type, at: performance.now() };
+  }, true);
+  window.addEventListener('keydown', captureSms, true);
+}
+
 contextBridge.exposeInMainWorld('desktop', {
   available: true,
   mcp: (action, input = {}) => ipcRenderer.invoke('wb:mcp', action, input),
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
-  sendSms: (recipient, text) => ipcRenderer.invoke('wb:sendSms', { recipient, text }),
+  phoneContacts: (action, input = {}) => ipcRenderer.invoke('wb:phoneContacts', action, input),
+  spacePass: (action, token) => {
+    if (action === 'start') {
+      const click = spaceIntent;
+      spaceIntent = null;
+      if (!click || !click.token || click.token !== token || performance.now() - click.at > 1000)
+        return Promise.resolve({ error: 'Confirm the reviewed batch on this PC.' });
+    }
+    return ipcRenderer.invoke('wb:spacePass', action, token);
+  },
+  pcloudLinks: (action, input = {}) => {
+    if (action === 'create') {
+      const click = shareIntent;
+      shareIntent = null;
+      if (!click || click.ids !== JSON.stringify(input.ids) || click.type !== input.type || performance.now() - click.at > 1000)
+        return Promise.resolve({ error: 'Choose Create link in the desktop app.' });
+    }
+    return ipcRenderer.invoke('wb:pcloudLinks', action, input);
+  },
+  sendSms: (recipient, text) => {
+    const action = intent;
+    intent = null;
+    if (!action || action.recipient !== recipient || action.text !== text || performance.now() - action.time > 1000)
+      return Promise.resolve({ cancelled: true });
+    return ipcRenderer.invoke('wb:sendSms', { recipient, text });
+  },
   configureGmail: options => ipcRenderer.invoke('wb:gmailConfigure', options || {}),
   connectGmail: () => ipcRenderer.invoke('wb:gmailConnect'),
   connectGooglePhotos:()=>ipcRenderer.invoke('wb:connectGooglePhotos'),
