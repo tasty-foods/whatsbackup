@@ -184,7 +184,7 @@ function createConnection({ home, resources, safeStorage, dialog, keyphone, star
         type: 'warning', title: 'WhatsBackUp', message: 'Connect this archive to ChatGPT?',
         detail: 'Anyone allowed to use this tunnel can read messages, contacts, indexed documents, transcripts, imported photos and other Library previews. Use a private tunnel only you control.\n\n' +
           p.tunnelId + '\n\n' +
-          (p.write ? 'Changes and paid AI requests require approval here each time.' : 'Read-only access.') +
+          (p.write ? 'Changes, paid AI tasks and full-resolution photo requests require approval here each time.' : 'Read-only access.') +
           (p.phone ? '\nKeyphone backup counts are visible. Each SMS or file search needs your approval.' : '\nPrivate Keyphone backups stay off.') +
           '\n\nThis connection resumes when WhatsBackUp starts. Disconnect in Settings to revoke access.',
         buttons: ['Cancel', 'Connect'], defaultId: 0, cancelId: 0,

@@ -65,7 +65,8 @@ test('full catalogue validates before prompting, never changes a denied selectio
     approve: async request => { approvals.push(request); return approvals.length === 2; },
   });
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 50);
+  assert.equal(tools.length, 51);
+  assert.equal(tools.find(t => t.name === 'inspect_photo').annotations.openWorldHint, true);
   assert.ok(tools.every(t => t.inputSchema.additionalProperties === false && t.description));
   assert.equal(tools.find(t => t.name === 'queue_status').annotations.openWorldHint, true);
   assert.equal(tools.find(t => t.name === 'cleanup_files').annotations.destructiveHint, true);

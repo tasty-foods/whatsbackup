@@ -10,7 +10,7 @@ WhatsBackUp saves WhatsApp messages and media on Windows. It can also import ima
 
 ## ChatGPT access
 
-Version 2.7.0 includes an optional private MCP server and the Windows tunnel client. Open **Settings → ChatGPT access**. You will need a private OpenAI tunnel and a restricted runtime key. [Follow the setup guide](CHATGPT.md) to connect, choose tools and test the connection.
+Version 2.7.1 includes an optional private MCP server and the Windows tunnel client. Open **Settings → ChatGPT access**. You will need a private OpenAI tunnel and a restricted runtime key. [Follow the setup guide](CHATGPT.md) to connect, choose tools and test the connection. Existing connections keep their tunnel. Refresh the plugin’s tools in ChatGPT after updating.
 
 When connected, anyone allowed to use your tunnel can read archived messages, contacts, indexed text and Library previews. The connection starts off. Changes and Keyphone backup searches have separate controls. Importing images from a ChatGPT account does not enable this connection.
 

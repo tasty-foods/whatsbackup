@@ -89,7 +89,7 @@ function activeSet(set) {
 }
 
 const tools = [
-  read('preview_media', 'Show one thumbnail of a Library photo, sticker, video or supported document. Use a raw ID or media:<id>. No originals or local-only phone previews.',
+  read('preview_media', 'Show a thumbnail of one Library photo, sticker, video or supported document. Use a raw ID or media:<id>. For fine photo detail use inspect_photo if enabled. No local-only phone previews.',
     object({ id }, ['id']), async ({ id }, ctx) => {
       const [rec] = selected([id], ctx);
       if (!['image', 'video', 'document', 'sticker'].includes(rec.kind)) throw ctx.fail('This item has no visual preview.');
@@ -98,6 +98,17 @@ const tools = [
       selected([id], ctx); // The item may have been set aside while its thumbnail was generated.
       return { content: [image] };
     }),
+
+  {
+    ...external('inspect_photo', 'Inspect one Library photo at the original saved resolution, including imported Keyphone photos. Use a raw ID or media:<id>. For tiny print, crop the upright original using percentages from the top left, e.g. left 50, top 0, width 50, height 50 for the top right quarter. Metadata is removed. Request only the photo the user wants to inspect.',
+      object({ id, crop: object({
+        left: { type: 'integer', minimum: 0, maximum: 99 },
+        top: { type: 'integer', minimum: 0, maximum: 99 },
+        width: { type: 'integer', minimum: 1, maximum: 100 },
+        height: { type: 'integer', minimum: 1, maximum: 100 },
+      }, ['left', 'top', 'width', 'height']) }, ['id']), inspectPhoto),
+    prepareApproval: preparePhoto,
+  },
 
   read('list_saved_views', 'List saved Library filters. Use browse_library with favorite=true to see starred items.',
     object(page), async args => paginate(require('../library').read().views, args, view)),
@@ -355,6 +366,50 @@ async function checkedSource(rec, ctx) {
   if (!stat.isFile() || stat.nlink !== 1 || path.relative(file, await fs.realpath(file))) throw ctx.fail('Only regular, unlinked Library files are available.');
   if (visible(rec.id) !== rec) throw ctx.fail('This file is no longer available.');
   return { file, stat };
+}
+
+async function preparePhoto({ id, crop }, ctx) {
+  if (crop && (crop.left + crop.width > 100 || crop.top + crop.height > 100))
+    throw ctx.fail('The crop must fit within 100% of the upright photo.');
+  const [rec] = selected([id], ctx);
+  if (rec.kind !== 'image' && !(rec.kind === 'document' && require('../../public/preview-format').of(rec) === 'image'))
+    throw ctx.fail('Choose a saved Library photo or an image attachment.');
+  const { file, stat } = await checkedSource(rec, ctx);
+  if (!stat.size || stat.size > 96 * 1024 * 1024) throw ctx.fail('Choose a non-empty photo up to 96 MiB.');
+  const label = text(path.basename(rec.originalFilename || rec.docName || rec.filename), 180)
+    .replace(/[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069]/g, ' ');
+  const area = crop ? 'a full-resolution crop (coordinates below are percentages)' : 'the whole photo at full resolution';
+  return { rec, file, stat, description: 'Send ' + area + ' to ChatGPT?\n\nPhoto: ' + label +
+    '\nCamera and location metadata will be removed. Visible text and faces will remain.' };
+}
+
+async function inspectPhoto({ id, crop }, ctx, approved) {
+  if (!approved) throw ctx.fail('This photo needs your approval on the PC.');
+  const { rec, file, stat } = approved;
+  const changed = () => ctx.fail('The selected photo changed. Choose it again before sharing.');
+  const verify = async () => {
+    if (selected([id], ctx)[0] !== rec) throw changed();
+    const current = await checkedSource(rec, ctx);
+    if (current.file !== file || !samePhoto(current.stat)) throw changed();
+  };
+  const samePhoto = info => info.isFile() && info.nlink === 1 &&
+    ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].every(k => info[k] === stat[k]);
+  await verify();
+  const handle = await fs.open(file, 'r');
+  let bytes;
+  try {
+    if (!samePhoto(await handle.stat())) throw changed();
+    bytes = Buffer.alloc(stat.size);
+    for (let pos = 0; pos < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, pos, bytes.length - pos, pos);
+      if (!bytesRead) throw changed();
+      pos += bytesRead;
+    }
+    if (!samePhoto(await handle.stat())) throw changed();
+  } finally { await handle.close(); }
+  const result = await require('./photo').renderPhoto(bytes, crop, ctx.fail);
+  await verify();
+  return result;
 }
 
 // Archive backup has a fixed list of inputs and excludes data/exports.

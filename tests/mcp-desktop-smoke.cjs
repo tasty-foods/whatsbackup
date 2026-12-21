@@ -79,8 +79,9 @@ if (!process.versions.electron) {
         if (msg.type.startsWith('mcp-')) void connection.message(engine, msg);
       });
       ipcMain.handle('wb:mcp', (_, action, args) => connection.configure(action, args));
-      ipcMain.handle('wb:info', () => ({ version: '2.7.0', packaged: true }));
-      ipcMain.handle('wb:updateStatus', () => ({ status: 'idle', current: '2.7.0' }));
+      const version = require(path.join(root, 'package.json')).version;
+      ipcMain.handle('wb:info', () => ({ version, packaged: true }));
+      ipcMain.handle('wb:updateStatus', () => ({ status: 'idle', current: version }));
       ipcMain.handle('wb:getStartup', () => false);
       ipcMain.handle('wb:keyphone', (_, action, input) => keyphone.request(action, input));
       keyphone.start();
@@ -112,6 +113,7 @@ if (!process.versions.electron) {
       }));
       const { tools } = await client.listTools();
       assert.equal(tools.length, endpoint.count);
+      assert.ok(tools.some(t => t.name === 'inspect_photo'));
       const call = (name, args = {}) => client.callTool({ name, arguments: args });
       const read = async (name, args) => {
         const r = await call(name, args);

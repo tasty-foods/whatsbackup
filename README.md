@@ -1,6 +1,6 @@
 # WhatsBackUp
 
-Version 2.7.0 adds [ChatGPT access](CHATGPT.md) over a private OpenAI tunnel. Search archived messages, documents and transcripts, preview Library files, see chats that may need a reply, or request actions you approve on Windows. Access starts off. Imported Keyphone photos count as Library items. SMS searches and backup file names require separate access and approval.
+Version 2.7.1 lets [ChatGPT](CHATGPT.md) inspect a saved photo or crop at full resolution after you approve it on Windows. Search archived messages, documents and transcripts, preview Library files, see chats that may need a reply, or request actions over a private OpenAI tunnel. Access starts off. Imported Keyphone photos count as Library items. SMS searches and backup file names require separate access and approval.
 
 Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & imports**. Turn on photo import to include existing and new KP1 pictures in search, favourites, exports, cloud copies and any AI analysis you have enabled. SMS and other phone files stay local.
 
