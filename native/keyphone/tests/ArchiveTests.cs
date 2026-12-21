@@ -13,9 +13,15 @@ namespace Keyphone
     {
         public static void Run()
         {
+            RunIsolated(CheckArchive);
+            RunIsolated(CheckNames);
+        }
+
+        private static void RunIsolated(Func<string, Task> test)
+        {
             string directory = Path.Combine(Path.GetTempPath(), "KeyphoneArchiveTests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
-            try { Task.Run(() => CheckArchive(directory)).GetAwaiter().GetResult(); }
+            try { Task.Run(() => test(directory)).GetAwaiter().GetResult(); }
             finally
             {
                 foreach (string file in Directory.GetFiles(directory)) File.Delete(file);
@@ -28,10 +34,10 @@ namespace Keyphone
             if (!passed) throw new Exception("SMS archive test failed: " + test);
         }
 
-        private static MapItem Item(string handle, string type = "SMS_GSM", string time = "20261220T103000")
+        private static MapItem Item(string handle, string type = "SMS_GSM", string time = "20261220T103000",
+            string attributes = "sender_addressing='Alice' recipient_addressing='Bob'")
         {
-            string xml = "<msg type='" + type + "' handle='" + handle + "' datetime='" + time +
-                         "' sender_addressing='Alice' recipient_addressing='Bob' />";
+            string xml = "<msg type='" + type + "' handle='" + handle + "' datetime='" + time + "' " + attributes + " />";
             using (var reader = XmlReader.Create(new StringReader(xml)))
             {
                 reader.MoveToContent();
@@ -82,6 +88,59 @@ namespace Keyphone
                 return;
             }
             throw new Exception("Expected archive failure: " + test);
+        }
+
+        private static async Task CheckNames(string directory)
+        {
+            string file = Path.Combine(directory, "sms.dat");
+            const string numbers = "sender_addressing='+1555' recipient_addressing='+1666'";
+            const string listed = numbers + " sender_name='SYNTHETIC Alice' recipient_name='SYNTHETIC Bob'";
+            var archive = new SmsArchive(directory);
+            var phone = new Phone {
+                Inbox = new[] { Item("1", attributes: numbers) },
+                Sent = new[] { Item("2", attributes: numbers) }
+            };
+            await phone.Copy(archive);
+            var original = File.ReadAllBytes(file);
+            var rows = archive.Search(null, 0, 10);
+            var ids = rows.Select(m => m.Id).ToArray();
+            Check(rows.All(m => m.Name == "" && m.Id.Length == 64 && m.Id.All(Uri.IsHexDigit)) &&
+                ids.Distinct().Count() == 2 && !File.Exists(file + ".names"), "stable IDs without names on old archives");
+            phone.Reads.Clear();
+            phone.Inbox = new[] { Item("1", attributes: listed) };
+            phone.Sent = new[] { Item("2", attributes: listed) };
+            Check(await phone.Copy(archive) == 0 && phone.Reads.Count == 0 &&
+                File.ReadAllBytes(file).SequenceEqual(original), "backfill names without reading bodies or rewriting archive");
+            archive = new SmsArchive(directory);
+            rows = archive.Search(null, 0, 10);
+            Check(rows.Single(m => m.Direction == "inbox").Name == "SYNTHETIC Alice" &&
+                rows.Single(m => m.Direction == "sent").Name == "SYNTHETIC Bob" &&
+                ids.SequenceEqual(rows.Select(m => m.Id)), "loaded names use the correct direction");
+            Check(!Encoding.UTF8.GetString(File.ReadAllBytes(file + ".names")).Contains("SYNTHETIC") &&
+                !new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(rows).Contains("PHONE-A"),
+                "protected names and no raw keys in RPC");
+            Check(archive.Search("Alice", 0, 10).Count == 0, "private names do not expand MCP search");
+
+            const string owner = "BEGIN:VCARD\r\nFN:Owner\r\nTEL:+1999\r\nEND:VCARD\r\n";
+            const string recipient = "BEGIN:VCARD\r\nN:Doe;Jane;;Dr.;\r\nTEL;TYPE=CELL:+1 666\r\nEND:VCARD\r\n";
+            const string sender = "BEGIN:VCARD\r\nN:Unused\r\nFN;CHARSET=UTF-8:Alice\\, \r\n שלום\r\nTEL:001555\r\nEND:VCARD\r\n";
+            string fakeBody = "BEGIN:VCARD\r\nFN:Never trust a text\r\nEND:VCARD";
+            var raw = Encoding.UTF8.GetString(Message(fakeBody));
+            var prefix = raw.Substring(0, raw.IndexOf("BEGIN:VCARD", StringComparison.Ordinal));
+            var suffix = raw.Substring(raw.IndexOf("BEGIN:BBODY", StringComparison.Ordinal));
+            phone.Inbox = new[] { Item("3", attributes: numbers), Item("4", attributes: numbers), Item("5", attributes: numbers) };
+            phone.Sent = new[] { Item("6", attributes: numbers), Item("7", attributes: numbers) };
+            phone.Reply = h => Encoding.UTF8.GetBytes(prefix + (h == "3" ? sender : owner) + "BEGIN:BENV\r\n" +
+                (h == "7" ? recipient + owner : h == "4" ? sender : recipient) + suffix);
+            Check(await phone.Copy(archive) == 5, "vCard metadata never prevents message backup");
+            rows = new SmsArchive(directory).Search("Never trust", 0, 10);
+            Check(rows.Count == 5 && rows.Single(m => m.Name == "Alice, שלום").Direction == "inbox" &&
+                rows.Single(m => m.Name == "Dr. Jane Doe").Direction == "sent" &&
+                rows.Count(m => m.Name == "") == 3 && rows.All(m => m.Body == fakeBody),
+                "only the participant's matching vCard, no mismatches, multiple recipients or body injection");
+            File.WriteAllBytes(file + ".names", new byte[] { 5, 6, 7 });
+            archive = new SmsArchive(directory);
+            Check(archive.Count == 7 && archive.Search("", 0, 10).All(m => m.Name == ""), "unreadable cache leaves SMS available");
         }
 
         private static async Task CheckArchive(string directory)

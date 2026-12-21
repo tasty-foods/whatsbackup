@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("WhatsBackUp device support")]
@@ -25,12 +26,17 @@ namespace Keyphone
             public string query { get; set; }
             public int offset { get; set; }
             public bool? enabled { get; set; }
+            public string recipient { get; set; }
+            public string text { get; set; }
 
             internal bool Valid()
             {
                 if (id < 1 || offset < 0 || offset > 10000000 || (query?.Length ?? 0) > 256) return false;
+                if (action != "sendSms" && (recipient != null || text != null)) return false;
                 switch (action)
                 {
+                    case "sendSms":
+                        return offset == 0 && query == null && enabled == null && MapClient.ValidSms(recipient, text);
                     case "state": case "enroll": case "pair": case "folder": case "usbfolder":
                     case "usbscan": case "sync": case "cancel": case "messages": case "files":
                         return true;
@@ -52,7 +58,8 @@ namespace Keyphone
                 bool first = true;
                 using (var signal = test ? null : new EventWaitHandle(false, EventResetMode.AutoReset, key, out first))
                 using (var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true)))
-                using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true })
+                using (var output = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(),
+                    new UTF8Encoding(false)) { AutoFlush = true }))
                 {
                     if (!first) signal.Dispose();
                     Desk desk = null;
@@ -83,7 +90,15 @@ namespace Keyphone
                                 else
                                 {
                                     if (desk == null) desk = new Desk();
-                                    result = desk.RouteAsync(command.action, command).GetAwaiter().GetResult();
+                                    var action = desk.RouteAsync(command.action, command);
+                                    if (command.action == "sendSms")
+                                    {
+                                        // Keep reading state requests and parent EOF while
+                                        // Bluetooth connects. Responses carry request IDs.
+                                        _ = ReplyToSmsAsync(output, command.id, action);
+                                        continue;
+                                    }
+                                    result = action.GetAwaiter().GetResult();
                                 }
                                 response = json.Serialize(new { id = command.id, result });
                             }
@@ -101,8 +116,18 @@ namespace Keyphone
             catch { return 1; }
         }
 
+        private static async Task ReplyToSmsAsync(TextWriter output, int id, Task<object> action)
+        {
+            object result;
+            try { result = await action.ConfigureAwait(false); }
+            catch { result = SmsSubmission.Uncertain(); }
+            try { output.WriteLine(new JavaScriptSerializer().Serialize(new { id, result })); }
+            catch (IOException) { /* Parent disconnected. Never repeat the request. */ }
+            catch (ObjectDisposedException) { }
+        }
+
         // Isolated integration fixture. No Desk, storage, Bluetooth or USB objects.
-        private sealed class Sample
+        internal sealed class Sample
         {
             private bool automatic, usb, receiving, whatsbackup = true;
             private string lastSync;
@@ -116,16 +141,18 @@ namespace Keyphone
                     case "receive": receiving = cmd.enabled.Value; break;
                     case "whatsbackup": whatsbackup = cmd.enabled.Value; break;
                     case "sync": lastSync = DateTime.UtcNow.ToString("o"); break;
+                    case "sendSms": return new { submitted = true };
                     case "messages":
                         return new[] {
-                            new { Time = "2026-01-03T09:01:00Z", Address = "Sample", Direction = "inbox", Body = "Sample café <b>photo</b>" },
-                            new { Time = "2026-01-03T09:02:00Z", Address = "Example", Direction = "sent", Body = "שלום" }
+                            new LocalSms("sample-in", "2026-01-03T09:01:00Z", "inbox", "Sample", "Sample café <b>photo</b>", "Sample contact"),
+                            new LocalSms("sample-out", "2026-01-03T09:02:00Z", "sent", "Example", "שלום", "Example contact")
                         }.Where(m => (m.Body + m.Address).IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
                     case "files":
                         return new[] { new { name = "Sample.jpg", id = "sample", folder = "USB / Pictures", size = 5120, time = "2026-01-03T08:01:00Z" } }
                             .Where(f => f.name.IndexOf(cmd.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0).Skip(cmd.offset).ToArray();
                 }
-                return new { paired = true, automatic, working = false, result = "", failed = false, progress = 0,
+                return new { paired = true, automatic, working = false, smsUpload = true, sending = false,
+                    result = "", failed = false, progress = 0,
                     lastSync, messages = 2, files = 1, bluetoothFiles = 0, receiving, transfer = "", pc = "SAMPLE-PC",
                     usb, whatsbackup, usbStatus = new { status = usb ? "waiting" : "off", detail = usb ? "Waiting for your KP1 to connect." : "", lastCount = 0 } };
             }

@@ -45,7 +45,7 @@
       <div class="kp-toolbar">
         <div class="seg" role="group" aria-label="Keyphone views">
           <button data-kp-view="overview" class="active" aria-pressed="true">Backup</button>
-          <button data-kp-view="messages" aria-pressed="false" aria-label="SMS" aria-describedby="kp-message-count">SMS <span class="n" id="kp-message-count"></span></button>
+          <button id="kp-messages" aria-label="SMS" title="Open SMS in Conversations" aria-describedby="kp-message-count">SMS <span class="n" id="kp-message-count"></span></button>
           <button data-kp-view="files" aria-pressed="false" aria-label="All files" aria-describedby="kp-file-count">All files <span class="n" id="kp-file-count"></span></button>
         </div>
         <button class="btn" id="kp-library" hidden>View photos in Library</button>
@@ -66,6 +66,7 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3h12a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H9l-6 3v-5a4 4 0 0 1-1-2V7a4 4 0 0 1 4-4Z"/><path d="M7 9h10M7 13h6"/></svg>
           <div><h3>SMS backup</h3><p>Save received and sent texts over Bluetooth now or every two minutes.</p>
             <p id="kp-sms-last"></p><p id="kp-sms-state" class="kp-feedback" role="status"></p>
+            <p id="kp-sms-capability"></p>
           </div>
           <div class="kp-actions">
             <button class="btn primary" data-kp="sync">Back up SMS</button>
@@ -211,8 +212,17 @@
   <div id="view-convo" class="convo hidden">
     <aside class="chatlist">
       <div class="chatlist-head">
-        <label class="chat-search-label" for="convo-search">Find a conversation</label>
+        <div class="convo-heading">
+          <label class="chat-search-label" for="convo-search">Find a conversation</label>
+          <button class="btn small" id="sms-new" hidden>New SMS</button>
+        </div>
         <input id="convo-search" type="search" placeholder="Chat name or words in a message" autocomplete="off" />
+        <div class="seg" id="convo-channels" role="group" aria-label="Message source" hidden>
+          <button data-channel="all" aria-pressed="true" class="active">All</button>
+          <button data-channel="whatsapp" aria-pressed="false">WhatsApp</button>
+          <button data-channel="sms" aria-pressed="false">SMS</button>
+        </div>
+        <p id="convo-notice" role="status" hidden></p>
         <div id="convo-browse-options">
           <div class="chipsrow" id="convo-projects"></div>
           <label class="sortlbl">Sort by
@@ -232,6 +242,18 @@
       <div class="thread-body" id="thread-body">
         <div class="thread-placeholder empty-state"><p class="empty-title">No conversation open</p><p class="empty-hint">Choose a conversation on the left to read its messages.</p></div>
       </div>
+      <form id="sms-reply" autocomplete="off" hidden>
+        <div class="sms-foot">
+          <label for="sms-text">SMS via KP1 <bdi id="sms-recipient"></bdi></label>
+          <span id="sms-count"></span>
+        </div>
+        <div class="sms-write">
+          <textarea id="sms-text" class="txt" rows="1" maxlength="480" dir="auto" placeholder="Type a text message" aria-describedby="sms-hint"></textarea>
+          <button type="submit" class="btn primary" id="sms-review" disabled>Send SMS</button>
+        </div>
+        <div id="sms-hint">Enter to review · Shift + Enter for a new line</div>
+        <p role="status" id="sms-result"></p>
+      </form>
     </section>
   </div>
 
@@ -512,6 +534,15 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.8.0</p>
+      <div><h2>WhatsApp and SMS in one conversation</h2>
+        <ul>
+          <li>Open <b>Conversations</b> to read texts and WhatsApp messages together by phone number. Choose <b>SMS</b> for just your KP1 texts.</li>
+          <li>Type at the bottom of the conversation or choose <b>New SMS</b>. Check the number and message in Windows before sending through your KP1. WhatsApp remains read-only.</li>
+        </ul>
+      </div>
+    </article>
+    <article>
       <p class="release-version">Version 2.7.1</p>
       <div><h2>Read fine print in a photo</h2>
         <ul>
@@ -595,6 +626,19 @@
     </article>
   </section>
   </main>
+<dialog id="sms-compose" aria-labelledby="sms-title">
+  <form autocomplete="off">
+    <h2 id="sms-title">New SMS</h2>
+    <label for="sms-to">Contact or international number</label>
+    <input id="sms-to" class="txt" type="text" maxlength="100" placeholder="Type a name or +country code and number" spellcheck="false" required />
+    <div id="sms-suggestions" aria-label="Matching contacts" role="group" hidden></div>
+    <p id="sms-person"></p>
+    <div class="sms-actions">
+      <button type="button" class="btn" id="sms-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="sms-open" disabled>Open conversation</button>
+    </div>
+  </form>
+</dialog>
   <!-- Lightbox -->
 <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Media preview">
     <div class="file-reader-bar"><b id="lb-file-title"></b><button type="button" id="lb-details-toggle" aria-controls="lb-meta" aria-expanded="false">File details</button></div>
@@ -1219,6 +1263,8 @@
 <script src="/library-order.js"></script>
 <script src="/preview-format.js"></script>
 <script src="/file-previews.js"></script>
+<script src="/phone-threads.js"></script>
+<script src="/phone-view.js"></script>
 <script src="/app.js"></script>
 <script src="/workspace.js"></script>
 <script src="/keyphone.js"></script>

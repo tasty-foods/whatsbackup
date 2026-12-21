@@ -81,7 +81,7 @@ namespace Keyphone
                             services.Any(s => s.ServiceId.Uuid == fileId),
                             servers.Length != 0,
                             services.Any(s => s.ServiceId.Uuid == pushId),
-                            await ReadSmsSupportAsync(servers),
+                            await ReadSmsSupportAsync(servers, BluetoothCacheMode.Uncached, false, token),
                             services.Count);
                     }
                     finally
@@ -108,43 +108,98 @@ namespace Keyphone
                           .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
 
-        private static async Task<bool?> ReadSmsSupportAsync(RfcommDeviceService[] servers)
+        // On Windows these two RFCOMM APIs use the system cache only in Cached
+        // mode, even on a miss. No connection, OBEX command or test SMS.
+        internal static async Task<bool?> CachedSmsUploadAsync(string id)
         {
-            if (servers.Length == 0) return null;
             try
             {
                 return await RunAsync<bool?>(async token =>
                 {
-                    // One phone can advertise multiple MAP instances. A negative requires
-                    // well-formed SupportedMessageTypes on every message server.
-                    bool? result = false;
-                    foreach (var server in servers)
+                    using (var device = await BluetoothDevice.FromIdAsync(id).AsTask(token))
                     {
-                        token.ThrowIfCancellationRequested();
+                        if (device == null || !device.DeviceInformation.Pairing.IsPaired) return null;
+                        var mas = RfcommServiceId.FromShortId(0x1132);
+                        var result = await device.GetRfcommServicesForIdAsync(mas, BluetoothCacheMode.Cached)
+                            .AsTask(token);
                         try
                         {
-                            var attributes = await server.GetSdpRawAttributesAsync(BluetoothCacheMode.Uncached).AsTask(token);
-                            IBuffer value;
-                            var sms = attributes.TryGetValue(0x0316, out value) ? ParseSmsSupport(value) : null;
-                            if (sms == true) return true;
-                            if (sms == null) result = null;
+                            if (result.Error != BluetoothError.Success || result.Services == null) return null;
+                            return await ReadSmsSupportAsync(result.Services.ToArray(), BluetoothCacheMode.Cached, true, token);
                         }
-                        catch (Exception) { result = null; }
+                        finally
+                        {
+                            if (result.Services != null)
+                                foreach (var service in result.Services) service.Dispose();
+                        }
                     }
-                    return result;
-                }, 5, "Message details unavailable.");
+                }, 5, "Bluetooth service details unavailable.");
             }
             catch (InvalidOperationException) { return null; }
         }
 
-        private static bool? ParseSmsSupport(IBuffer value)
+        private static async Task<bool?> ReadSmsSupportAsync(RfcommDeviceService[] servers,
+            BluetoothCacheMode mode, bool requireUpload, CancellationToken token)
         {
+            if (servers.Length == 0) return null;
+            // Both flags must come from the same MAP instance. Any unknown
+            // instance prevents a definite negative, but a positive wins.
+            bool? result = false;
+            foreach (var server in servers)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var attributes = await server.GetSdpRawAttributesAsync(mode).AsTask(token);
+                    attributes.TryGetValue(0x0316, out var types);
+                    attributes.TryGetValue(0x0317, out var features);
+                    var sms = requireUpload ? ParseSmsUpload(types, features, out _) : ParseSmsSupport(types, out _);
+                    if (sms == true) return true;
+                    if (sms == null) result = null;
+                }
+                catch (Exception) when (!token.IsCancellationRequested) { result = null; }
+            }
+            return result;
+        }
+
+        // Never use a cached capability as permission to write. Confirm both
+        // flags on the actual instance selected for this single submission.
+        internal static async Task<string> LiveUploadTypeAsync(RfcommDeviceService server, CancellationToken token)
+        {
+            var attributes = await server.GetSdpRawAttributesAsync(BluetoothCacheMode.Uncached)
+                .AsTask(token).ConfigureAwait(false);
+            attributes.TryGetValue(0x0316, out var types);
+            attributes.TryGetValue(0x0317, out var features);
+            return ParseSmsUpload(types, features, out var type) == true ? type : null;
+        }
+
+        internal static bool? ParseSmsUpload(IBuffer types, IBuffer features, out string type)
+        {
+            var sms = ParseSmsSupport(types, out type);
+            if (sms != true) return sms;
+            // MAP 1.4.3 Table 7.1. MapSupportedFeatures is an SDP uint32.
+            // Legacy records may omit it. Only bit 3 advertises uploading.
+            if (features == null || features.Length != 5) return null;
+            using (var reader = DataReader.FromBuffer(features))
+            {
+                reader.ByteOrder = ByteOrder.BigEndian;
+                if (reader.ReadByte() != 0x0a) return null;
+                return (reader.ReadUInt32() & 0x08) != 0;
+            }
+        }
+
+        private static bool? ParseSmsSupport(IBuffer value, out string type)
+        {
+            type = null;
             // Bluetooth MAP 1.4.3, Table 7.1. SDP uint8, bits 1 (GSM) and 2 (CDMA).
             if (value == null || value.Length != 2) return null;
             using (var reader = DataReader.FromBuffer(value))
             {
                 if (reader.ReadByte() != 0x08) return null;
-                return (reader.ReadByte() & 0x06) != 0;
+                var flags = reader.ReadByte();
+                if ((flags & 0x02) != 0) type = "SMS_GSM";
+                else if ((flags & 0x04) != 0) type = "SMS_CDMA";
+                return type != null;
             }
         }
 

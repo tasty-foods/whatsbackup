@@ -1,10 +1,12 @@
 # WhatsBackUp
 
+Version 2.8.0 brings KP1 texts and WhatsApp into **Conversations** on Windows. Match saved phone numbers, read both histories in order and [send an SMS through your paired KP1](INSTALL.md#keyphone-on-windows) after confirming it on this PC. SMS sending is exclusive to the desktop app.
+
 Version 2.7.1 lets [ChatGPT](CHATGPT.md) inspect a saved photo or crop at full resolution after you approve it on Windows. Search archived messages, documents and transcripts, preview Library files, see chats that may need a reply, or request actions over a private OpenAI tunnel. Access starts off. Imported Keyphone photos count as Library items. SMS searches and backup file names require separate access and approval.
 
 Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & imports**. Turn on photo import to include existing and new KP1 pictures in search, favourites, exports, cloud copies and any AI analysis you have enabled. SMS and other phone files stay local.
 
-Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. SMS and file search stay local to the Keyphone view. See [Keyphone setup and migration](INSTALL.md#keyphone-on-windows).
+Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. See [Keyphone setup and migration](INSTALL.md#keyphone-on-windows).
 
 Version 2.6.0 opens on **Ask anything**, which replaces Search & ask. One box
 searches file names, captions, messages, photo and video descriptions, document

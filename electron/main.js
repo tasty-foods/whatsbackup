@@ -1016,6 +1016,21 @@ function registerIpc() {
     requireDashboard(event);
     return keyphone.request(action, input);
   });
+  handle('wb:sendSms', (event, input) => {
+    requireDashboard(event);
+    return keyphone.sendSms(input, async (recipient, text) => {
+      requireDashboard(event);
+      if (!trustedSender(event) || !win.isVisible() || !win.isFocused() || quitting) return false;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', title: 'Confirm SMS',
+        message: 'Send SMS to ' + recipient + ' through your KP1?',
+        detail: 'Your mobile plan may charge for one or more texts.\n\n' + text,
+        buttons: ['Cancel', 'Send SMS'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      requireDashboard(event);
+      return response === 1 && !quitting && win.isVisible() && trustedSender(event);
+    });
+  });
   handle('wb:gmailConfigure',async(_event,options={})=>{
     const clientId=String(options.clientId||'').trim(),secret=options.clientSecret;
     if(clientId&&!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId))return {ok:false,error:'Paste a valid Google desktop OAuth client ID.'};

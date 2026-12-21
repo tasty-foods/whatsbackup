@@ -6,7 +6,9 @@ namespace Keyphone
         static void Main()
         {
             MapTests.Run();
+            BluetoothCheckTests.Run();
             ArchiveTests.Run();
+            HostSmsTests.Run();
             ReceiverTests.Run();
             UsbArchiveTests.Run();
             UsbBackupTests.Run();

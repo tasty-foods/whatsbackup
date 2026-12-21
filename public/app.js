@@ -2222,6 +2222,7 @@ function setView(v) {
   }
   V.media.classList.toggle('hidden', v !== 'media');
   V.convo.classList.toggle('hidden', v !== 'convo');
+  if (from === 'convo' && v !== 'convo') Convo.leave();
   if (v === 'keyphone' || from === 'keyphone') window.KeyphoneView?.setActive(v === 'keyphone');
   if (v === 'media') fillViewport();
   if (v === 'convo') Convo.enter();
@@ -2246,6 +2247,10 @@ const Convo = (function () {
   const searchEl = document.getElementById('convo-search');
   const headEl = document.getElementById('thread-head');
   const bodyEl = document.getElementById('thread-body');
+  const initialBody = bodyEl.innerHTML, initialHead = headEl.innerHTML;
+  const phone = createPhoneView(openRecipient, onSubmitted);
+  const channels = document.getElementById('convo-channels');
+  let channel = 'all', listRequest = 0;
   let activeChat = null;
   let oldestTs = null;
   let oldestId = null;      // (ts, id) cursor — ts alone loses rows cut mid-second by LIMIT
@@ -2266,7 +2271,6 @@ const Convo = (function () {
     canLoadOlder = false; ready = false; pinned = true;
     seenIds.clear();
   }
-  let entered = false;
   let searchMode = false;
 
   const fmtT = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2278,17 +2282,122 @@ const Convo = (function () {
     return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
   }
 
-  async function enter() { refreshTranscripts(); if (!entered) { entered = true; await loadChats(); } else if (!searchMode) loadChats(); }
+  async function enter() { refreshTranscripts(); if (!searchMode) await loadChats(); }
+  function openRecipient(person, stub) {
+    clearTimeout(searchT2);
+    ++listRequest;
+    searchEl.value = project = '';
+    searchMode = false;
+    $('convo-browse-options').hidden = false;
+    const known = lastChats.find(c => c.phoneNumber === person.number) ||
+      lastChats.find(c => c.chatId === person.chatId && !c.phoneNumber);
+    renderChats(known ? lastChats : [stub, ...lastChats.filter(c => !c.chatId.startsWith('sms:new:'))]);
+    openChat(known || stub);
+    [...chatsEl.children].find(x => x.classList.contains('active'))?.scrollIntoView({ block: 'nearest' });
+    return !known;
+  }
+  function onSubmitted(number) {
+    const here = $('sms-recipient').textContent === number;
+    if (here) {
+      searchEl.value = '';
+      searchMode = false;
+      $('convo-browse-options').hidden = false;
+      pinned = true;
+    }
+    if (!searchMode) loadChats(null, here ? number : null);
+  }
+  function closeThread() {
+    ++chatRequest;
+    activeChat = null;
+    phone.bind(null);
+    resetThread();
+    headEl.innerHTML = initialHead;
+    bodyEl.innerHTML = initialBody;
+    $('thread-topics').classList.add('hidden');
+  }
+  function leave(keepSms = false) {
+    ++listRequest;
+    clearTimeout(searchT2);
+    phone.clear(keepSms);
+    if (!window.desktop?.keyphone || channel === 'whatsapp') return;
+    if (activeChat?.sms) closeThread();
+    lastChats = [];
+    chatsEl.replaceChildren();
+    chatsLoaded = false;
+    searchEl.value = '';
+    searchMode = false;
+    $('convo-browse-options').hidden = false;
+  }
+  function changeChannel(next) {
+    const id = activeChat?.chatId;
+    leave(channel !== 'whatsapp' && next !== 'whatsapp');
+    closeThread();
+    chatsEl.replaceChildren();
+    lastChats = [];
+    chatsLoaded = false;
+    channel = next;
+    phone.channelUi(channel);
+    project = '';
+    searchEl.value = '';
+    searchMode = false;
+    $('convo-browse-options').hidden = false;
+    if (currentView !== 'convo') { setView('convo'); return; }
+    loadChats(id);
+  }
+  channels.addEventListener('click', event => {
+    const next = event.target.closest('[data-channel]')?.dataset.channel;
+    if (next && next !== channel) changeChannel(next);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (currentView !== 'convo' || !window.desktop?.keyphone) return;
+    if (document.hidden) leave(); else enter();
+  });
+  document.addEventListener('keydown', event => {
+    if (currentView === 'convo' && event.key === 'Escape' && channel !== 'whatsapp' &&
+        !channels.hidden && !searchEl.value && event.target !== $('sms-text') && !document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden)')) {
+      changeChannel('whatsapp');
+    }
+  });
   let chatsLoaded = false;   // the list has been drawn from a real answer at least once
-  async function loadChats() {
+  async function loadChats(reopen, submittedTo) {
+    if (currentView !== 'convo') return;
+    const ticket = ++listRequest;
     if (!chatsLoaded && !chatsEl.children.length) showLoading(chatsEl, 'conversations', 'convo-empty');
     try {
-      const chats = await requestJson('/api/chats');
+      const [wa] = await Promise.all([requestJson('/api/chats'), phone.load(channel)]);
+      if (ticket !== listRequest || searchEl.value.trim()) return;
+      const chats = phone.combine(wa, channel);
       chatsLoaded = true;
-      if (!searchEl.value.trim()) renderChats(chats);
+      renderChats(chats);
+      if (submittedTo && $('sms-recipient').textContent === submittedTo) {
+        const target = chats.find(x => x.phoneNumber === submittedTo);
+        if (target) { openChat(target); return; }
+      }
+      const c = chats.find(x => x.chatId === (reopen || activeChat?.chatId));
+      if (!c) {
+        if (activeChat?.sms) {
+          const moved = activeChat.phoneNumber && chats.find(x => x.phoneNumber === activeChat.phoneNumber);
+          if (moved) openChat(moved); else closeThread();
+        }
+        return;
+      }
+      if (reopen && !activeChat) { openChat(c); return; }
+      if (activeChat?.chatId !== c.chatId) return;
+      if (activeChat.sms && (!c.sms || c.phoneNumber !== activeChat.phoneNumber)) { openChat(c); return; }
+      if (c.sms && (activeChat.smsOnly !== c.smsOnly || activeChat.chatName !== c.chatName)) {
+        activeChat.chatName = c.chatName;
+        activeChat.phoneNumber = c.phoneNumber;
+        activeChat.smsOnly = c.smsOnly;
+        renderHead(c, headEl.querySelector('.th-latest'));
+      }
+      phone.bind(c);
+      if (c.sms) {
+        activeChat.sms = c.sms;
+        if (ready) insertTexts();
+      }
     } catch (e) {
       // A list already on screen stays; the next refresh tries again.
-      if (!searchEl.value.trim() && !chatsLoaded) showLoadError(chatsEl, 'your conversations', loadChats, 'convo-empty');
+      if (ticket === listRequest && !searchEl.value.trim() && !chatsLoaded) showLoadError(chatsEl, 'your conversations', () => loadChats(), 'convo-empty');
     }
   }
   function refreshChats() { if (!searchMode) loadChats(); }
@@ -2305,7 +2414,7 @@ const Convo = (function () {
     const row = document.getElementById('convo-projects');
     if (!row) return;
     const groups = (typeof AI !== 'undefined' && AI.chatGroups()) || [];
-    if (!groups.length) { row.innerHTML = ''; return; }
+    if (channel === 'sms' || !groups.length) { row.innerHTML = ''; return; }
     const chip = (id, label) => '<button class="chip' + (project === id ? ' active' : '') + '" data-project="' + escapeHtml(id) + '">' + escapeHtml(label) + '</button>';
     row.innerHTML = chip('', 'All') + groups.map((g) => chip(g.id, (g.emoji ? g.emoji + ' ' : '') + g.name)).join('');
   }
@@ -2322,6 +2431,7 @@ const Convo = (function () {
   // Opening a project from the Overview picks its chip rather than typing
   // its name into the search box.
   function setProject(id) {
+    if (channel === 'sms') changeChannel('all');
     clearTimeout(searchT2);
     searchEl.value = '';
     searchMode = false;
@@ -2335,6 +2445,11 @@ const Convo = (function () {
   function renderChats(chats) {
     lastChats = chats;
     renderProjectChips();
+    if (!chats.length && channel === 'sms') {
+      chatsEl.innerHTML = emptyStateHtml('No saved texts yet', 'Back up SMS over Bluetooth to read them here.', [{ text: 'Open Keyphone' }], { extra: 'convo-empty' });
+      chatsEl.querySelector('button').onclick = () => setView('keyphone');
+      return;
+    }
     if (!chats.length) {
       chatsEl.innerHTML = emptyStateHtml('No chats saved yet', 'Conversations appear here once WhatsApp is linked, or after importing your history.', [{ text: 'Open import settings' }], { extra: 'convo-empty' });
       chatsEl.querySelector('button').onclick = () => openSettingsTab('history');
@@ -2376,7 +2491,7 @@ const Convo = (function () {
       const last = c.empty ? 'Known to WhatsApp — nothing saved yet. Open it and press Sync.' : (c.lastType && c.lastType !== 'chat' && !c.lastBody) ? '[' + c.lastType + ']' : (c.lastBody || '');
       const behind = c.behind && !c.empty ? '<span class="ci-behind" title="WhatsApp has newer messages than are saved here; the next catch-up brings them in">↻</span>' : '';
       el.innerHTML = `<div class="ci-top"><span class="ci-name">${escapeHtml(c.chatName || c.chatId)}${behind}</span><span class="ci-time">${c.lastTs ? shortDay(c.lastTs) : ''}</span></div>
-        <div class="ci-last">${c.lastFromMe && !c.empty ? 'You: ' : ''}${escapeHtml(last).slice(0, 90)}</div>`;
+        <div class="ci-last">${c.sms ? '<span class="ci-channel">' + (c.lastSms ? 'SMS' : 'WhatsApp') + '</span> · ' : ''}${c.lastFromMe && !c.empty ? 'You: ' : ''}<bdi>${escapeHtml(last.slice(0, 90))}</bdi></div>`;
       el.addEventListener('click', () => openChat(c));
       el.tabIndex = 0; el.setAttribute('role', 'button');
       el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); el.click(); } });
@@ -2405,9 +2520,14 @@ const Convo = (function () {
   // The head of a thread: the name, a Sync button that pulls this chat's recent
   // messages from WhatsApp now, and the topics the AI found in it.
   function renderHead(c, extra) {
-    headEl.innerHTML = `<span class="th-name">${escapeHtml(activeChat.chatName)}</span>
-      <span class="th-tools"><span class="th-sync" id="th-sync"></span><button class="btn small" id="th-sync-btn" title="Pull this chat's recent messages and media from WhatsApp now">↻ Sync</button></span>`;
-    if (extra) headEl.querySelector('.th-tools').prepend(extra);
+    const number = c.phoneNumber && c.phoneNumber !== activeChat.chatName ? ' · ' + escapeHtml(c.phoneNumber) : '';
+    const detail = c.sms ? '<small>' + (c.smsOnly ? 'SMS via KP1' : 'WhatsApp and SMS') + number + '</small>' : '';
+    const sync = c.smsOnly ? '' : `<span class="th-sync" id="th-sync"></span><button class="btn small" id="th-sync-btn" title="Pull this chat's recent messages and media from WhatsApp now">↻ Sync${c.sms ? ' WhatsApp' : ''}</button>`;
+    headEl.innerHTML = `<span class="th-name"><bdi>${escapeHtml(activeChat.chatName)}</bdi>${detail}</span><span class="th-tools">${sync}</span>`;
+    const tools = headEl.querySelector('.th-tools');
+    if (extra) { extra.classList.add('th-latest'); tools.prepend(extra); }
+    phone.bind(c);
+    if (c.smsOnly) { $('thread-topics').classList.add('hidden'); return; }
     const b = document.getElementById('th-sync-btn');
     const out = document.getElementById('th-sync');
     if (b) b.addEventListener('click', async () => {
@@ -2420,7 +2540,7 @@ const Convo = (function () {
         text = `${r.newMessages || 0} new messages, ${r.newMedia || 0} new files`;
         found = !!(r.newMessages || r.newMedia);
       } catch (e) { text = Dash2Pure.syncRefusal(e.message); }
-      const stillHere = !!activeChat && activeChat.chatId === chatId;
+      const stillHere = activeChat?.chatId === chatId && b.isConnected;
       if (found) { loadChats(); if (typeof loadItems === 'function') loadItems(true); }
       if (stillHere) {
         // Reopen it to show what arrived, then say so in the new head.
@@ -2443,7 +2563,7 @@ const Convo = (function () {
     bar.classList.add('hidden'); bar.innerHTML = '';
     let t = null;
     try { t = await requestJson('/api/topics?chat=' + encodeURIComponent(chatId)); } catch (_) { return; }
-    if (!activeChat || activeChat.chatId !== chatId || !t || !t.topics.length) return;
+    if (!activeChat || activeChat.smsOnly || activeChat.chatId !== chatId || !t || !t.topics.length) return;
     bar.innerHTML = '<span class="muted small" style="flex:0 0 auto;padding-top:3px">Topics:</span>' + t.topics.slice().reverse().map((x) => `<button class="chip" data-ts="${x.fromTs}" title="${escapeHtml(x.summary || '')}">${escapeHtml(x.title)}</button>`).join('');
     bar.classList.remove('hidden');
     bar.querySelectorAll('button[data-ts]').forEach((b) => b.addEventListener('click', () => openAt(chatId, parseInt(b.dataset.ts, 10), activeChat.chatName)));
@@ -2451,43 +2571,90 @@ const Convo = (function () {
 
   async function openChat(c, match = null) {
     const ticket = ++chatRequest;
-    activeChat = { chatId: c.chatId, chatName: c.chatName || c.chatId, focused: !!match };
+    c = lastChats.find(x => x.chatId === c.chatId) || c;
+    activeChat = { chatId: c.chatId, chatName: c.chatName || c.chatId, focused: !!match && !c.smsOnly, sms: c.sms, smsOnly: c.smsOnly, phoneNumber: c.phoneNumber };
     [...chatsEl.children].forEach((x) => x.classList.toggle('active', x.dataset.chat === c.chatId));
     let latest = null;
     if (match) { latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat(c); }
     renderHead(c, latest);
     resetThread();
     showLoading(bodyEl, 'messages', 'convo-empty');
-    const rows = await fetchThread(c.chatId, match?.ts || null, match?.id);
+    const rows = c.smsOnly ? [] : await fetchThread(c.chatId, match?.ts || null, match?.id);
     if (ticket !== chatRequest) return;
     if (!rows) { threadFailed(() => openChat(c, match)); return; }
-    if (match) rows.push(match);
+    if (match && !match.sms) rows.push(match);
     if (!drawThread(rows)) return;
     bodyEl.scrollTop = bodyEl.scrollHeight;
     if (match) { pinned = false; const found = [...bodyEl.children].find(el => el.dataset.messageId === match.id); found?.classList.add('search-hit'); found?.scrollIntoView({ block: 'center' }); }
   }
 
   // Draws a freshly read page as the whole thread. False when it was empty.
-  function drawThread(rows) {
+  function drawThread(rows, more = rows.length >= 200) {
     bodyEl.innerHTML = '';
     ready = true;
-    if (!rows.length) { bodyEl.innerHTML = emptyStateHtml('No messages saved for this chat yet', 'Press Sync above to fetch what WhatsApp still has.', [], { extra: 'convo-empty' }); return false; }
-    oldestTs = rows[0].ts; oldestId = rows[0].id; newestTs = rows[rows.length - 1].ts;
+    if (activeChat.smsOnly && !activeChat.sms.length) {
+      bodyEl.innerHTML = emptyStateHtml('Start a conversation', 'Your first SMS will go through your KP1.', [], { extra: 'convo-empty' });
+      return false;
+    }
+    if (!rows.length && !activeChat.sms) { bodyEl.innerHTML = emptyStateHtml('No messages saved for this chat yet', 'Press Sync above to fetch what WhatsApp still has.', [], { extra: 'convo-empty' }); return false; }
+    oldestTs = rows[0]?.ts; oldestId = rows[0]?.id; newestTs = rows.at(-1)?.ts || 0;
     for (const r of rows) seenIds.add(r.id);
-    canLoadOlder = rows.length >= 200;
+    canLoadOlder = more;
     bodyEl.appendChild(buildBubbles(rows));
+    insertTexts(true);
     return true;
+  }
+
+  // WhatsApp owns the paging cursors. Insert phone texts only in the time
+  // interval already covered by those pages. Keep loaded media nodes intact.
+  function insertTexts(force = false) {
+    if (!activeChat?.sms?.length) return;
+    const rows = activeChat.sms.filter(m => (!canLoadOlder || m.ts >= oldestTs) &&
+      (!activeChat.focused || !newestTs || m.ts <= Math.max(newestTs, activeChat.focusTs || 0)));
+    const visible = bodyEl.querySelectorAll('.bubble.sms');
+    if (!force && visible.length === rows.length && rows.every((m, i) => visible[i].dataset.messageId === m.id)) return;
+    const anchor = !pinned && [...bodyEl.querySelectorAll('.bubble')].find(b => b.offsetTop >= bodyEl.scrollTop);
+    const top = anchor && anchor.getBoundingClientRect().top;
+    const wa = [...bodyEl.querySelectorAll('.bubble:not(.sms)')];
+    for (const node of bodyEl.querySelectorAll('.day-sep:not(.older-failed), .bubble.sms, .convo-empty')) node.remove();
+    const texts = buildBubbles(rows);
+    let i = 0;
+    for (const node of texts.querySelectorAll('.bubble')) {
+      while (i < wa.length && Number(wa[i].dataset.ts) <= Number(node.dataset.ts)) i++;
+      bodyEl.insertBefore(node, wa[i] || null);
+    }
+    let last = '';
+    for (const node of bodyEl.querySelectorAll('.bubble')) {
+      const ts = Number(node.dataset.ts), day = dayKey(ts);
+      if (day === last) continue;
+      last = day;
+      const sep = document.createElement('div');
+      sep.className = 'day-sep'; sep.dataset.day = day; sep.textContent = dayLabel(ts);
+      node.before(sep);
+    }
+    if (pinned) bodyEl.scrollTop = bodyEl.scrollHeight;
+    else if (anchor) {
+      const same = anchor.isConnected ? anchor : [...bodyEl.querySelectorAll('.bubble.sms')].find(b => b.dataset.messageId === anchor.dataset.messageId);
+      if (same) bodyEl.scrollTop += same.getBoundingClientRect().top - top;
+    }
   }
 
   // Open a chat at a moment in it — a topic's start, a search hit — with the
   // messages before and after, and the one at that moment marked.
   async function openAt(chatId, ts, chatName, hitId) {
+    const smsHit = typeof hitId === 'string' && hitId.startsWith('sms:');
+    if (!smsHit && channel === 'sms') changeChannel('all');
+    const c = lastChats.find(x => x.chatId === chatId) || { chatId, chatName };
+    if (c.smsOnly || chatId.startsWith('sms:')) {
+      if (c.sms) return openChat(c, c.sms.find(m => m.id === hitId));
+      return;
+    }
     const ticket = ++chatRequest;
-    const name = chatName || (lastChats.find((x) => x.chatId === chatId) || {}).chatName || chatId;
-    activeChat = { chatId, chatName: name, focused: true };
+    const name = c.chatName || chatName || chatId;
+    activeChat = { chatId, chatName: name, focused: true, focusTs: ts, sms: c.sms, smsOnly: c.smsOnly, phoneNumber: c.phoneNumber };
     [...chatsEl.children].forEach((x) => x.classList.toggle('active', x.dataset.chat === chatId));
     const latest = document.createElement('button'); latest.className = 'btn small'; latest.textContent = 'Latest messages'; latest.onclick = () => openChat({ chatId, chatName: name });
-    renderHead({ chatId, chatName: name }, latest);
+    renderHead(c, latest);
     resetThread();
     showLoading(bodyEl, 'messages', 'convo-empty');
     const AFTER = 120;
@@ -2499,11 +2666,10 @@ const Convo = (function () {
     if (!before && !after) { threadFailed(() => openAt(chatId, ts, chatName, hitId)); return; }
     const ids = new Set((before || []).map((r) => r.id));
     const rows = (before || []).concat((after || []).filter((r) => !ids.has(r.id)));
-    if (!drawThread(rows)) return;
-    canLoadOlder = !!before && before.length >= 200;
-    pinned = false;
     // The thread reaches the newest message: let the live poll add new ones.
     if (after && after.length < AFTER) activeChat.focused = false;
+    if (!drawThread(rows, !!before && before.length >= 200)) return;
+    pinned = false;
     const bubbles = [...bodyEl.querySelectorAll('.bubble')];
     const target = (hitId && bubbles.find((b) => b.dataset.messageId === hitId))
       || bubbles.find((b) => parseInt(b.dataset.ts, 10) >= ts) || bodyEl.querySelector('.bubble:last-child');
@@ -2520,13 +2686,14 @@ const Convo = (function () {
     // No answer: say so at the top; the next scroll up tries again.
     if (!rows) { olderFailed(true); return; }
     olderFailed(false);
-    if (!rows.length) { canLoadOlder = false; return; }
+    if (!rows.length) { canLoadOlder = false; insertTexts(); return; }
     canLoadOlder = rows.length >= 200;
     const prevH = bodyEl.scrollHeight, prevTop = bodyEl.scrollTop;
     oldestTs = rows[0].ts; oldestId = rows[0].id;
     for (const r of rows) seenIds.add(r.id);
     bodyEl.insertBefore(buildBubbles(rows), bodyEl.firstChild);
     dedupeDays();
+    insertTexts(true);
     bodyEl.scrollTop = prevTop + (bodyEl.scrollHeight - prevH);
   }
   function olderFailed(on) {
@@ -2578,7 +2745,7 @@ const Convo = (function () {
       const day = dayLabel(m.ts);
       if (day !== lastDay) { const s = document.createElement('div'); s.className = 'day-sep'; s.dataset.day = new Date(m.ts).toDateString(); s.textContent = day; frag.appendChild(s); lastDay = day; }
       const b = document.createElement('div');
-      b.className = 'bubble' + (m.fromMe ? ' out' : '');
+      b.className = 'bubble' + (m.fromMe ? ' out' : '') + (m.sms ? ' sms' : '');
       b.dataset.messageId = m.id;
       b.dataset.ts = m.ts;
       let media = '';
@@ -2600,9 +2767,10 @@ const Convo = (function () {
       else if (ll && m.mediaKind === 'document' && (ll.summary || (ll.title && ll.title !== (ll.caption || '')))) extra = `<div class="b-transcript">${escapeHtml(ll.title || '')}${ll.title && ll.summary ? ' — ' : ''}${escapeHtml(String(ll.summary || '').slice(0, 200))}</div>`;
       const author = (!m.fromMe && m.author && m.author !== 'me') ? `<div class="b-author">${escapeHtml(m.author)}</div>` : '';
       const rawCard = m.type === 'vcard' || m.type === 'multi_vcard';
-      const text = (m.body && !rawCard) ? `<div class="b-text">${escapeHtml(m.body)}</div>` : '';
+      const text = (m.body && !rawCard) ? `<div class="b-text" dir="auto">${escapeHtml(m.body)}</div>` : '';
       const flags = (m.revoked ? '<div class="b-deleted">deleted on WhatsApp — kept here</div>' : '') + (m.edited ? '<div class="b-deleted">edited</div>' : '');
-      b.innerHTML = `${author}${media}${text}${extra}${flags}<div class="b-meta">${fmtT(m.ts)}</div>`;
+      const source = m.submitted ? 'SMS · Submitted to KP1' : m.sms ? 'SMS' : 'WhatsApp';
+      b.innerHTML = `${author}${media}${text}${extra}${flags}<div class="b-meta"><span class="b-channel">${source} · </span>${fmtT(m.ts)}</div>`;
       if (b.dataset.recording) showTranscript(b, ll);
       if (m.mediaServe) {
         const mt = b.querySelector('.b-media, .b-mediatag');
@@ -2622,12 +2790,13 @@ const Convo = (function () {
     bodyEl.appendChild(buildBubbles(fresh));
     dedupeDays();
     newestTs = fresh[fresh.length - 1].ts;
+    insertTexts(true);
     if (nearBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
     return true;
   }
 
   async function pollActive() {
-    if (currentView !== 'convo' || !activeChat || !ready || activeChat.focused || searchMode || polling) return;
+    if (currentView !== 'convo' || !activeChat || activeChat.smsOnly || !ready || activeChat.focused || searchMode || polling) return;
     polling = true;
     const ticket = chatRequest, chatId = activeChat.chatId;
     try {
@@ -2658,29 +2827,34 @@ const Convo = (function () {
     loadingNewer = false;
     if (ticket !== chatRequest || !got) return;
     appendNewer(got);
-    if (got.length < 200) activeChat.focused = false;
+    if (got.length < 200) { activeChat.focused = false; insertTexts(); }
   }
 
   let searchT2;
   searchEl.addEventListener('input', () => { clearTimeout(searchT2); searchT2 = setTimeout(runSearch, 220); });
   async function runSearch() {
     const q = searchEl.value.trim();
+    const ticket = ++listRequest;
     searchMode = Boolean(q);
     $('convo-browse-options').hidden = searchMode;
     if (!q) { loadChats(); return; }
     const ql = q.toLowerCase();
     // Chat names work before AI has indexed any conversations.
     try {
-      const [chats, msgs] = await Promise.all([
+      const [wa, msgs] = await Promise.all([
         requestJson('/api/chats'),
-        q.length >= 2 ? requestJson('/api/search?q=' + encodeURIComponent(q)) : [],
-        AI.ensureChatGroups().catch(() => {}),
+        channel !== 'sms' && q.length >= 2 ? requestJson('/api/search?q=' + encodeURIComponent(q)) : [],
+        channel === 'sms' ? null : AI.ensureChatGroups().catch(() => {}),
+        phone.load(channel),
       ]);
-      if (searchEl.value.trim() !== q) return;
-      const matches = chats.filter(c => (c.chatName || c.chatId).toLowerCase().includes(ql) || AI.matchesChat(c.chatId, ql));
-      renderSearch(msgs, q, matches);
+      if (ticket !== listRequest || searchEl.value.trim() !== q) return;
+      lastChats = phone.combine(wa, channel);
+      const matches = lastChats.filter(c => (c.chatName || c.chatId).toLowerCase().includes(ql) ||
+        PhoneThreads.matches(c, q) || (!c.smsOnly && AI.matchesChat(c.chatId, ql)));
+      const texts = PhoneThreads.search(lastChats, q);
+      renderSearch(texts.length ? msgs.concat(texts).sort((a,b) => b.ts - a.ts).slice(0, 200) : msgs, q, matches);
     } catch (error) {
-      if (searchEl.value.trim() === q) showLoadError(chatsEl, 'search results', runSearch, 'convo-empty');
+      if (ticket === listRequest && searchEl.value.trim() === q) showLoadError(chatsEl, 'search results', runSearch, 'convo-empty');
     }
   }
   function renderSearch(res, q, about) {
@@ -2697,14 +2871,14 @@ const Convo = (function () {
       head.textContent = 'Matching chats (' + about.length + ')';
       chatsEl.appendChild(head);
       for (const c of about) {
-        const row = (typeof AI !== 'undefined' && AI.chatLabelFor(c.chatId)) || null;
+        const row = (!c.smsOnly && typeof AI !== 'undefined' && AI.chatLabelFor(c.chatId)) || null;
         const l = (row && row.label) || {};
         const topics = (l.topics || []).slice(0, 4).join(' · ');
         const el = document.createElement('div');
         el.className = 'chatitem';
         el.innerHTML = '<div class="ci-top"><span class="ci-name">' + escapeHtml(c.chatName || c.chatId) + '</span>'
           + (row && row.groupName ? '<span class="ci-time">' + escapeHtml(row.groupName) + '</span>' : '')
-          + '</div><div class="ci-last">' + escapeHtml(String(l.summary || '').slice(0, 130)) + '</div>'
+          + '</div><div class="ci-last">' + escapeHtml(c.sms ? (c.smsOnly ? 'SMS' : 'WhatsApp and SMS') + (c.phoneNumber ? ' · ' + c.phoneNumber : '') : String(l.summary || '').slice(0, 130)) + '</div>'
           + (topics ? '<div class="ci-last" style="opacity:.65">' + escapeHtml(topics) + '</div>' : '');
         el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openChat(c); });
         el.tabIndex = 0; el.setAttribute('role', 'button');
@@ -2723,7 +2897,7 @@ const Convo = (function () {
         el.className = 'chatitem';
         el.innerHTML = '<div class="ci-top"><span class="ci-name">' + escapeHtml(m.chatName || m.chatId) + '</span>'
           + '<span class="ci-time">' + shortDay(m.ts) + '</span></div>'
-          + '<div class="ci-last">' + (m.snippet ? Dash2Pure.snippetToHtml(m.snippet) : escapeHtml((m.body || '').slice(0, 100))) + '</div>';
+          + '<div class="ci-last">' + (m.sms ? '<span class="ci-channel">SMS</span> · ' : '') + (m.snippet ? Dash2Pure.snippetToHtml(m.snippet) : escapeHtml((m.body || '').slice(0, 100))) + '</div>';
         // The hit opens with what was said before and after it.
         el.addEventListener('click', () => { searchEl.value = ''; runSearch(); openAt(m.chatId, m.ts, m.chatName, m.id); });
         el.tabIndex = 0; el.setAttribute('role', 'button');
@@ -2745,13 +2919,13 @@ const Convo = (function () {
   }, true);
 
   function snapshot() {
-    if (!activeChat) return null;
+    if (!activeChat || activeChat.sms) return null;
     const atBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 100;
     const offset = bodyEl.getBoundingClientRect().top;
     const message = !atBottom || activeChat.focused ? [...bodyEl.querySelectorAll('[data-ts]')].find(el => el.getBoundingClientRect().bottom > offset) : null;
     return { chatId: activeChat.chatId, chatName: activeChat.chatName, timestamp: Number(message?.dataset.ts) || null };
   }
-  return { enter, pollActive, refreshChats, refreshTranscripts, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
+  return { enter, leave, showSms: () => changeChannel('sms'), pollActive, refreshChats, refreshTranscripts, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
 })();
 
 

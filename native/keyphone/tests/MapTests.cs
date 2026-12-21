@@ -8,13 +8,15 @@ using Windows.Storage.Streams;
 
 namespace Keyphone
 {
-    internal static class MapTests
+    internal static partial class MapTests
     {
         public static void Run()
         {
             ConnectReply();
+            SmsSending();
             CountOnly();
             ParseListing();
+            ListingNames();
             SplitMessage();
             MissingMessage();
             RejectMalformedReplies();
@@ -31,6 +33,7 @@ namespace Keyphone
             };
             type.GetMethod("Parse").Invoke(reply, new object[] { response, 4 });
             var id = (byte[])type.GetField("Id").GetValue(reply);
+            Check((int)type.GetField("MaxPacket").GetValue(reply) == 65535, "Negotiated packet size");
             Check((bool)type.GetField("ValidTarget").GetValue(reply) &&
                 id.SequenceEqual(new byte[] { 0xcb,0,0,0,1 }), "Message server target and connection ID");
         }
@@ -61,15 +64,16 @@ namespace Keyphone
         {
             const string xml = "<MAP-msg-listing version='1.0'>" +
                 "<msg handle='2000000011223344' sender_addressing='+123' recipient_addressing='+456' " +
-                "type='SMS_GSM' datetime='20260121T100000'/>" +
+                "sender_name='Alice &amp; Co' recipient_name='Bob' type='SMS_GSM' datetime='20260121T100000'/>" +
                 "<msg handle='AA' type='SMS_CDMA'/></MAP-msg-listing>";
             using (var body = new MemoryStream(Encoding.UTF8.GetBytes(xml)))
             {
                 var list = MapClient.ParseListing(body, 2, CancellationToken.None);
                 Check(list.Count == 2 && list[0].Handle == "2000000011223344" &&
                     list[0].Sender == "+123" && list[0].Recipient == "+456" &&
+                    list[0].SenderName == "Alice & Co" && list[0].RecipientName == "Bob" &&
                     list[0].Type == "SMS_GSM" && list[0].Timestamp == "20260121T100000" &&
-                    list[1].Handle == "AA" && list[1].Sender == "", "Listing fields and order");
+                    list[1].Handle == "AA" && list[1].Sender == "" && list[1].SenderName == "", "Listing fields and order");
                 Reject<InvalidDataException>(() => MapClient.ParseListing(body, 1, CancellationToken.None),
                     "More messages than requested");
                 Reject<OperationCanceledException>(() => MapClient.ParseListing(body, 2, new CancellationToken(true)),
@@ -79,6 +83,33 @@ namespace Keyphone
             using (var body = new MemoryStream(Encoding.UTF8.GetBytes(xml.Replace("AA", bad))))
                 Reject<InvalidDataException>(() => MapClient.ParseListing(body, 2, CancellationToken.None),
                     "Invalid message handle");
+        }
+
+        private static void ListingNames()
+        {
+            var empty = new byte[] { 0xa0,0,10, 0x4c,0,7, 0x12,2,0,0 };
+            using (var wire = new Session(empty))
+            {
+                wire.Client.ListAsync("inbox", 0, 256, CancellationToken.None).GetAwaiter().GetResult();
+                Check(wire.Requests().Last() == 0x7e, "Request participant names without subjects");
+            }
+            foreach (byte rejection in new byte[] { 0xc0, 0xc6, 0xd1 })
+            using (var wire = new Session(new byte[] { rejection,0,6,0x05,0,3 }.Concat(empty).Concat(empty).ToArray()))
+            {
+                for (int i = 0; i < 2; i++)
+                    wire.Client.ListAsync("inbox", 0, 256, CancellationToken.None).GetAwaiter().GetResult();
+                var sent = wire.Requests();
+                var size = sent[2];
+                Check(sent.Length == 3 * size && sent[size-1] == 0x7e &&
+                    sent[2*size-1] == 0x6a && sent[3*size-1] == 0x6a, "Retry old mask once per session");
+            }
+            using (var wire = new Session(0xc3,0,3))
+            {
+                Reject<IOException>(() => wire.Client.ListAsync("inbox", 0, 256, CancellationToken.None).GetAwaiter().GetResult(),
+                    "Do not retry permission denial");
+                var sent = wire.Requests();
+                Check(sent.Length == sent[2], "One request after denial");
+            }
         }
 
         private static void SplitMessage()
@@ -158,7 +189,7 @@ namespace Keyphone
                 Set("connection", new byte[] { 0xcb,0,0,0,1 });
             }
 
-            private void Set(string name, object value) =>
+            internal void Set(string name, object value) =>
                 typeof(MapClient).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).SetValue(Client, value);
 
             public int Count() => Client.CountAsync("inbox", CancellationToken.None).GetAwaiter().GetResult();

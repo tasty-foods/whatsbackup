@@ -121,8 +121,7 @@ test('Keyphone retries crashes without replaying commands and bounds bad or stal
 
 // Exercise the same session, quit and IPC wiring used in the tray app, without
 // opening a real desktop window, starting the capture engine or a phone host.
-test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown even without capture', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+function dashboardHarness(t, phone, dialog = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-test-keyphone-'));
   t.after(() => {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
@@ -131,16 +130,9 @@ test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown ev
   });
   const dir = path.resolve(__dirname, '../electron');
   const handler = new Map();
-  let starts = 0, stops = 0, quits = 0, active = true;
-  const fake = {
-    active: () => active,
-    start: () => { starts++; active = true; },
-    stop: async () => { stops++; active = false; },
-    request: async (action, fields) => ({ action, enabled: fields.enabled }),
-  };
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, getVersion: () => '2.6.0', requestSingleInstanceLock: () => true,
-    setPath() {}, setAppUserModelId() {}, whenReady: () => ({ then() {} }), quit: () => { quits++; },
+    setPath() {}, setAppUserModelId() {}, whenReady: () => ({ then() {} }), quits: 0, quit() { this.quits++; },
   });
   const url = 'http://127.0.0.1:8799/';
   const frame = { url, parent: null };
@@ -148,10 +140,10 @@ test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown ev
   const context = {
     __dirname: dir, Buffer, console, setTimeout, clearTimeout, setInterval,
     process: { env: { LOCALAPPDATA: root }, argv: [] },
-    testWin: { isDestroyed: () => false, webContents },
+    testWin: { isDestroyed: () => false, isVisible: () => true, isFocused: () => true, webContents },
     require: name => {
-      if (name === 'electron') return { app, ipcMain: { handle: (channel, fn) => handler.set(channel, fn) } };
-      if (name.endsWith('keyphone-service.js')) return { createService: () => fake };
+      if (name === 'electron') return { app, dialog, ipcMain: { handle: (channel, fn) => handler.set(channel, fn) } };
+      if (name.endsWith('keyphone-service.js')) return { createService: () => phone };
       if (name.endsWith('settings.js')) return { read: () => ({}) };
       if (name === './migrate') return {};
       return require(name.startsWith('./') ? path.join(dir, name) : name);
@@ -159,14 +151,7 @@ test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown ev
   };
   vm.runInNewContext(fs.readFileSync(path.join(dir, 'main.js'), 'utf8') +
     '\nregisterIpc();win=testWin;dashboardOrigin="http://127.0.0.1:8799";startEngine=()=>{};', context);
-  const invoke = handler.get('wb:keyphone');
-  for (const event of [{}, { senderFrame: frame, sender: {} },
-    { senderFrame: { url, parent: frame }, sender: webContents },
-    { senderFrame: { url }, sender: webContents }]) assert.throws(() => invoke(event, 'state'));
   const event = { senderFrame: frame, sender: webContents };
-  for (frame.url of [url + 'media/file', 'http://127.0.0.1:3000/', 'https://example.org/'])
-    assert.throws(() => invoke(event, 'state'));
-  frame.url = url;
   let desktop;
   vm.runInNewContext(fs.readFileSync(path.join(dir, 'preload.js'), 'utf8'), {
     require: () => ({
@@ -174,6 +159,26 @@ test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown ev
       ipcRenderer: { invoke: (channel, ...args) => handler.get(channel)(event, ...args) },
     }),
   });
+  return { handler, app, context, desktop, frame, url, webContents, event, win: context.testWin };
+}
+
+test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown even without capture', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let starts = 0, stops = 0, active = true;
+  const fake = {
+    active: () => active,
+    start: () => { starts++; active = true; },
+    stop: async () => { stops++; active = false; },
+    request: async (action, fields) => ({ action, enabled: fields.enabled }),
+  };
+  const { handler, app, context, desktop, frame, url, webContents, event } = dashboardHarness(t, fake);
+  const invoke = handler.get('wb:keyphone');
+  for (const event of [{}, { senderFrame: frame, sender: {} },
+    { senderFrame: { url, parent: frame }, sender: webContents },
+    { senderFrame: { url }, sender: webContents }]) assert.throws(() => invoke(event, 'state'));
+  for (frame.url of [url + 'media/file', 'http://127.0.0.1:3000/', 'https://example.org/'])
+    assert.throws(() => invoke(event, 'state'));
+  frame.url = url;
   assert.deepEqual(await desktop.keyphone('usb', { enabled: true }), { action: 'usb', enabled: true });
   vm.runInNewContext('suspended=true; child=null; sessionIsEnding();sessionIsEnding();', context);
   assert.equal(stops, 1);
@@ -185,5 +190,189 @@ test('Keyphone IPC belongs to the dashboard main frame and stops for shutdown ev
   await new Promise(setImmediate);
   assert.equal(prevented, 1);
   assert.equal(stops, 2);
-  assert.equal(quits, 1);
+  assert.equal(app.quits, 1);
+});
+
+// All SMS tests use the in-memory PassThrough host. The dialog and IPC tests
+// run the real main/preload scripts against that same host and a stub window.
+const draft = Object.freeze({ recipient: '+12025550123', text: '  Test\nשלום 👋  ' });
+const available = { paired: true, smsUpload: true, working: false, sending: false };
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function replyState(host, overrides = {}) {
+  const last = host.requests.at(-1);
+  assert.equal(last.action, 'state');
+  host.reply(last.id, { ...available, ...overrides });
+}
+
+test('SMS has no generic command and rejects invalid recipients or text before querying the host', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  assert.match((await service.request('sendSms', draft)).error, /Invalid/);
+  assert.match((await service.request('state', { ...draft, action: 'sendSms' })).error, /Invalid/);
+  const invalid = [
+    null, {}, ...[123456789, '8850', '0479000000', '+012345678', '+1234567', '+1234567890123456',
+      '+12025550123\n', '+12025550123,+12025550124'].map(recipient => ({ ...draft, recipient })),
+    ...[null, 42, '', ' \n ', 'x'.repeat(481), 'a\u0000b', '\u202eabc', 'a\r\nb', 'a\ud800',
+      'abc\nEnD:MsG\nxyz'].map(text => ({ ...draft, text })),
+  ];
+  for (const item of invalid) assert.ok((await service.sendSms(item, () => assert.fail('unexpected prompt'))).error);
+  assert.deepEqual(processes[0].requests, []);
+});
+
+test('only a ready KP1 and explicit approval of the exact text allow a send', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  const host = processes[0];
+  for (const state of [{ error: 'offline' }, { paired: false }, { paired: 'false' }, { smsUpload: false },
+    { smsUpload: null }, { smsUpload: 'true' }, { working: true }, { sending: true }]) {
+    const attempt = service.sendSms(draft, () => assert.fail('unexpected prompt'));
+    replyState(host, state);
+    assert.ok((await attempt).error);
+  }
+  for (const answer of [false, undefined, 1, 'yes']) {
+    const attempt = service.sendSms(draft, () => answer);
+    replyState(host);
+    assert.deepEqual(await attempt, { cancelled: true });
+  }
+  const refused = service.sendSms(draft, () => { throw new Error('dialog closed'); });
+  replyState(host);
+  await assert.rejects(refused, /dialog closed/);
+  assert.ok(host.requests.every(r => r.action === 'state'));
+});
+
+test('confirmation covers an immutable draft and the overlap guard lasts through the host reply', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  const host = processes[0];
+  const approval = Promise.withResolvers();
+  const input = { ...draft, action: 'state', id: 123, confirmed: true };
+  const prompts = [];
+  const pending = service.sendSms(input, (...args) => { prompts.push(args); return approval.promise; });
+  const overlap = async () => {
+    const count = host.requests.length;
+    assert.ok((await service.sendSms(draft, () => assert.fail('second prompt'))).error);
+    assert.equal(host.requests.length, count);
+  };
+  input.recipient = '+12025550124';
+  input.text = 'changed after request';
+  await overlap();
+  replyState(host);
+  await flush();
+  assert.deepEqual(prompts, [[draft.recipient, draft.text]]);
+  assert.equal(host.requests.length, 1);
+  await overlap();
+  approval.resolve(true);
+  await flush();
+  assert.deepEqual(host.requests[1], { id: 2, action: 'sendSms', ...draft });
+  await overlap();
+  host.reply(2, { submitted: true });
+  assert.deepEqual(await pending, { submitted: true });
+  const next = service.sendSms(draft, () => false);
+  replyState(host);
+  assert.deepEqual(await next, { cancelled: true });
+});
+
+test('a replaced host cannot inherit a pending approval', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  const decision = Promise.withResolvers();
+  const attempt = service.sendSms(draft, () => decision.promise);
+  replyState(processes[0]);
+  await flush();
+  processes[0].emit('close', 1);
+  t.mock.timers.tick(1000);
+  assert.equal(processes.length, 2);
+  decision.resolve(true);
+  assert.ok((await attempt).error);
+  assert.deepEqual(processes[0].requests.map(r => r.action), ['state']);
+  assert.deepEqual(processes[1].requests, []);
+});
+
+for (const interruption of ['crash', 'timeout']) {
+  test('SMS ' + interruption + ' after submission warns to check Sent and never automatically resends', async t => {
+    const { service, processes } = harness(t);
+    service.start();
+    const host = processes[0];
+    const result = service.sendSms(draft, () => true);
+    replyState(host);
+    await flush();
+    assert.deepEqual(host.requests.map(r => r.action), ['state', 'sendSms']);
+    if (interruption === 'timeout') {
+      t.mock.timers.tick(120000);
+      assert.equal(host.stdin.writableEnded, true);
+    }
+    host.emit('close', 1);
+    const reply = await result;
+    assert.match(reply.error, /check sent/i);
+    assert.equal(reply.submitted, undefined);
+    t.mock.timers.tick(180000);
+    assert.equal(processes.length, 2);
+    assert.deepEqual(processes[1].requests, []);
+  });
+}
+
+test('only the visible, focused dashboard can open a native SMS confirmation via preload', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  const host = processes[0], prompts = [];
+  let respond = () => ({ response: 0 });
+  const { handler, desktop, frame, webContents, win, url, context } = dashboardHarness(t, service, {
+    showMessageBox: (parent, options) => {
+      assert.equal(parent, win);
+      prompts.push(options);
+      return respond();
+    },
+  });
+  const invoke = handler.get('wb:sendSms');
+  assert.equal(typeof invoke, 'function');
+  for (const event of [{}, { senderFrame: frame, sender: {} },
+    { senderFrame: { url, parent: frame }, sender: webContents },
+    { senderFrame: { url }, sender: webContents }]) assert.throws(() => invoke(event, draft));
+  const send = () => desktop.sendSms(draft.recipient, draft.text);
+  for (frame.url of [url + 'media/file', 'http://127.0.0.1:3000/', 'https://example.org/']) assert.throws(send);
+  frame.url = url;
+  assert.match((await desktop.keyphone('sendSms', draft)).error, /Invalid/);
+  assert.deepEqual(host.requests, []);
+  function trySending() {
+    const result = send();
+    replyState(host);
+    return result;
+  }
+  for (const field of ['isVisible', 'isFocused']) {
+    win[field] = () => false;
+    assert.deepEqual(await trySending(), { cancelled: true });
+    win[field] = () => true;
+  }
+  assert.equal(prompts.length, 0);
+  assert.deepEqual(await trySending(), { cancelled: true });
+  const [box] = prompts;
+  assert.deepEqual([...box.buttons], ['Cancel', 'Send SMS']);
+  assert.equal(box.defaultId, 0);
+  assert.equal(box.cancelId, 0);
+  assert.ok(box.message.includes(draft.recipient));
+  assert.ok(box.detail.endsWith(draft.text));
+  assert.match(box.detail, /charge/i);
+  respond = () => { win.isDestroyed = () => true; return { response: 1 }; };
+  await assert.rejects(trySending(), /dashboard/i);
+  win.isDestroyed = () => false;
+  respond = () => { webContents.mainFrame = { url }; return { response: 1 }; };
+  await assert.rejects(trySending(), /dashboard/i);
+  webContents.mainFrame = frame;
+  respond = () => { frame.url = 'https://example.org/'; return { response: 1 }; };
+  assert.deepEqual(await trySending(), { cancelled: true });
+  frame.url = url + 'index.html';
+  respond = () => { win.isVisible = () => false; return { response: 1 }; };
+  assert.deepEqual(await trySending(), { cancelled: true });
+  win.isVisible = () => true;
+  assert.ok(host.requests.every(r => r.action === 'state'));
+  respond = () => ({ response: 1 });
+  const result = trySending();
+  await flush();
+  const sent = host.requests.at(-1);
+  assert.deepEqual(sent, { action: 'sendSms', ...draft, id: sent.id });
+  host.reply(sent.id, { submitted: true });
+  assert.deepEqual(await result, { submitted: true });
+  vm.runInNewContext('quitting=true;', context);
+  assert.deepEqual(await trySending(), { cancelled: true });
+  assert.equal(host.requests.filter(r => r.action === 'sendSms').length, 1);
 });

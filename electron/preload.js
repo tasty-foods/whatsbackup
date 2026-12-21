@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('desktop', {
   available: true,
   mcp: (action, input = {}) => ipcRenderer.invoke('wb:mcp', action, input),
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
+  sendSms: (recipient, text) => ipcRenderer.invoke('wb:sendSms', { recipient, text }),
   configureGmail: options => ipcRenderer.invoke('wb:gmailConfigure', options || {}),
   connectGmail: () => ipcRenderer.invoke('wb:gmailConnect'),
   connectGooglePhotos:()=>ipcRenderer.invoke('wb:connectGooglePhotos'),

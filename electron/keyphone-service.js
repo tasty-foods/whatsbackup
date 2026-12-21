@@ -9,6 +9,17 @@ const SWITCH = new Set(['usb', 'whatsbackup', 'automatic', 'receive']);
 const SEARCH = new Set(['messages', 'files']);
 const MAX_REPLY = 16 * 1024 * 1024;
 const unavailable = () => ({ error: 'Keyphone is unavailable. Reopen WhatsBackUp or try again shortly.' });
+const unconfirmed = () => ({ error: 'No reply from the KP1. Check Sent on the phone before sending again.' });
+
+// This command never passes through the generic keyphone IPC or the MCP.
+// Preview exactly what we pass to the private native pipe.
+function smsFields(input) {
+  const { recipient, text } = input || {};
+  if (typeof recipient !== 'string' || !/^\+[1-9]\d{7,14}$/.test(recipient) ||
+      typeof text !== 'string' || !text.trim() || text.length > 480 ||
+      /[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]|END:MSG/iu.test(text)) return null;
+  return { action: 'sendSms', recipient, text };
+}
 
 function validate(action, input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
@@ -63,7 +74,7 @@ function createService(options, spawnHost = spawn) {
   }
 
   function failPending(state) {
-    for (const id of state.requests.keys()) complete(state, id, unavailable());
+    for (const [id, pending] of state.requests) complete(state, id, pending.sms ? unconfirmed() : unavailable());
   }
 
   function finish(state) {
@@ -152,21 +163,45 @@ function createService(options, spawnHost = spawn) {
   async function request(action, input) {
     const fields = validate(action, input);
     if (!fields) return { error: 'Invalid Keyphone request.' };
+    return dispatch(fields);
+  }
+
+  let composing = false;
+  async function sendSms(input, confirm) {
+    if (composing) return { error: 'Finish the current SMS first.' };
+    const fields = smsFields(input);
+    if (!fields) return { error: 'Use a full international number and plain text up to 480 characters. Remove special control characters.' };
+    composing = true;
+    const host = current;
+    try {
+      const info = await request('state');
+      if (info.error) return info;
+      if (info.paired !== true || info.smsUpload !== true) return { error: 'Cannot confirm SMS sending support. Connect the KP1 and back up SMS first.' };
+      if (info.working || info.sending) return { error: 'Wait for the current SMS operation to finish.' };
+      if (await confirm(fields.recipient, fields.text) !== true) return { cancelled: true };
+      if (host !== current) return unavailable();
+      return await dispatch(fields);
+    } finally { composing = false; }
+  }
+
+  function dispatch(fields) {
+    const { action } = fields;
     const state = current;
     if (!active || !state || state.closing) return unavailable();
     if (state.requests.size >= 16) return { error: 'Keyphone is busy. Try again shortly.' };
     const id = nextId++;
     if (nextId > 2147483647) nextId = 1;
     return new Promise(resolve => {
-      const timeout = action === 'enroll' || action === 'receive' ? 70000 : 20000;
+      const sms = action === 'sendSms';
+      const timeout = sms ? 120000 : action === 'enroll' || action === 'receive' ? 70000 : 20000;
       const timer = setTimeout(() => close(state), timeout);
-      state.requests.set(id, { resolve, timer });
+      state.requests.set(id, { resolve, timer, sms });
       try { state.child.stdin.write(JSON.stringify({ id, ...fields }) + '\n'); }
       catch { close(state); }
     });
   }
 
-  return { start, stop, request, active: () => active || !!current };
+  return { start, stop, request, sendSms, active: () => active || !!current };
 }
 
 module.exports = { createService, launchMode };

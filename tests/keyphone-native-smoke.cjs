@@ -66,10 +66,17 @@ if (!process.versions.electron) {
         '(async () => { const call = window.desktop.keyphone; const state = await call("state");' +
         'if (state.pc !== "SAMPLE-PC") return false;' +
         'const [files, text] = await Promise.all([call("files"),call("messages",{query:"שלום"})]);' +
-        'return state.paired && state.messages === 2 && !state.usb && files[0].name === "Sample.jpg" && ' +
-        'text.length === 1 && text[0].Body === "שלום" && (await call("usb",{enabled:true})).usb && ' +
+        'return state.paired && state.smsUpload && state.messages === 2 && !state.usb && files[0].name === "Sample.jpg" && ' +
+        'text.length === 1 && text[0].Body === "שלום" && text[0].Name === "Example contact" && text[0].Id.length === 64 && (await call("usb",{enabled:true})).usb && ' +
         '(await call("state")).usb && !!(await call("unknown")).error; })()');
       assert.equal(checks, true);
+      // This isolated --test-profile host cannot open a Bluetooth connection.
+      // An invisible dashboard cannot display a trusted send confirmation.
+      const draft = { recipient: '+12025550123', text: 'שלום' };
+      assert.equal((await testWindow.webContents.executeJavaScript(
+        'window.desktop.sendSms("+12025550123","שלום")')).cancelled, true);
+      assert.equal((await service.request('sendSms', draft)).error, 'Invalid Keyphone request.');
+      assert.equal((await service.sendSms(draft, () => true)).submitted, true);
     } finally {
       await service.stop();
       testWindow.destroy();

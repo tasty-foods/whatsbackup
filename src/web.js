@@ -1219,6 +1219,17 @@ function createApp() {
     const q = String(req.query.q || '').trim();
     try { res.json(q ? messages.searchContacts(q, 30) : { count: messages.contactCount(), loaded: contacts.size() }); } catch (e) { res.json([]); }
   });
+  // Resolve numbers in the desktop renderer. No Keyphone address or text ever
+  // needs to be submitted to the archive to look up a WhatsApp contact.
+  app.post('/api/contacts/directory', sameOrigin, (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      res.json(messages.allContacts().filter(c => !c.is_group).map(
+        ({ id, number, lid, name, pushname, short_name, is_me, is_my_contact }) =>
+          ({ id, number, lid, name, pushname, short_name, is_me, is_my_contact })
+      ));
+    } catch (_) { res.status(503).json({ error: 'Contacts unavailable' }); }
+  });
   app.get('/api/sync/state', (req, res) => res.json(require('./whatsapp').getSyncState()));
   app.get('/api/thread', (req, res) => {
     const chat = req.query.chat;

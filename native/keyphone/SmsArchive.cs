@@ -16,15 +16,28 @@ namespace Keyphone
         public string Direction { get; }
         public string Address { get; }
         public string Body { get; }
+        public string Name { get; }
         internal string Key { get; }
 
-        internal LocalSms(string key, string time, string direction, string address, string body)
+        // Stable across pages, address-book edits and restarts. The device ID and
+        // raw MAP handle in Key must never be returned to the renderer.
+        public string Id
+        {
+            get
+            {
+                using (var sha = SHA256.Create())
+                    return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Key))).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        internal LocalSms(string key, string time, string direction, string address, string body, string name = "")
         {
             Key = key;
             Time = time;
             Direction = direction;
             Address = address;
             Body = body;
+            Name = name;
         }
     }
 
@@ -93,7 +106,8 @@ namespace Keyphone
             using (AcquireWriter())
             {
                 current = Load();
-                var known = new HashSet<string>(current.Messages.Select(m => m.Key), StringComparer.Ordinal);
+                var known = current.Messages.ToDictionary(m => m.Key, StringComparer.Ordinal);
+                var names = new Dictionary<string, string>(StringComparer.Ordinal);
                 var pending = new List<LocalSms>();
                 int copied = 0;
                 int skipped = 0;
@@ -126,21 +140,35 @@ namespace Keyphone
                                     if (string.IsNullOrWhiteSpace(item.Type)) { skipped++; continue; }
                                     if (!IsSms(item.Type)) continue;
                                     string key = deviceId + "|" + item.Handle.ToUpperInvariant().PadLeft(16, '0') + "|" + item.Timestamp;
-                                    if (known.Contains(key)) continue;
+                                    bool incoming = folder == "inbox";
+                                    string address = incoming ? item.Sender : item.Recipient;
+                                    string name = SmsParticipant.Clean(incoming ? item.SenderName : item.RecipientName, address);
+                                    LocalSms previous;
+                                    if (known.TryGetValue(key, out previous))
+                                    {
+                                        // Enrich previously saved texts from the regular listing.
+                                        // Never fetch a known body just to look for a name.
+                                        if (previous.Direction == folder && previous.Address == address &&
+                                            name.Length != 0 && previous.Name != name) names[key] = name;
+                                        continue;
+                                    }
                                     var time = FormatTime(item.Timestamp);
                                     if (time == null) { skipped++; continue; }
                                     var bytes = await read(item.Handle, token).ConfigureAwait(false);
                                     token.ThrowIfCancellationRequested();
-                                    var body = ExtractText(bytes, item.Type);
+                                    string[] header;
+                                    var body = ExtractText(bytes, item.Type, out header);
                                     if (body == null) { skipped++; continue; }
-                                    pending.Add(new LocalSms(key, time, folder,
-                                        folder == "inbox" ? item.Sender : item.Recipient, body));
-                                    known.Add(key);
+                                    if (name.Length == 0) name = SmsParticipant.FromHeader(header, incoming, address);
+                                    if (name.Length != 0) names[key] = name;
+                                    var sms = new LocalSms(key, time, folder, address, body);
+                                    pending.Add(sms);
+                                    known.Add(key, sms);
                                     copied++;
                                     progress?.Invoke(copied);
                                 }
                                 if (items.Count < PageSize) break;
-                                if (pending.Count != 0) Save(pending, current.LastSync);
+                                if (pending.Count != 0) Save(pending, current.LastSync, names);
                             }
                         }
                     }
@@ -156,14 +184,14 @@ namespace Keyphone
                 {
                     // Keep successfully decoded messages on interruption, but never mark a
                     // partial sync complete. A later attempt resumes by identity.
-                    if (pending.Count != 0 && !(ex is SaveError)) Save(pending, current.LastSync);
+                    if (pending.Count != 0 && !(ex is SaveError)) Save(pending, current.LastSync, names);
                     token.ThrowIfCancellationRequested();
                     if (ex is ArchiveError) throw;
                     if (ex is OperationCanceledException)
                         throw new ArchiveError("The phone took too long to respond. Try again.");
                     throw new ArchiveError("Couldn't finish copying texts. Check Bluetooth and allow message access on the phone.");
                 }
-                Save(pending, DateTime.UtcNow);
+                Save(pending, DateTime.UtcNow, names);
                 return copied;
             }
         }
@@ -183,8 +211,11 @@ namespace Keyphone
             return value.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
         }
 
-        internal static string ExtractText(byte[] bytes, string type)
+        internal static string ExtractText(byte[] bytes, string type) => ExtractText(bytes, type, out _);
+
+        private static string ExtractText(byte[] bytes, string type, out string[] header)
         {
+            header = null;
             // MAP 1.4.3 §3.1.3. UTF-8 SMS has exactly one MSG block. LENGTH is in
             // octets, including the two delimiters and all three framing CRLFs.
             if (!IsSms(type) || bytes == null || bytes.Length > 4 * 1024 * 1024) return null;
@@ -199,7 +230,7 @@ namespace Keyphone
                 !raw.EndsWith(trailer, StringComparison.Ordinal)) return null;
             int marker = raw.IndexOf("\r\n" + start, StringComparison.Ordinal);
             if (marker < 0 || marker > 65536) return null;
-            var header = raw.Substring(0, marker).Split(new[] { "\r\n" }, StringSplitOptions.None);
+            header = raw.Substring(0, marker).Split(new[] { "\r\n" }, StringSplitOptions.None);
             int envelope = Array.IndexOf(header, "BEGIN:BENV");
             int body = Array.IndexOf(header, "BEGIN:BBODY");
             if (envelope < 1 || body <= envelope) return null;
@@ -256,10 +287,15 @@ namespace Keyphone
                         long ticks = reader.ReadInt64();
                         int count = reader.ReadInt32();
                         if (count < 0 || count > plain.Length / 25) throw new InvalidDataException();
+                        var names = ReadNames();
                         var messages = new LocalSms[count];
                         for (int i = 0; i < count; i++)
-                            messages[i] = new LocalSms(reader.ReadString(), reader.ReadString(),
-                                reader.ReadString(), reader.ReadString(), reader.ReadString());
+                        {
+                            var key = reader.ReadString();
+                            string name;
+                            messages[i] = new LocalSms(key, reader.ReadString(), reader.ReadString(),
+                                reader.ReadString(), reader.ReadString(), names.TryGetValue(key, out name) ? name : "");
+                        }
                         if (data.Position != data.Length) throw new InvalidDataException();
                         var id = ArchiveId(encrypted);
                         var last = ticks == 0 ? (DateTime?)null : new DateTime(ticks, DateTimeKind.Utc);
@@ -297,7 +333,77 @@ namespace Keyphone
             catch (ArgumentOutOfRangeException) { return null; }
         }
 
-        private void Save(List<LocalSms> pending, DateTime? lastSync)
+        // Names are optional and rebuildable. Keep the original v1 SMS archive
+        // readable by older apps and protect the separate cache under the same
+        // Windows account. A missing or damaged cache must not hide any messages.
+        private static readonly byte[] NamesPurpose = Utf8.GetBytes("WhatsBackUp SMS names v1");
+
+        private Dictionary<string, string> ReadNames()
+        {
+            var names = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                using (var file = new FileStream(path + ".names", FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var input = new BinaryReader(file))
+                {
+                    if (file.Length < 1 || file.Length > SizeLimit) return names;
+                    var plain = ProtectedData.Unprotect(input.ReadBytes((int)file.Length), NamesPurpose, DataProtectionScope.CurrentUser);
+                    try
+                    {
+                        using (var data = new MemoryStream(plain, false))
+                        using (var reader = new BinaryReader(data, Utf8))
+                            while (data.Position < data.Length)
+                            {
+                                var key = reader.ReadString();
+                                names[key] = reader.ReadString();
+                            }
+                    }
+                    finally { Array.Clear(plain, 0, plain.Length); }
+                }
+            }
+            catch (Exception) { names.Clear(); }
+            return names;
+        }
+
+        private void Save(List<LocalSms> pending, DateTime? lastSync, Dictionary<string, string> names)
+        {
+            // Publish the new sync stamp and participant labels together. The
+            // desktop may refresh its conversation list as soon as the stamp changes.
+            var saved = SaveMessages(pending, lastSync);
+            if (names.Count == 0) { current = saved; return; }
+            var next = saved.Messages.Select(m => names.TryGetValue(m.Key, out var name)
+                ? new LocalSms(m.Key, m.Time, m.Direction, m.Address, m.Body, name) : m).ToArray();
+            current = new Snapshot(next, saved.LastSync, saved.ArchiveId);
+            names.Clear();
+            try
+            {
+                using (var data = new MemoryStream())
+                using (var writer = new BinaryWriter(data, Utf8))
+                {
+                    try
+                    {
+                        foreach (var sms in next)
+                        {
+                            if (sms.Name.Length == 0) continue;
+                            writer.Write(sms.Key);
+                            writer.Write(sms.Name);
+                            if (data.Length > SizeLimit) return;
+                        }
+                        var plain = data.ToArray();
+                        try
+                        {
+                            var encrypted = ProtectedData.Protect(plain, NamesPurpose, DataProtectionScope.CurrentUser);
+                            if (encrypted.Length <= SizeLimit) ReplaceFile(path + ".names", encrypted);
+                        }
+                        finally { Array.Clear(plain, 0, plain.Length); }
+                    }
+                    finally { Array.Clear(data.GetBuffer(), 0, (int)data.Length); }
+                }
+            }
+            catch (Exception) { /* The protected messages were already saved. */ }
+        }
+
+        private Snapshot SaveMessages(List<LocalSms> pending, DateTime? lastSync)
         {
             try
             {
@@ -306,8 +412,7 @@ namespace Keyphone
                     var stamp = ProtectedData.Protect(BitConverter.GetBytes(lastSync.Value.Ticks),
                         current.ArchiveId, DataProtectionScope.CurrentUser);
                     ReplaceFile(path + ".checked", stamp);
-                    current = new Snapshot(current.Messages, lastSync, current.ArchiveId);
-                    return;
+                    return new Snapshot(current.Messages, lastSync, current.ArchiveId);
                 }
                 var next = pending.Concat(current.Messages).OrderByDescending(m => m.Time, StringComparer.Ordinal).ToArray();
                 byte[] encrypted;
@@ -334,8 +439,8 @@ namespace Keyphone
                 if (encrypted.Length > SizeLimit) throw new SaveError();
                 var updated = new Snapshot(next, lastSync, ArchiveId(encrypted));
                 ReplaceFile(path, encrypted);
-                current = updated;
                 pending.Clear();
+                return updated;
             }
             catch (Exception) { throw new SaveError(); }
         }

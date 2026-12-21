@@ -20,6 +20,8 @@ namespace Keyphone
         public string Type { get; }
         public string Sender { get; }
         public string Recipient { get; }
+        public string SenderName { get; }
+        public string RecipientName { get; }
 
         internal MapItem(XmlReader xml)
         {
@@ -28,12 +30,15 @@ namespace Keyphone
             Type = xml.GetAttribute("type") ?? "";
             Sender = xml.GetAttribute("sender_addressing") ?? "";
             Recipient = xml.GetAttribute("recipient_addressing") ?? "";
+            SenderName = xml.GetAttribute("sender_name") ?? "";
+            RecipientName = xml.GetAttribute("recipient_name") ?? "";
         }
     }
 
     // Bluetooth MAP 1.4, sections 5.5, 5.6, 6.3 and 6.4. One session per sync.
-    // SETPATH always forbids creating a folder. No PUT or read-status operations.
-    internal sealed class MapClient : IDisposable
+    // SETPATH always forbids creating a folder. Only a separate, confirmed SMS
+    // submission session can PUT. Archive sessions remain read-only.
+    internal sealed partial class MapClient : IDisposable
     {
         private static readonly byte[] Target = {
             0xbb,0x58,0x2b,0x40,0x42,0x0c,0x11,0xdb,0xb0,0xde,8,0,0x20,0x0c,0x9a,0x66
@@ -48,6 +53,7 @@ namespace Keyphone
         private DataReader reader;
         private DataWriter writer;
         private byte[] connection;
+        private bool legacyListing;
         private int busy, disposed;
         private MapClient() { }
 
@@ -70,7 +76,7 @@ namespace Keyphone
             }
         }
 
-        private async Task ConnectAsync(string id, CancellationToken token)
+        private async Task ConnectAsync(string id, CancellationToken token, bool forUpload = false)
         {
             token.ThrowIfCancellationRequested();
             phone = await BluetoothDevice.FromIdAsync(id).AsTask(token).ConfigureAwait(false);
@@ -79,13 +85,29 @@ namespace Keyphone
             var result = await phone.GetRfcommServicesAsync(BluetoothCacheMode.Uncached)
                 .AsTask(token).ConfigureAwait(false);
             var messageServer = RfcommServiceId.FromShortId(0x1132).Uuid;
-            foreach (var candidate in result.Services)
+            var services = result.Services?.ToArray();
+            if (services == null) throw Disconnected();
+            try
             {
-                if (service == null && candidate.ServiceId.Uuid == messageServer)
+                if (result.Error != BluetoothError.Success) throw Disconnected();
+                foreach (var candidate in services)
+                {
+                    if (candidate.ServiceId.Uuid != messageServer) continue;
+                    if (forUpload)
+                    {
+                        uploadType = await BluetoothCheck.LiveUploadTypeAsync(candidate, token).ConfigureAwait(false);
+                        if (uploadType == null) continue;
+                    }
                     service = candidate;
-                else candidate.Dispose();
+                    break;
+                }
             }
-            if (service == null || result.Error != BluetoothError.Success)
+            finally
+            {
+                foreach (var candidate in services)
+                    if (candidate != service) candidate.Dispose();
+            }
+            if (service == null)
                 throw new IOException("The phone's Bluetooth message service is unavailable.");
 
             socket = new StreamSocket();
@@ -98,6 +120,7 @@ namespace Keyphone
                 Header(0x46, Target)), token).ConfigureAwait(false);
             if (response.Code != 0xa0 || response.Id == null || !response.ValidTarget) throw InvalidPacket();
             connection = response.Id;
+            maxPacket = response.MaxPacket;
             foreach (string path in new[] { "telecom", "msg" })
             {
                 var reply = await ExchangeAsync(Request(0x85, new byte[] { 2,0 }, connection,
@@ -121,12 +144,19 @@ namespace Keyphone
             CheckFolder(folder);
             if (offset < 0 || offset > 65535) throw new ArgumentOutOfRangeException(nameof(offset));
             if (limit < 1 || limit > 65535) throw new ArgumentOutOfRangeException(nameof(limit));
-            // MAP returns most recent first. Mask requests date, addresses and type only.
+            // MAP 5.5.4.4. Date, names, addresses and type. Older phones can
+            // reject the optional name fields, so remember that for this session.
             var parameters = new byte[] {
                 1,2,(byte)(limit >> 8),(byte)limit, 2,2,(byte)(offset >> 8),(byte)offset,
-                0x10,4,0,0,0,0x6a
+                0x10,4,0,0,0,(byte)(legacyListing ? 0x6a : 0x7e)
             };
-            var reply = await GetAsync(Listing, folder, parameters, false, token).ConfigureAwait(false);
+            var reply = await GetAsync(Listing, folder, parameters, false, token, !legacyListing).ConfigureAwait(false);
+            if (UnsupportedMask(reply.Code))
+            {
+                legacyListing = true;
+                parameters[parameters.Length - 1] = 0x6a;
+                reply = await GetAsync(Listing, folder, parameters, false, token).ConfigureAwait(false);
+            }
             if (reply.Body.Length == 0 && reply.Size == 0) return Array.Empty<MapItem>();
             try { return ParseListing(reply.Body, limit, token); }
             // An XML exception can include part of the message metadata in its text.
@@ -175,8 +205,11 @@ namespace Keyphone
             if (folder != "inbox" && folder != "sent") throw new ArgumentException("Choose inbox or sent.", nameof(folder));
         }
 
+        // Bad Request, Not Acceptable, Not Implemented. Never retry access denials.
+        private static bool UnsupportedMask(byte code) => code == 0xc0 || code == 0xc6 || code == 0xd1;
+
         private async Task<Reply> GetAsync(string type, string name, byte[] parameters,
-            bool countOnly, CancellationToken token)
+            bool countOnly, CancellationToken token, bool allowMaskFallback = false)
         {
             if (Interlocked.Exchange(ref busy, 1) != 0) throw new InvalidOperationException("Message request already active.");
             try
@@ -190,8 +223,9 @@ namespace Keyphone
                     var reply = new Reply { CountOnly = countOnly };
                     for (int part = 0; part < 4096; part++)
                     {
-                        await ExchangeAsync(packet, timeout.Token, reply, type == Message).ConfigureAwait(false);
-                        if (reply.Code == 0xa0 || reply.Code == NotFound) return reply;
+                        await ExchangeAsync(packet, timeout.Token, reply, type == Message,
+                            allowMaskFallback && part == 0).ConfigureAwait(false);
+                        if (reply.Code != 0x90) return reply;
                         packet = Request(0x83, connection);
                     }
                     throw InvalidPacket();
@@ -220,7 +254,7 @@ namespace Keyphone
         }
 
         private async Task<Reply> ExchangeAsync(byte[] request, CancellationToken token, Reply reply = null,
-            bool allowMissingMessage = false)
+            bool allowMissingMessage = false, bool allowMaskFallback = false)
         {
             token.ThrowIfCancellationRequested();
             writer.WriteBytes(request);
@@ -230,10 +264,11 @@ namespace Keyphone
             byte code = reader.ReadByte();
             int length = (reader.ReadByte() << 8) + reader.ReadByte() - 3;
             if (length < 0) throw InvalidPacket();
-            bool missing = allowMissingMessage && code == NotFound;
-            if (code != 0xa0 && code != 0x90 && !missing)
+            bool recoverable = (allowMissingMessage && code == NotFound) || (allowMaskFallback && UnsupportedMask(code))
+                || ((request[0] == 0x02 || request[0] == 0x82) && UploadRejected(code));
+            if (code != 0xa0 && code != 0x90 && !recoverable)
                 throw new IOException("The phone rejected the message request (0x" + code.ToString("X2") + ").");
-            // Consume the entire Not Found packet, including any diagnostic headers,
+            // Consume the entire error packet, including any diagnostic headers,
             // before reusing this stream. Never use a partial body from a previous packet.
             if (length > 0 && await reader.LoadAsync((uint)length).AsTask(token).ConfigureAwait(false) != length)
                 throw Disconnected();
@@ -241,7 +276,7 @@ namespace Keyphone
             if (length > 0) reader.ReadBytes(data);
             if (reply == null) reply = new Reply();
             reply.Code = code;
-            if (!missing) reply.Parse(data, request[0] == 0x80 ? 4 : 0);
+            if (!recoverable) reply.Parse(data, request[0] == 0x80 ? 4 : 0);
             return reply;
         }
 
@@ -253,12 +288,15 @@ namespace Keyphone
             public bool CountOnly, ValidTarget;
             public byte Code;
             public byte[] Id;
+            public int MaxPacket;
+            public string Handle;
             public int? Size;
             public readonly MemoryStream Body = new MemoryStream();
 
             public void Parse(byte[] data, int pos)
             {
                 if (data.Length < pos) throw InvalidPacket();
+                if (pos == 4) MaxPacket = (data[2] << 8) | data[3];
                 while (pos < data.Length)
                 {
                     byte id = data[pos++];
@@ -273,6 +311,13 @@ namespace Keyphone
                     if (length < 0 || pos + length > data.Length) throw InvalidPacket();
                     switch (id)
                     {
+                        case 0x01:
+                            // A successful PushMessage returns a NUL-terminated
+                            // 16-digit hexadecimal handle in the Name header.
+                            if (Handle == null && length == 34 && data[pos+32] == 0 && data[pos+33] == 0)
+                                Handle = Encoding.BigEndianUnicode.GetString(data, pos, 32);
+                            else Handle = "";
+                            break;
                         case 0xcb:
                             Id = new byte[] { id, data[pos], data[pos+1], data[pos+2], data[pos+3] };
                             break;

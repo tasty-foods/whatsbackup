@@ -83,8 +83,7 @@ const KeyphonePhotos = (() => {
   return { watch };
 })();
 
-// Only the Windows preload has access to the private phone commands. SMS
-// search and file lists never go through the archive server or global search.
+// The Windows preload keeps the private archive off the web server.
 (() => {
   if (typeof window.desktop?.keyphone !== 'function') return;
   const root = document.getElementById('view-keyphone');
@@ -133,6 +132,9 @@ const KeyphonePhotos = (() => {
     action('usbscan').hidden = !state.usb || !['done','partial','error'].includes(usb.status);
     notify(action('sync'), state.working ? 'Cancel backup' : 'Back up SMS');
     notify(byId('sms-last'), state.lastSync ? 'Last backup ' + time(state.lastSync) : '');
+    notify(byId('sms-capability'), !state.paired ? '' : state.smsUpload === true ?
+      'Open Conversations to read or send SMS through this phone.' : state.smsUpload === false ?
+      'This phone does not advertise SMS sending over Bluetooth.' : 'Open Conversations to read saved texts.');
     notify(byId('sms-state'), state.working ? (state.progress ? 'Saving texts… ' + count(state.progress) : 'Connecting to your KP1…') :
       (state.result || '') + (state.failed && state.automatic ? ' Retrying automatically.' : ''));
     byId('sms-state').classList.toggle('kp-failed', !!state.failed);
@@ -143,8 +145,7 @@ const KeyphonePhotos = (() => {
     byId('library').hidden = page !== 'overview';
     disable();
     if (old && page !== 'overview' && old[page] !== state[page] && !offset && !query.value) {
-      if (!byId('results').querySelector('details[open]')) list();
-      else notify(byId('results-status'), 'New items saved. Reopen this list to see them.');
+      list();
     }
   }
 
@@ -198,16 +199,6 @@ const KeyphonePhotos = (() => {
     node.textContent = value;
     return node;
   }
-  function sms(item) {
-    const details = document.createElement('details');
-    const summary = document.createElement('summary');
-    const address = part('bdi', (item.Direction === 'sent' ? 'To ' : 'From ') + (item.Address || 'Unknown number') + ' ');
-    summary.append(address, part('time', time(item.Time)));
-    const body = part('p', item.Body);
-    body.dir = 'auto';
-    details.append(summary, body);
-    return details;
-  }
   function file(item) {
     const row = document.createElement('article');
     const label = part('bdi', item.name);
@@ -224,11 +215,10 @@ const KeyphonePhotos = (() => {
     try {
       const items = await send(page, { query: search, offset });
       if (ticket !== request) return;
-      const rows = items.slice(0, 50).map(page === 'messages' ? sms : file);
-      const empty = search ? 'No matches. Try another search.' : page === 'messages' ?
-        'No texts saved yet. Choose Back up SMS on the Backup tab.' :
+      const rows = items.slice(0, 50).map(file);
+      const empty = search ? 'No matches. Try another search.' :
         'No files saved yet. Connect your phone by USB or send a file over Bluetooth.';
-      notify(byId('results-status'), rows.length ? (page === 'messages' ? 'Choose a text to read it.' : 'Open the USB or Bluetooth folder to use these files.') : empty);
+      notify(byId('results-status'), rows.length ? 'Open the USB or Bluetooth folder to use these files.' : empty);
       byId('results').replaceChildren(...rows);
       byId('pager').hidden = !offset && items.length <= 50;
       byId('prev').disabled = offset === 0;
@@ -259,7 +249,7 @@ const KeyphonePhotos = (() => {
       button.setAttribute('aria-pressed', String(on));
     }
     if (privatePage) {
-      query.placeholder = page === 'messages' ? 'Search texts or numbers' : 'Search file names';
+      query.placeholder = 'Search file names';
       query.setAttribute('aria-label', query.placeholder);
       list();
       if (focus) query.focus();
@@ -296,6 +286,7 @@ const KeyphonePhotos = (() => {
   byId('prev').onclick = () => move(-50);
   byId('next').onclick = () => move(50);
   byId('library').onclick = () => window.openKeyphoneLibrary();
+  byId('messages').onclick = () => Convo.showSms();
   document.addEventListener('keydown', event => {
     if (!active || page === 'overview' || event.key !== 'Escape' || document.querySelector('[aria-modal="true"]:not(.hidden)')) return;
     event.preventDefault();

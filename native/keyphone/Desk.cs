@@ -20,6 +20,7 @@ namespace Keyphone
         private static readonly string Enabled = Path.Combine(Home, "automatic");
         private static readonly string PhotoSharing = Path.Combine(Home, "whatsbackup-photos");
         private readonly SmsArchive archive = new SmsArchive(Home);
+        private readonly SmsSubmission submission = new SmsSubmission(MapClient.SendSmsAsync);
         private readonly object gate = new object();
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly SemaphoreSlim setup = new SemaphoreSlim(1);
@@ -28,6 +29,7 @@ namespace Keyphone
         private PushReceiver receiver;
         private string device, result = "", transfer = "";
         private bool automatic, working, scheduledJob, failed, receiving, disposed;
+        private bool? smsUpload;
         private DateTime? lastAttempt;
         private int progress;
         private CancellationTokenSource sync;
@@ -41,6 +43,15 @@ namespace Keyphone
             automatic = device != null && File.Exists(Enabled);
             timer = new Timer(_ => StartBackup(true), null, automatic ? 2000 : Timeout.Infinite, 120000);
             usb = new UsbBackup(Home);
+            if (device != null) _ = RefreshSmsUploadAsync(device);
+        }
+
+        // Report advertised support, independently of whether a backup succeeds.
+        // MapClient refreshes Windows' service discovery during normal backups.
+        private async Task RefreshSmsUploadAsync(string id)
+        {
+            var advertised = await BluetoothCheck.CachedSmsUploadAsync(id);
+            lock (gate) if (!disposed && device == id) smsUpload = advertised;
         }
 
         // Enroll only the unique, already paired KP1. Keep the original Windows
@@ -59,6 +70,7 @@ namespace Keyphone
                 using (var output = new FileStream(DevicePath, FileMode.CreateNew, FileAccess.Write))
                     output.Write(bytes, 0, bytes.Length);
                 lock (gate) device = phones[0].Id;
+                _ = RefreshSmsUploadAsync(phones[0].Id);
             }
             finally { setup.Release(); }
         }
@@ -67,7 +79,7 @@ namespace Keyphone
         {
             lock (gate)
             {
-                if (working || disposed || device == null || (scheduled && !automatic)) return;
+                if (working || submission.Sending || disposed || device == null || (scheduled && !automatic)) return;
                 working = true;
                 scheduledJob = scheduled;
                 failed = false;
@@ -81,6 +93,7 @@ namespace Keyphone
                     try
                     {
                         int added = await archive.SyncAsync(device, token, n => { lock (gate) progress = n; });
+                        _ = RefreshSmsUploadAsync(device);
                         lock (gate) result = added == 0 ? "No new texts." : added == 1 ? "1 new text saved." : added + " new texts saved.";
                     }
                     catch (OperationCanceledException) { lock (gate) result = "Backup stopped. Saved texts are still available."; }
@@ -191,7 +204,7 @@ namespace Keyphone
             var fileCount = bluetoothFiles + SavedFiles(UsbFiles, true).Count();
             var usbStatus = usb.Snapshot();
             lock (gate) return new {
-                paired = device != null, automatic, working, result, failed, progress,
+                paired = device != null, automatic, working, result, failed, progress, smsUpload, sending = submission.Sending,
                 lastAttempt = lastAttempt?.ToString("o"), lastSync = archive.LastSyncUtc?.ToString("o"),
                 messages = archive.Count, files = fileCount, bluetoothFiles, receiving, transfer, pc = Environment.MachineName,
                 usb = usb.Enabled, usbStatus, whatsbackup = PhotosShared()
@@ -219,6 +232,16 @@ namespace Keyphone
                     case "usbscan": usb.Rescan(); break;
                     case "whatsbackup": SetPhotoSharing(input.enabled.Value); break;
                     case "messages": return archive.Search(input.query, input.offset, 51);
+                    case "sendSms":
+                        // Take the same lock as the backup timer through the synchronous
+                        // reservation. Never queue or retry a confirmed carrier message.
+                        Task<object> attempt;
+                        lock (gate)
+                        {
+                            if (disposed) return new { error = "Keyphone is closing." };
+                            attempt = submission.SubmitAsync(input, device, smsUpload, working, lifetime.Token);
+                        }
+                        return await attempt.ConfigureAwait(false);
                     case "files":
                         var library = Library().Where(f => f.Name.IndexOf(input.query ?? "", StringComparison.OrdinalIgnoreCase) >= 0)
                             .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.FullName, StringComparer.OrdinalIgnoreCase);
@@ -246,6 +269,7 @@ namespace Keyphone
                 }
                 return State();
             }
+            catch when (path == "sendSms") { return SmsSubmission.Uncertain(); }
             catch (InvalidOperationException ex) when (path == "receive" || path == "enroll") { return new { error = ex.Message }; }
             catch (InvalidOperationException ex) when (path == "usb" && ex.Message.StartsWith("Connect just your KP1")) { return new { error = ex.Message }; }
             catch when (path.StartsWith("usb", StringComparison.Ordinal)) { return new { error = "Check your KP1’s USB connection and local storage, then try again." }; }
