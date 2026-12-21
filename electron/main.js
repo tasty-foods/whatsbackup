@@ -66,6 +66,8 @@ let suspended = false;      // engine deliberately stopped (migration) — don't
 let serverPort = null;
 let engineHasStarted = false;
 let dashboardRequested = false;
+let dashboardReady = Promise.resolve();
+let notificationTarget = null;
 let lastHealthy = true;
 let restartTimer = null;    // pending crash-restart backoff timer, so it can be cancelled
 let portConflict = false;   // engine can't bind the port — surface the dialog only once
@@ -250,6 +252,10 @@ function startEngine() {
     if(msg.type==='gmail-vault'||msg.type==='googlephotos-vault') {
       const type=msg.type,field=type==='gmail-vault'?'gmailTokensEnc':'googlePhotosTokensEnc';
       require('./gmail-vault').createVault({settings,safeStorage,field})(msg.action,msg.tokens).then(result=>{try{child?.postMessage({type:type+'-done',id:msg.id,...result});}catch(_){}}).catch(()=>{try{child?.postMessage({type:type+'-done',id:msg.id,ok:false,error:'Secure Google credential storage failed.'});}catch(_){}});
+      return;
+    }
+    if (msg.type === 'archive-activity') {
+      if (child === owner && !quitting) activity(msg.counts);
       return;
     }
     if (msg.type === 'listening') {
@@ -500,7 +506,7 @@ function engineListening(port) {
   // A window left open across a port change still points at the old address,
   // where nothing answers any more. Bring it along.
   if (win && !win.isDestroyed() && originOf(win.webContents.getURL()) !== dashboardOrigin) {
-    win.loadURL(dashboardUrl).catch(error => console.warn('[dashboard]', error.message));
+    dashboardReady = win.loadURL(dashboardUrl).catch(error => console.warn('[dashboard]', error.message));
   }
   // A hidden launch and an engine restart can both run without a dashboard.
   if (showOnLaunch || dashboardRequested) openWindow();
@@ -550,6 +556,7 @@ function openWindow() {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
+    if (notificationTarget) deliverNotification(win);
     return;
   }
   if (!serverPort) { dashboardRequested = true; return; }
@@ -562,7 +569,7 @@ function openWindow() {
   const w = win = new BrowserWindow({
     width: 1280, height: 860, ...bounds, minWidth: 900, minHeight: 600,
     show: false,
-    backgroundColor: '#f7f8f5',
+    backgroundColor: settings.read().uiTheme === 'light' ? '#f7f8f5' : '#0b0f0e',
     title: APP_NAME,
     icon: icon('app.ico'),
     autoHideMenuBar: true,
@@ -595,12 +602,13 @@ function openWindow() {
     if (maximized) w.maximize();
     w.show();
   });
-  w.loadURL(url).then(async () => {
+  dashboardReady = w.loadURL(url).then(async () => {
     if (snapshot && !w.isDestroyed() && w.webContents.getURL() === url) {
       await w.webContents.executeJavaScript(`window.DashboardResume?.restore(${JSON.stringify(snapshot)})`);
       if (dashboardSession === snapshot) dashboardSession = null;
     }
   }).catch(error => { if (!w.isDestroyed()) console.warn('[dashboard]', error.message); });
+  if (notificationTarget) deliverNotification(w);
 
   // Links to anywhere else open in the real browser, never in this window.
   w.webContents.setWindowOpenHandler(({ url }) => { openExternally(url); return { action: 'deny' }; });
@@ -816,13 +824,36 @@ function notifyOnce(key, title, body) {
   new Notification({ title, body, icon: icon('app.ico') }).show();
 }
 
-function notify(title, body, force) {
+const activity = require(path.join(__dirname, 'activity.js')).createActivity({
+  read: () => settings.read(),
+  schedule: setTimeout, cancel: clearTimeout,
+  background: () => !quitting && (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()),
+  show: (title, body, target) => notify(title, body, true, target),
+});
+
+// Opening a notification from the tray may recreate a retired window. Wait
+// until the saved view has finished restoring, or it can replace the action.
+async function deliverNotification(w) {
+  await dashboardReady;
+  if (!notificationTarget || quitting || w !== win || w.isDestroyed()) return;
+  const target = notificationTarget;
+  notificationTarget = null;
+  if (!dashboardOrigin || originOf(w.webContents.getURL()) !== dashboardOrigin) return;
+  try { w.webContents.send('wb:notification', target); } catch (_) {}
+}
+
+function notify(title, body, force, target) {
   // `force` bypasses the notifyOnProblem setting - an update being ready is
   // not a problem, and switching problem alerts off shouldn't hide it.
   if ((!force && !settings.read().notifyOnProblem) || !Notification.isSupported()) return;
-  const n = new Notification({ title, body, icon: icon('app.ico') });
-  n.on('click', () => openWindow());
-  n.show();
+  try {
+    const n = new Notification({ title, body, icon: icon('app.ico') });
+    n.on('click', () => {
+      notificationTarget = target || null;
+      openWindow();
+    });
+    n.show();
+  } catch (_) { shellLog('warn', 'Windows notifications are unavailable.'); }
 }
 
 // ---------- telling the owner ----------
@@ -841,8 +872,7 @@ function alertText(key) {
     return ['WhatsApp is not connected', `Nothing has been saved for ${minutes} minutes. Open the app to check the connection.`];
   }
   if (key === 'storage') {
-    const reason = String(lastStorageError || '').trim().replace(/[.\s]+$/, '');
-    return ['new files cannot be saved', (reason ? reason + '. ' : '') + 'Free up disk space or check the media folder.'];
+    return ['new files cannot be saved', 'Free up disk space or check the media folder.'];
   }
   if (key === 'capture-broken') return ['capture may be broken', `${lastFailures || 'Several'} downloads failed in a row. WhatsApp may have changed - check for an update.`];
   if (key === 'engine-failing') return ['capture cannot start', 'The capture engine stopped several times in a row. Right-click the tray icon to try again or to open the logs.'];
@@ -853,7 +883,7 @@ function raiseAlert(key) {
   for (const [other, shown] of alerts) if (other !== key) shown.over = true;
   if (!key) return false;
   const text = alertText(key);
-  if (!text) return false;
+  if (!text || !settings.read().notifyOnProblem) return false;
   const now = Date.now(), shown = alerts.get(key);
   if (shown) {
     const wait = !shown.over ? ALERT_REPEAT_MS : key === 'relink' ? 0 : ALERT_QUIET_MS;
@@ -863,7 +893,8 @@ function raiseAlert(key) {
   const w = win;
   if (w && !w.isDestroyed() && w.isVisible() && typeof w.isFocused === 'function' && w.isFocused()) return false;
   alerts.set(key, { at: now, over: false });
-  notify(`${APP_NAME}: ${text[0]}`, text[1]);
+  const target = key === 'storage' ? 'storage' : ['relink', 'link-down'].includes(key) ? 'connection' : null;
+  notify(`${APP_NAME}: ${text[0]}`, text[1], false, target);
   return true;
 }
 
@@ -964,7 +995,7 @@ const updates = require('./updates').createUpdates({
   current: app.getVersion(),
   logger: updateLogger,
   // Said again once a day while it waits: one toast is easily missed in the tray.
-  notify: version => { if (!updateBlocked()) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', true); },
+  notify: version => { if (!updateBlocked() && settings.read().notifyUpdates !== false) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', true); },
   // The health loop stops itself once quitting is set, so it is started again too.
   onInstallError: () => { quitting = false; suspended = false; keyphone.start(); startEngine(); watchHealth(); },
   // The tray shows a waiting update and offers to install it.
@@ -1058,7 +1089,7 @@ function registerIpc() {
   });
   handle('wb:pcloudLinks', (event, action, input) => {
     requireDashboard(event);
-    if (!['state', 'connect', 'disconnect', 'cancel', 'create', 'setup'].includes(action) ||
+    if (!['state', 'check', 'connect', 'disconnect', 'cancel', 'create', 'setup'].includes(action) ||
         !trustedSender(event) || !win.isVisible() || !win.isFocused() || quitting)
       return { error: 'Open the desktop app to manage pCloud links.' };
     if (action === 'setup') return shell.openExternal('https://docs.pcloud.com/my_apps/').then(() => ({ ok: true }));

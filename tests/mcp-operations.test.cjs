@@ -182,9 +182,11 @@ test('operations round-trip through the actual dashboard on an isolated profile 
   assert.deepEqual(phone.configure.mock.calls[0].arguments, [true]);
   await assert.rejects(call('run_backup', { target: 'conversations' }, ctx), /Enable/);
   assert.equal((await call('backup_status', { verify: true }, ctx)).coverage.configured, false);
-  const prefs = await call('update_preferences', { uiTheme: 'dark' }, ctx);
-  assert.doesNotMatch(JSON.stringify(prefs), /SECRET/);
-  assert.equal(settings.read().uiTheme, 'dark');
+  for (const uiTheme of ['light', 'system', 'amethyst', 'cobalt', 'copper', 'dark']) {
+    const prefs = await call('update_preferences', { uiTheme }, ctx);
+    assert.doesNotMatch(JSON.stringify(prefs), /SECRET/);
+    assert.equal(settings.read().uiTheme, uiTheme);
+  }
   assert.equal(settings.read().gmailClientId, 'SECRET');
   const repair = await call('archive_maintenance', { task: 'refile_sent', action: 'preview' }, ctx);
   assert.equal(repair.dryRun, true);

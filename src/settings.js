@@ -10,7 +10,7 @@ const FILE = path.join(paths.DATA_DIR, 'settings.json');
 const DEFAULTS = {
   // Dashboard
   port: 8788,
-  uiTheme: 'system',
+  uiTheme: 'dark',
   uiLayout: 'grid',
   uiDensity: 'comfortable',
   uiStartView: 'search',     // Ask anything; 'overview' is Home
@@ -56,6 +56,7 @@ const DEFAULTS = {
   startMinimized: false,
   closeToTray: true,
   notifyOnProblem: true,
+  notifyArrivals: true, notifyMessages: true, notifyBackups: true, notifySources: true, notifyTasks: true, notifyUpdates: true, notifyStatus: true,
   autoUpdate: true,
 
   // AI sorting. Off until the user turns it on and accepts the notice.
@@ -224,6 +225,7 @@ function finish(stored, existed) {
   if (s.cloudLayout === 'source-date' && !s.cloudLayoutChosen) s.cloudLayout = 'content';
   // The app now opens on Ask anything. Home was the default every install
   // saved, so it is replaced once; a start view chosen since then is kept.
+  if (s.uiTheme === 'system' && !s.uiThemeChosen) s.uiTheme = 'dark';
   if (s.uiStartView === 'overview' && !s.uiStartViewChosen) s.uiStartView = 'search';
   // Someone already running the pre-desktop version has a settings file but no
   // setupComplete flag - they've long since linked, so don't send them through
@@ -281,6 +283,7 @@ function write(patch) {
   }
   const next = { ...base, ...patch };
   if (Object.hasOwn(patch, 'cloudLayout')) next.cloudLayoutChosen = true;
+  if (Object.hasOwn(patch, 'uiTheme')) next.uiThemeChosen = true;
   if (Object.hasOwn(patch, 'uiStartView')) next.uiStartViewChosen = true;
   atomicWrite(next);
   lastGood = next;

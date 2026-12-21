@@ -251,10 +251,10 @@ test('the page has every part the Ask anything script reaches for, and opens wit
   assert.ok(!/Search (&amp;|&) ask/.test(html));
   assert.equal(html.split('data-v="search"').length - 1, 1);
   // The box takes any language and any direction of writing.
-  const box = /<input[^>]*id="find-q"[^>]*>/.exec(html)[0];
+  const box = /<textarea[^>]*id="find-q"[^>]*>/.exec(html)[0];
   assert.match(box, /dir="auto"/);
   assert.match(box, /maxlength="500"/);
-  assert.match(box, /type="search"/);
+  assert.match(box, /role="searchbox"/);
   assert.match(/<form[^>]*id="find-form"[^>]*>/.exec(html)[0], /role="search"/);
   // Results and status are announced; the microphone says what it is.
   assert.match(/<[a-z]+[^>]*id="find-status"[^>]*>/.exec(html)[0], /aria-live="polite"/);

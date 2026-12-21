@@ -192,7 +192,7 @@ function createLinks({ home, safeStorage, shell, settings, get, fetchImpl = fetc
     check(account, 'Connect your pCloud account first.');
     return async (method, fields) => {
       const response = await fetchImpl('https://' + account.hostname + '/' + method, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000),
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(method === 'userinfo' ? 7000 : 60000),
         headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams(fields).toString(),
       });
@@ -202,7 +202,7 @@ function createLinks({ home, safeStorage, shell, settings, get, fetchImpl = fetc
       check(reply.result !== 2026, 'You can only share files that you own in pCloud.');
       check(reply.result !== 2009 && reply.result !== 2002, unavailable);
       check(response.ok && reply.result === 0, 'pCloud could not complete the request. Check your account and link settings.');
-      if (method !== 'checksumfile') {
+      if (method === 'getfilepublink' || method === 'getfilelink') {
         const value = method === 'getfilepublink' ? reply.link : reply.path;
         const decoded = decodeURIComponent(String(value));
         check(!decoded.includes(account.token) && !/[?&#](?:access_token|auth|token|linkpassword|password)=/i.test(decoded),
@@ -274,6 +274,14 @@ function createLinks({ home, safeStorage, shell, settings, get, fetchImpl = fetc
         return state();
       }
       return await exclusive(action, async signal => {
+        // A mounted folder and a saved credential are independent. Check the
+        // account on demand, and keep the userinfo reply inside this process.
+        if (action === 'check') {
+          if (!read()) return { connected: false, verified: false };
+          const info = await session()('userinfo', {});
+          check(Number.isSafeInteger(info.userid) && info.userid > 0, 'Could not verify the pCloud account.');
+          return { connected: true, verified: true };
+        }
         if (action === 'create') return create(input, links);
         if (action === 'disconnect') fs.rmSync(file, { force: true });
         else if (action === 'connect') {

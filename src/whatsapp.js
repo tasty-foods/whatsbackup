@@ -1125,6 +1125,7 @@ async function runBackfill(limitPerChat) {
   backfill.running = false;
   backfillCancel = false;
   backfill.finishedAt = Date.now();
+  if (!backfill.cancelled && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report(backfill.error ? 'issueImport' : 'import');
   // Kept in settings rather than memory: "last synced" is the first thing
   // looked at after a restart, which is exactly when memory is empty.
   try { settings.write({ lastImportAt: backfill.finishedAt }); } catch (_) {}

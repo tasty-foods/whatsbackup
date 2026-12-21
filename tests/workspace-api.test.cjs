@@ -5,6 +5,35 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
+test('workspace switches palettes while keeping the dark base and following system changes on request', async () => {
+  const source = fs.readFileSync(path.join(__dirname,'../public/workspace.js'),'utf8');
+  const definitions = source.slice(source.indexOf('const defaults ='), source.indexOf('function setLibrary('));
+  const root = { dataset: {} }, selector = {}, device = { matches: false };
+  let cached;
+  const workspace = vm.runInNewContext(definitions + '\n({ applyPreferences, savePreferences })', {
+    document: { documentElement: root, querySelectorAll: () => [], getElementById: id => id === 'set-uiTheme' ? selector : null },
+    localStorage: { setItem: (_, value) => { cached = JSON.parse(value); } },
+    matchMedia: () => device,
+    requestJson: async (url, options) => {
+      assert.equal(url, '/api/settings');
+      return { settings: JSON.parse(options.body) };
+    },
+  });
+  workspace.applyPreferences({});
+  assert.equal(root.dataset.palette, 'dark');
+  for (const uiTheme of ['amethyst','cobalt','copper','light','system','dark']) {
+    assert.equal(await workspace.savePreferences({ uiTheme }), true);
+    assert.equal(selector.value, uiTheme);
+    assert.equal(cached.uiTheme, uiTheme);
+    for (const dark of [true,false]) {
+      device.matches = dark;
+      workspace.applyPreferences(cached);
+      assert.equal(root.dataset.palette, uiTheme);
+      assert.equal(root.dataset.theme, uiTheme === 'light' || (uiTheme === 'system' && !dark) ? 'light' : 'dark');
+    }
+  }
+});
+
 test('workspace preferences persist, reject invalid options, and keep capture settings and secrets intact', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'whatsbackup-workspace-api-'));
   t.after(() => {
@@ -54,6 +83,17 @@ test('workspace preferences persist, reject invalid options, and keep capture se
   assert.equal(invalid.settings.uiTheme,'dark');
   assert.equal((await post({uiTheme:'light'},'https://other.example')).status,403);
   assert.equal(settings.read().uiTheme,'dark');
+  const select = fs.readFileSync(path.join(cfg.PUBLIC_DIR,'index.html'),'utf8').match(/<select id="set-uiTheme"[^>]*>(.*?)<\/select>/s)[1];
+  const themes = [...select.matchAll(/<option value="(\w+)">/g)].map(match => match[1]);
+  assert.deepEqual(themes, ['dark','amethyst','cobalt','copper','light','system']);
+  for (const uiTheme of themes) {
+    const saved = await (await post({uiTheme})).json();
+    assert.deepEqual(saved.rejected,[]);
+    assert.equal(saved.settings.uiTheme,uiTheme);
+    assert.equal(settings.read().uiTheme,uiTheme);
+  }
+  await post({uiDensity:'comfortable'});
+  assert.equal(settings.read().uiTheme,'system','choosing Match system survives unrelated edits');
   const modelList=await fetch(base+'/api/ai/models?provider=openai&refresh=1&apiKey=do-not-use&baseUrl=https://outside.example');
   assert.equal(modelList.headers.get('cache-control'),'no-store');assert.equal((await modelList.json()).models[0].id,'gpt-6-luna');assert.deepEqual(Object.keys(modelCalls[0]).sort(),['force','provider']);assert.equal(modelCalls[0].force,true);
   const modelPrefs=await(await post({aiOpenaiApiMode:'responses',aiOpenaiReasoningEffort:'low',aiModel:'ft:gpt-4.1-mini:org:label:id'})).json();

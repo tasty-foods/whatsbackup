@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const release = require('../package.json').version;
 const script = fs.readFileSync('docs/assets/site.js','utf8');
 const base = 'https://github.com/tasty-foods/whatsbackup/releases/';
 function run(release, opts={}) {
@@ -27,20 +28,36 @@ test('website shows the same published release and installer without JavaScript'
   const home = fs.readFileSync('docs/index.html','utf8');
   const download = fs.readFileSync('docs/download.html','utf8');
   const guide = fs.readFileSync('docs/llms.txt','utf8');
-  const release = '2.10.0';
-  assert.deepEqual([...home.matchAll(/<span data-version>([^<]+)</g)].map(m=>m[1]),[release,release]);
+  const versions = [...home.matchAll(/<span data-version>([^<]+)</g)].map(m=>m[1]);
+  assert.ok(versions.length, 'The home page needs a version without JavaScript');
+  for (const version of versions) assert.equal(version,release);
   assert.ok(download.includes('<span data-version>'+release+'</span>'));
+  assert.ok(download.includes('<h2>In version '+release+'</h2>'));
   assert.ok(download.includes('data-download href="'+base+'download/v'+release+'/WhatsBackUp-Setup-'+release+'.exe"'));
   assert.ok(download.includes('data-release href="'+base+'tag/v'+release+'"'));
   assert.ok(guide.includes('Version covered here: '+release));
 });
-test('a stale GitHub response cannot downgrade the published 2.10.0 installer to 2.9.0',async()=>{
-  const old = 'WhatsBackUp-Setup-2.9.0.exe';
-  const x = run({tag_name:'v2.9.0',assets:[{name:old,browser_download_url:base+'download/v2.9.0/'+old,size:1048576}]},{published:'2.10.0'});
+test('the download page links to archive search help and Windows alert controls',()=>{
+  const download = fs.readFileSync('docs/download.html','utf8');
+  const faq = fs.readFileSync('docs/faq.html','utf8');
+  const privacy = fs.readFileSync('docs/privacy.html','utf8');
+  for (const topic of ['ask-ai','themes','notifications']) {
+    assert.ok(download.includes('href="/faq.html#'+topic+'"'));
+    assert.ok(faq.includes('<details id="'+topic+'">'));
+  }
+  assert.match(download,/src="\/assets\/desktop-search\.webp" width="1440" height="900" alt="[^"]+"/);
+  assert.match(faq,/Check more pictures/);
+  assert.match(faq,/Trace SVG/);
+  assert.match(privacy,/up to eight resized previews per batch/);
+  assert.match(privacy,/512 pixels/);
+});
+test('a stale GitHub response cannot downgrade the published installer',async()=>{
+  const old = 'WhatsBackUp-Setup-2.10.0.exe';
+  const x = run({tag_name:'v2.10.0',assets:[{name:old,browser_download_url:base+'download/v2.10.0/'+old,size:1048576}]},{published:release});
   await flush();
-  assert.equal(x.version.textContent,'2.10.0');
-  assert.equal(x.download.href,base+'download/v2.10.0/WhatsBackUp-Setup-2.10.0.exe');
-  assert.equal(x.notes.href,base+'tag/v2.10.0');
+  assert.equal(x.version.textContent,release);
+  assert.equal(x.download.href,base+'download/v'+release+'/WhatsBackUp-Setup-'+release+'.exe');
+  assert.equal(x.notes.href,base+'tag/v'+release);
   assert.equal(x.size.hidden,true);
 });
 test('site links open existing pages and help topics',()=>{
@@ -102,4 +119,19 @@ test('untrusted installer URLs, prereleases and missing assets retain the fallba
   for(const rel of [{tag_name:'v1.4.2',assets:[{name:'WhatsBackUp-Setup-1.4.2.exe',browser_download_url:'https://example.com/fake.exe'}]},{tag_name:'v1.4.2',prerelease:true,assets:[]},{tag_name:'v1.4.2',assets:[]}]) {
     const x=run(rel);await flush(); assert.equal(x.version.textContent,'1.4.1'); assert.match(x.download.href,/v1\.4\.1\//);
   }
+});
+
+test('the five website previews match desktop colour options and have real screenshots',()=>{
+  const app = fs.readFileSync('public/index.html','utf8');
+  const home = fs.readFileSync('docs/index.html','utf8');
+  const options = app.match(/<select[^>]*id="set-uiTheme"[^>]*>([\s\S]*?)<\/select>/)[1];
+  const previews = [...home.matchAll(/<button data-colour="(\w+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)];
+  assert.equal(previews.length,5);
+  for(const [,colour,pressed,label] of previews){
+    assert.ok(options.includes('>'+label+'</option>'),label);
+    assert.equal(pressed,colour==='emerald'?'true':'false');
+    const suffix=colour==='emerald'?'':'-'+colour;
+    assert.equal(fs.readFileSync('docs/assets/desktop-search'+suffix+'.webp').toString('ascii',8,12),'WEBP');
+  }
+  assert.match(home,/Sample archive/);
 });

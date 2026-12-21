@@ -38,6 +38,11 @@ const STOP = set(`
 
 // "not", "without" and their relatives: the word after them is to be left out.
 const NEGATE = set('not no without excluding exclude except zonder geen niet behalve sans sauf ohne kein keine ausser sin excepto בלי ללא חוץ נישט ניט');
+// A brand asset is different from a chat about it. Keep its proper name
+// searchable even when somebody has used the same name for a conversation.
+const LOGO = set('logo logos logotype logotypes logotipo logotipos wordmark beeldmerk firmenlogo לוגו הלוגו לאגא לאגו לאָגאָ شعار логотип ロゴ');
+const ISOLATE = set('only just alone isolated isolate extract extracted cutout enkel alleen uitsluitend los vrijstaand seulement uniquement seul isole nur alleine freigestellt solo solamente aislado רק בלבד אליין נאר בלויז فقط');
+const ASSET_WORDS = set('transparent transparency standalone background remove cropped crop download copy png svg vector transparant doorzichtig achtergrond transparenten fond transparentes hintergrund fondo שקוף תן תביא תוציא גיב ברענג געב dame donne moi gib mir');
 
 // A question, by its first word.
 const QUESTION = set(`
@@ -136,4 +141,4 @@ const SPAN_UNIT = table({
   month: 'month, months, maand, maanden, monat, monate, monaten, mois, mes, meses, חודש, חודשים, חדשים',
 });
 
-module.exports = { STOP, NEGATE, QUESTION, KIND, DOC_TYPE_WORD, docTypeWords, MONTH, MONTH_UNSURE, MONTH_LEAD, TIME, SORT, DIRECTION, PERSON_LEAD, SPAN_LEAD, SPAN_UNIT };
+module.exports = { STOP, NEGATE, QUESTION, KIND, DOC_TYPE_WORD, docTypeWords, MONTH, MONTH_UNSURE, MONTH_LEAD, TIME, SORT, DIRECTION, PERSON_LEAD, SPAN_LEAD, SPAN_UNIT, LOGO, ISOLATE, ASSET_WORDS };

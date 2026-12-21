@@ -88,15 +88,74 @@
   const aiWanted = () => prefs.ai && (!info || aiReady());
   function setStatus(text, bad) { statusEl.textContent = text || ''; statusEl.classList.toggle('is-bad', !!bad); }
   const busy = (on) => form.classList.toggle('is-busy', !!on);
-  const boxChanged = () => clearButton.classList.toggle('hidden', !box.value);
+  const desk=window.ArchiveDesk;
+  function boxChanged() {
+    box.placeholder='What would you like to find or do?';
+    clearButton.classList.toggle('hidden', !box.value);
+    box.style.height='auto';
+    box.style.height=Math.min(124,Math.max(44,box.scrollHeight))+'px';
+  }
+  function displayDesk(s) {
+    if (s !== state) return;
+    desk.show(s,{
+      deep: offset=>search(s.query,{full:true,deep:true,offset}),
+      more: offset=>compare(s.similar,offset),
+      select: id=>{s.chosen=id;displayDesk(s);},
+    });
+  }
+  async function compare(file,offset=0) {
+    if (!file) return;
+    if (file.size>10*1024*1024) { setStatus('Choose a picture smaller than 10 MB.',true); return; }
+    clearTimeout(typing);
+    if (hearing) stopHearing(false);
+    live?.abort();
+    const mine=++seq, stop=live=new AbortController();
+    const before=offset?state:null;
+    busy(true);
+    setStatus('Comparing pictures on this PC…');
+    if (!offset) {
+      box.value=''; boxChanged(); clearButton.classList.remove('hidden');
+      box.placeholder='Looking for pictures like '+file.name;
+      tab='all'; order=''; desk.reset();
+      startEl.classList.add('hidden'); outEl.classList.add('hidden');
+    }
+    try {
+      const res=await fetch('/api/find/similar?offset='+offset,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file,signal:stop.signal});
+      const page=await res.json();
+      if (mine!==seq) return;
+      if (!res.ok) throw Error(page.error||'Could not compare this picture.');
+      const combined=new Map([...(before?.matches||[]),...page.items].map(it=>[it.id,it]));
+      const matches=[...combined.values()].sort((a,b)=>b.similarity-a.similarity).slice(0,20);
+      const checked=page.checked+(before?.coverage.checked||0), skipped=page.skipped+(before?.coverage.skipped||0);
+      const groups={}, counts={};
+      for (const it of matches) { (groups[it.type] ||= []).push(it); counts[it.type]=groups[it.type].length; }
+      state={similar:file,query:file.name,groups,counts,total:matches.length,top:matches.map(it=>it.key),matches,coverage:{...page,checked,skipped},
+        expanded:{},notices:[],done:true,full:false,plan:null};
+      render(); displayDesk(state);
+      setStatus(num(checked)+' pictures compared on this PC · '+num(matches.length)+' close matches');
+    } catch (error) {
+      if (mine!==seq) return;
+      if (before) displayDesk(before);
+      setStatus(error.message,true);
+    } finally {
+      if (mine===seq) { live=null;busy(false); }
+    }
+  }
+  el('desk-image').addEventListener('click',()=>el('desk-upload').click());
+  el('desk-upload').addEventListener('change',e=>{compare(e.target.files[0]);e.target.value='';});
+  box.addEventListener('paste',e=>{
+    const file=e.clipboardData?.files[0];
+    if (file?.type.startsWith('image/')) { e.preventDefault();compare(file); }
+  });
 
   /* ---------- searching ---------- */
   function foundText(s) {
     if (!s.total) return s.full && !s.done ? 'Looking…' : 'Nothing found';
     let text = num(s.total) + (s.total === 1 ? ' result' : ' results');
-    if (s.full && s.done) {
-      if (s.ms) text += ' in ' + (s.ms / 1000).toFixed(1) + ' s';
+    if (s.submitted && s.done) {
+      if (s.ms) text += ' in ' + (s.ms < 1000 ? Math.round(s.ms)+' ms' : (s.ms / 1000).toFixed(1)+' s');
       if (s.cost > 0) text += ' · AI cost ' + money(s.cost);
+      if (s.verifying) text += ' · checking connections';
     } else if (!s.full && aiWanted()) text += ' · press Enter to ask the AI';
     return text;
   }
@@ -108,15 +167,19 @@
       // again. Compared before anything is copied: a later step of one search
       // arrives in the object that is already on screen.
       const shape = shapeOf({ groups: event.groups || {}, total: event.total || 0 });
-      const same = !!state && state.query === next.query && state.shape === shape && !outEl.classList.contains('hidden');
+      const first = state !== next;
+      const same = !!state && !event.plan?.visual && state.query === next.query && state.shape === shape && !outEl.classList.contains('hidden');
       if (same) next.expanded = state.expanded;
-      Object.assign(next, { shape, stage: event.stage, plan: event.plan, groups: event.groups || {}, counts: event.counts || {}, total: event.total || 0, top: event.top || [], loose: !!event.loose });
+      Object.assign(next, { shape, coverage:event.coverage, stage: event.stage, plan: event.plan, groups: event.groups || {}, counts: event.counts || {}, total: event.total || 0, top: event.top || [], loose: !!event.loose });
       state = next;
       if (tab !== 'all' && !next.counts[tab]) tab = 'all';
       if (same) { index(); renderUnderstood(); renderNotices(); renderAnswer(); renderTabs(); renderBest(); } else render();
       if (!next.full) setStatus(foundText(next));
+      // A connection answer can appear before search finishes. Later result
+      // batches only change the gallery until the final picture is chosen.
+      if (first && next.reply?.services?.length) displayDesk(next);
     } else if (event.type === 'status') {
-      setStatus(event.step === 'check' ? 'The AI is reading the best ' + (event.count === 1 ? 'result' : num(event.count) + ' results') + '…' : 'The AI is reading your request…');
+      setStatus(event.step === 'visual' ? 'Checking '+num(event.count)+' picture previews…' : event.step === 'check' ? 'The AI is reading the best ' + (event.count === 1 ? 'result' : num(event.count) + ' results') + '…' : 'The AI is reading your request…');
     } else if (event.type === 'notice') {
       next.notices.push({ code: String(event.code || ''), text: String(event.text || '') });
       if (state === next) renderNotices();
@@ -124,7 +187,7 @@
       Object.assign(next, { best: Array.isArray(event.best) ? event.best : [], answer: String(event.answer || ''), sources: Array.isArray(event.sources) ? event.sources : [], read: event.read || 0, checked: true });
       if (state === next) { renderAnswer(); renderBest(); }
     } else if (event.type === 'done') {
-      Object.assign(next, { ms: event.ms || 0, cost: event.cost || 0, ai: event.ai || null });
+      Object.assign(next, { ms: Math.max(1,Math.round(performance.now()-next.began)), cost: (event.cost || 0)+(next.reply?.cost||0), ai: event.ai || null });
       finished(next);
     } else if (event.type === 'error') {
       next.failed = true;
@@ -135,29 +198,62 @@
     if (next.done) return;
     next.done = true;
     if (state !== next) { state = next; render(); } else { renderAnswer(); renderBest(); if (!next.total) renderGroups(); }
-    if (!next.failed) setStatus(foundText(next));
-    if (next.full && next.total) remember(next.query);
+    if (next.submitted || next.reply?.services?.length) displayDesk(next);
+    if (!next.failed) setStatus(next.appOnly ? (next.verifying ? 'Checking current connections…' : 'Request complete') : foundText(next));
+    if (next.submitted && (next.total || next.appOnly)) remember(next.query);
   }
 
   // full: the AI reads the request and the results too (Enter, the button, speech).
   // keep: the same request shown another way; what the AI said of it stays.
-  async function search(text, { full = false, keep = false } = {}) {
-    const query = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  async function search(text, { full = false, keep = false, deep = false, offset = 0 } = {}) {
+    const query = String(text || '').replace(/[^\S\n]+/g, ' ').trim().slice(0, 500);
     clearTimeout(typing);
     if (live) { live.abort(); live = null; }
     const mine = ++seq;
-    if (!query) { state = null; tab = 'all'; busy(false); setStatus(''); showStart(); return; }
+    desk.reset();
+    if (!keep) tab='all';
+    if (!query) { boxChanged(); state = null; tab = 'all'; busy(false); setStatus(''); showStart(); return; }
     const useAi = full && aiWanted();
     const stop = live = new AbortController();
-    const next = { query, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, cost: 0, ms: 0, ai: null, done: false, failed: false };
+    const next = { query, began:performance.now(), submitted:full, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, cost: 0, ms: 0, ai: null, done: false, failed: false };
     const before = keep && state && state.query === query ? state : null;
     if (before) Object.assign(next, { best: before.best, answer: before.answer, sources: before.sources, read: before.read, checked: before.checked });
     busy(true);
-    if (useAi) setStatus('Looking…');
+    if (full) setStatus('Checking your request…');
     try {
+      if (full) {
+        const oldReply=(before || (deep && state))?.reply;
+        next.reply=oldReply || await desk.interpret(query,useAi,stop.signal);
+        if (mine!==seq) return;
+        next.archive=next.reply.archiveQuery;
+        if (!oldReply && next.reply.services.length) {
+          next.verifying=true;
+          const actual=next.reply;
+          next.reply={...actual,services:actual.services.map(s=>({...s,state:'busy',label:'Checking…',detail:'Checking the current connection.'}))};
+          next.verify=desk.verify(actual,stop.signal).then(reply=>{
+            if (mine!==seq) return;
+            next.reply=reply;
+          }).catch(()=>{
+            next.reply.services=next.reply.services.map(s=>({...s,state:'unknown',label:'Unverified',detail:'Check your connection and try again.'}));
+          }).finally(()=>{
+            next.verifying=false;
+            if (mine===seq && state===next) {
+              displayDesk(next);
+              if (next.appOnly) setStatus('Connection check finished');
+              else if (next.done && !next.failed) setStatus(foundText(next));
+            }
+          });
+        }
+        if (!next.archive) {
+          next.appOnly=true; next.cost=next.reply.cost||0;
+          finished(next);
+          await next.verify;
+          return;
+        }
+      }
       const response = await fetch('/api/find', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: stop.signal,
-        body: JSON.stringify({ q: query, ai: useAi, check: useAi && !before, sort: order, stream: true }),
+        body: JSON.stringify({ q: next.archive||query, deep, offset, ai: useAi, check: useAi && !before, sort: order, stream: true }),
       });
       if (!response.ok || !response.body) {
         let data = {};
@@ -182,6 +278,7 @@
         }
       }
       finished(next);
+      await next.verify;
     } catch (error) {
       if (stop.signal.aborted || mine !== seq) return;
       setStatus(error && error.name === 'TypeError' ? 'The app did not answer. Try again in a moment.' : ((error && error.message) || 'The search failed. Try again in a moment.'), true);
@@ -197,7 +294,7 @@
     button.disabled = true;
     button.textContent = 'Loading…';
     try {
-      const data = await post('/api/find', { q: s.query, ai: s.full, check: false, expand: type, sort: order });
+      const data = await post('/api/find', { q: s.archive||s.query, ai: s.full, check: false, expand: type, sort: order });
       if (state !== s) return;
       s.expanded[type] = (data.groups && data.groups[type]) || [];
       render();
@@ -316,6 +413,8 @@
     if (!p) { understoodEl.replaceChildren(); return; }
     const tag = (text, kind) => '<span class="find-tag' + (kind ? ' ' + kind : '') + '"><bdi>' + esc(text) + '</bdi></span>';
     const tags = [];
+    if (p.isolate) tags.push(tag('Isolate logo'));
+    if (state.reply?.services?.length) tags.push(tag('Check connections'));
     for (const kind of p.kinds || []) tags.push(tag(KIND_TAG[kind] || kind));
     if (p.person) tags.push(tag((p.personKnown ? 'Chat: ' : 'Name: ') + p.person));
     if (p.dir) tags.push(tag(p.dir === 'out' ? 'Sent by you' : 'Received'));
@@ -357,7 +456,7 @@
   function renderTabs() {
     const s = state;
     const present = s ? TYPES.filter((t) => s.counts[t.type]) : [];
-    if (!s || s.total < 2) { tabsEl.replaceChildren(); return; }
+    if (!s || s.similar || s.total < 2) { tabsEl.replaceChildren(); return; }
     const button = (key, name, n) => '<button class="find-tab" type="button" data-tab="' + key + '" aria-pressed="' + (tab === key) + '">' + esc(name) + '<i>' + num(n) + '</i></button>';
     const chosen = order || (s.plan && (s.plan.sort === 'newest' || s.plan.sort === 'oldest') ? s.plan.sort : 'relevance');
     const option = (value, name) => '<option value="' + value + '"' + (chosen === value ? ' selected' : '') + '>' + name + '</option>';
@@ -420,11 +519,12 @@
   const everything = () => tab === 'all' || !TYPE.has(tab);
   function renderBest() {
     const s = state;
-    bestEl.innerHTML = s && s.total && everything() ? bestHtml(s) : '';
+    bestEl.innerHTML = s && !s.similar && !(s.submitted && s.plan?.visual) && s.total && everything() ? bestHtml(s) : '';
   }
   function renderGroups() {
     const s = state;
     if (!s) { groupsEl.replaceChildren(); return; }
+    if (s.appOnly || (s.similar && !s.total)) { groupsEl.replaceChildren(); return; }
     if (!s.total) { groupsEl.innerHTML = emptyHtml(s); return; }
     groupsEl.innerHTML = everything() ? TYPES.filter((t) => s.counts[t.type]).map((t) => groupHtml(s, t, false)).join('') : groupHtml(s, TYPE.get(tab), true);
   }
@@ -492,6 +592,7 @@
     return cards.length ? '<div class="find-cards">' + cards.join('') + '</div>' : '';
   }
   function showStart() {
+    desk.start(info);
     outEl.classList.add('hidden');
     startEl.classList.remove('hidden');
     const parts = [];
@@ -504,12 +605,15 @@
   function syncAi() {
     // Until the app has answered, the box shows what was chosen last time.
     const ready = info ? aiReady() : true;
+    el('find-go').querySelector('span').textContent=ready && prefs.ai ? 'Ask AI' : 'Search';
+    el('find-go').querySelector('span:last-child').hidden=!ready || !prefs.ai;
+    aiText.title='When enabled, your AI provider can receive your request, result excerpts and resized picture previews if photo analysis is on.';
     aiBox.disabled = !ready;
     aiBox.checked = ready && prefs.ai;
     aiWrap.classList.toggle('is-off', !ready);
-    aiText.textContent = ready ? 'Use AI to understand the request and check the results'
-      : info && info.ai.why === 'budget' ? 'The AI is paused: this month’s budget is used up. Searching the words as typed.'
-        : 'The AI is off. Searching the words as typed.';
+    aiText.textContent = ready ? (prefs.ai ? 'Check results' : 'Use AI')
+      : info && info.ai.why === 'budget' ? 'Budget reached'
+        : 'AI is off';
   }
   function loadInfo(force) {
     if (infoLoading) return infoLoading;
@@ -769,6 +873,7 @@
     // A request the AI is still reading is dropped the moment the words change.
     if (live) { live.abort(); live = null; seq++; busy(false); }
     order = '';
+    desk.reset();
     if (event.isComposing) return;
     const text = box.value;
     if (!text.trim()) { search(''); return; }
@@ -776,9 +881,10 @@
   });
   box.addEventListener('compositionend', () => { clearTimeout(typing); const text = box.value; typing = setTimeout(() => search(text), 170); });
   box.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault();if (!event.repeat) form.requestSubmit();return; }
     if (event.key === 'Escape') {
       if (hearing) { event.preventDefault(); stopHearing(false); return; }
-      if (box.value) { event.preventDefault(); box.value = ''; boxChanged(); search(''); }
+      if (box.value || state?.similar || box.placeholder.startsWith('Looking for pictures')) { event.preventDefault(); box.value = ''; boxChanged(); search(''); }
     } else if (event.key === 'ArrowDown') {
       const first = outEl.classList.contains('hidden') ? startEl.querySelector('button') : (answerEl.querySelector('[data-key]') || resultsEl.querySelector('[data-key]:not([disabled])'));
       if (first) { event.preventDefault(); first.focus(); }
@@ -788,10 +894,12 @@
   aiBox.addEventListener('change', () => {
     prefs.ai = aiBox.checked;
     savePrefs();
-    if (state && state.query) search(state.query, { full: prefs.ai });
+    syncAi();
+    if (state && !state.similar && state.query) search(state.query, { full: true });
   });
   if (canRecord) {
     mic.classList.remove('hidden');
+    el('desk-inputs').textContent='Text, voice or picture';
     mic.addEventListener('click', () => { hear(); });
     el('find-listen-stop').addEventListener('click', () => stopHearing(true));
     el('find-listen-cancel').addEventListener('click', () => stopHearing(false));
@@ -820,7 +928,7 @@
   tabsEl.addEventListener('change', (event) => {
     if (event.target.id !== 'find-order' || !state) return;
     order = event.target.value;
-    search(state.query, { full: state.full, keep: true });
+    search(state.query, { full: state.submitted, keep: true });
   });
   // "/" goes to the box from anywhere on this screen.
   document.addEventListener('keydown', (event) => {
@@ -833,6 +941,7 @@
     focus(true);
   });
 
+  window.addEventListener('resize',()=>{if (box.value && !view.classList.contains('hidden')) boxChanged();});
   window.Find = { enter, ask, run, focus, refresh: () => loadInfo(true) };
   syncAi();
   if (typeof currentView !== 'undefined' && currentView === 'search') enter();

@@ -8,6 +8,13 @@ function read(source) {
   try { return JSON.parse(fs.readFileSync(file(source), 'utf8')); } catch (_) { return null; }
 }
 function write(source, run) {
+  if (typeof process !== 'undefined' && process.parentPort && ['googlephotos','googlephotos-picker'].includes(source) && run?.saved) require('./find/activity').record('photos',run.saved);
+  // ChatGPT saves a checkpoint after the recent pictures, even when the
+  // optional conversation search will be skipped. Only the final run counts.
+  if (typeof process !== 'undefined' && process.parentPort && run && !run.cancelled && !Object.hasOwn(run, 'searching')) {
+    const issue = run.failed || run.firstError || run.fatal || run.truncated || run.ended === 'no answer';
+    require('./desktop-events').report(issue ? 'issueImport' : 'import');
+  }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const target = file(source);

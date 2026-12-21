@@ -226,10 +226,11 @@ async function maintenance({ task, action }, ctx) {
 }
 
 const preferences = {
-  uiTheme: choice('system', 'light', 'dark'), uiLayout: choice('grid', 'masonry', 'list'),
+  uiTheme: choice('dark', 'amethyst', 'cobalt', 'copper', 'light', 'system'), uiLayout: choice('grid', 'masonry', 'list'),
   uiDensity: choice('comfortable', 'compact'), uiStartView: choice('search', 'overview', 'media', 'convo'),
   uiReduceMotion: bool, uiVideoPreview: bool, uiShowCaptions: bool,
   performanceMode: choice('quiet', 'balanced', 'fast'), notifyOnProblem: bool,
+  notifyArrivals: bool, notifyMessages: bool, notifyBackups: bool, notifySources: bool, notifyTasks: bool, notifyUpdates: bool, notifyStatus: bool,
 };
 const editable = Object.keys(preferences);
 const readOnly = 'cloudLayout mirrorImages captureImages captureVideos captureVoice captureAudio captureDocuments captureStickers captureSent captureReceived captureGroups captureConversations backupConversations backfillLimit autoImportHours keyphoneImport aiEnabled aiPaused aiTranscribeAudio chatgptUploads chatgptGenerated chatgptSearchChats statusEnabled statusConsent statusPaused statusDryRun statusMaxPerDay statusMinGapMin statusCatchupMin statusQuietFrom statusQuietTo';

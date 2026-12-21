@@ -13,7 +13,15 @@ function run() {
         catch (e) { state.failed++; state.issues.push({ name: record.docName || record.filename, state: 'error', error: e.message }); }
         await new Promise(resolve => setTimeout(resolve, 40));
       }
-    } finally { state.running = false; state.message = `${state.done} documents read locally${state.failed ? ` · ${state.failed} could not be read (Show skipped & failed)` : ''}. Scanned pages need AI transcription.`; }
+    } finally {
+      state.running = false;
+      state.message = `${state.done} documents read locally${state.failed ? ` · ${state.failed} could not be read (Show skipped & failed)` : ''}. Scanned pages need AI transcription.`;
+      if (typeof process !== 'undefined' && process.parentPort) {
+        const { report } = require('../desktop-events');
+        if (state.done) report('indexed', state.done);
+        if (state.failed) report('issueAI');
+      }
+    }
   })();
   return { ok: true, started: true };
 }

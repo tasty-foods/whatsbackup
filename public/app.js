@@ -820,6 +820,7 @@ async function readState() {
     // Which version this is doesn't depend on whether WhatsApp is linked.
     if (typeof showVersion === 'function') showVersion(s.version);
     const status = s.status;
+    window.ArchiveDesk?.identity(s);
     els.sub.title = s.lastError || '';
     // Imports can add older files or change records without changing the count.
     // The revision avoids rescanning and parsing the same archive while idle.
@@ -1342,6 +1343,7 @@ const FIELDS = {
   captureDocuments: 'bool', captureStickers: 'bool',
   captureSent: 'bool', captureReceived: 'bool', captureGroups: 'bool', captureConversations: 'bool', backupConversations: 'bool',
   mirrorImages: 'bool', startWithWindows: 'bool', startMinimized: 'bool', closeToTray: 'bool',
+  notifyArrivals: 'bool', notifyMessages: 'bool', notifyBackups: 'bool', notifySources: 'bool', notifyTasks: 'bool', notifyUpdates: 'bool', notifyStatus: 'bool',
   notifyOnProblem: 'bool', autoUpdate: 'bool',
   mediaRoot: 'text', cloudRoot: 'text', excludedChats: 'lines',
   port: 'int', downloadTimeoutSec: 'int', logMaxMB: 'int',

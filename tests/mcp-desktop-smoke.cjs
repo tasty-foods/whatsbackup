@@ -84,9 +84,22 @@ if (!process.versions.electron) {
       ipcMain.handle('wb:updateStatus', () => ({ status: 'idle', current: version }));
       ipcMain.handle('wb:getStartup', () => false);
       ipcMain.handle('wb:keyphone', (_, action, input) => keyphone.request(action, input));
+      const accountCalls = [];
+      ipcMain.handle('wb:pcloudLinks', (_, action) => {
+        accountCalls.push(action);
+        return { connected: action === 'check', verified: action === 'check' };
+      });
       keyphone.start();
       await wait(() => listening);
       await win.loadURL('http://127.0.0.1:' + port + '/');
+      await wait(() => js('document.querySelector("#desk-services").textContent.includes("pCloud")'));
+      await js('Find.ask("Am I connected to pCloud?")');
+      await wait(() => js('document.querySelector("#desk-answer").textContent.includes("pCloud confirmed access")'));
+      assert.ok(accountCalls.includes('state') && accountCalls.includes('check'));
+      await js('document.querySelector("#desk-appearance").click(); document.querySelector("[data-mode=cobalt]").click()');
+      await wait(() => js('document.documentElement.dataset.palette==="cobalt"'));
+      assert.equal(await js('document.documentElement.dataset.theme'), 'dark');
+      assert.equal(await js('document.querySelector("#set-uiTheme").value'), 'cobalt');
       await js('document.querySelector("#open-settings").click(); document.querySelector("#settab-mcp").click()');
       await wait(() => js('document.querySelector("#mcp-state").textContent==="Off"'));
       const shot = async name => {

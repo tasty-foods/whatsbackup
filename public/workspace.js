@@ -7,7 +7,7 @@
   update();
 })();
 window.Workspace = (() => {
-  const defaults = { uiTheme:'system', uiLayout:'grid', uiDensity:'comfortable', uiStartView:'search', uiReduceMotion:false, uiVideoPreview:true, uiShowCaptions:true };
+  const defaults = { uiTheme:'dark', uiLayout:'grid', uiDensity:'comfortable', uiStartView:'search', uiReduceMotion:false, uiVideoPreview:true, uiShowCaptions:true };
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
@@ -19,9 +19,10 @@ window.Workspace = (() => {
   function applyPreferences(values) {
     if (!values) return;
     for (const key of Object.keys(defaults)) if (values[key] !== undefined) preferences[key] = values[key];
-    const theme = preferences.uiTheme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : preferences.uiTheme;
+    const light = preferences.uiTheme === 'light' || (preferences.uiTheme === 'system' && !matchMedia('(prefers-color-scheme: dark)').matches);
     const root = document.documentElement;
-    root.dataset.theme = theme; root.dataset.layout = preferences.uiLayout; root.dataset.density = preferences.uiDensity;
+    root.dataset.theme = light ? 'light' : 'dark'; root.dataset.palette = preferences.uiTheme;
+    root.dataset.layout = preferences.uiLayout; root.dataset.density = preferences.uiDensity;
     root.dataset.reduceMotion = String(preferences.uiReduceMotion); root.dataset.captions = String(preferences.uiShowCaptions);
     document.querySelectorAll('[data-layout]').forEach(button => {
       if (button === root) return;
@@ -94,6 +95,7 @@ window.Workspace = (() => {
     });
   }
   function onRender() {
+    window.ArchiveDesk?.pictures();
     const count = filteredCache.length.toLocaleString();
     const total = allItems.length.toLocaleString();
     const amount = filtersActive() ? count + ' of ' + total : count;
@@ -305,5 +307,5 @@ window.Workspace = (() => {
     }catch(error){toast('Some workspace preferences could not load: '+error.message);}
   }
   const whenReady = init();
-  return {toast,refreshFileActions:updateSelection,applyPreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
+  return {toast,setLibrary,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
 })();

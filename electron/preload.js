@@ -42,6 +42,7 @@ if (typeof window !== 'undefined') {
 
 contextBridge.exposeInMainWorld('desktop', {
   available: true,
+  onNotification: handler => { ipcRenderer.on('wb:notification', (_event, target) => handler(target)); },
   mcp: (action, input = {}) => ipcRenderer.invoke('wb:mcp', action, input),
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
   phoneContacts: (action, input = {}) => ipcRenderer.invoke('wb:phoneContacts', action, input),

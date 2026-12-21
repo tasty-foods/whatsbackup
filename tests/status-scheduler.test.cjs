@@ -34,7 +34,7 @@ function harness(opts = {}) {
     static now() { return clock.now; }
   }
   const quiet = { log() {}, error() {}, warn() {} };
-  const globals = { Date: FakeDate, console: quiet, setTimeout, clearTimeout, setInterval, clearInterval };
+  const globals = { Date: FakeDate, console: quiet, setTimeout, clearTimeout, setInterval, clearInterval, process: { parentPort: {} } };
   const db = new DatabaseSync(':memory:');
   const store = load('src/status/store.js', { '../messages': { handle: () => db } }, globals);
   const prefs = {
@@ -42,7 +42,7 @@ function harness(opts = {}) {
     statusMaxPerDay: 3, statusMinGapMin: 120, statusCatchupMin: 120, statusQuietFrom: '', statusQuietTo: '',
     statusFolder: path.join(tmp, 'inbox'), statusFooter: '', ...opts.prefs,
   };
-  const sent = [];
+  const sent = [], alerts = [];
   const wa = {
     state: 'ready', fail: null,
     getState: () => ({ status: wa.state }),
@@ -57,6 +57,7 @@ function harness(opts = {}) {
   const records = new Map();
   const album = [];
   const scheduler = load('src/status/scheduler.js', {
+    '../desktop-events': { report: (...data) => alerts.push(data) },
     '../config': { APP_HOME: tmp, CLOUD_ROOT: opts.cloudRoot || '' },
     '../settings': { read: () => prefs },
     '../whatsapp': wa, './store': store, './renderer': renderer,
@@ -68,10 +69,29 @@ function harness(opts = {}) {
   }, globals);
   const due = (id) => store.updateSlot(id, { nextRunAt: clock.now - 1000 });
   const slot = (def) => { const id = store.addSlot(def); due(id); return id; };
-  return { tmp, db, clock, store, prefs, wa, sent, calls, records, album, scheduler, due, slot,
+  return { tmp, db, clock, store, prefs, wa, sent, alerts, calls, records, album, scheduler, due, slot,
     rows: () => plain(store.listHistory(1000)), queue: () => plain(store.listQueue()), get: (id) => plain(store.getSlot(id)) };
 }
 const QUEUE = { kind: 'daily', at: '12:00', source: 'queue' };
+
+test('only real Status Studio outcomes reach the tray, without message text, names or error details', async () => {
+  const h = harness({ prefs: { statusDryRun: true } });
+  h.store.enqueue({ type: 'text', body: 'Private queued message', template: 'native' });
+  await h.scheduler.preview({ source: 'queue' });
+  await h.scheduler.postNow({ source: 'queue' });
+  assert.deepEqual(h.alerts, []);
+  h.prefs.statusDryRun = false;
+  await h.scheduler.postNow({ source: 'queue' });
+  assert.deepEqual(h.alerts, [['status']]);
+  h.wa.fail = 'timeout: Private error';
+  await h.scheduler.postNow({ direct: { type: 'text', text: 'Secret', template: 'native' } });
+  assert.deepEqual(h.alerts, [['status'], ['issueStatus']]);
+  const id = h.slot(QUEUE);
+  h.store.updateSlot(id, { nextRunAt: h.clock.now - 4 * HOUR });
+  await h.scheduler.tick();
+  assert.deepEqual(h.alerts, [['status'], ['issueStatus'], ['statusSkipped']]);
+  assert.equal(h.sent.length, 1);
+});
 
 test('a second Post now while the first is still going out is turned away, and nothing is posted twice', async () => {
   const h = harness({ renderMs: 50 });

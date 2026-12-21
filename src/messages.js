@@ -22,7 +22,11 @@ let ftsOk = false;
 // The last time the database refused a write, for the health line. A later
 // write that works clears `ok` back to true; the sentence stays as history.
 let lastError = '', lastErrorAt = 0, lastOkAt = 0;
-function noteFailure(e) { lastError = String((e && e.message) || e); lastErrorAt = Date.now(); }
+function noteFailure(e) {
+  lastError = String((e && e.message) || e);
+  lastErrorAt = Date.now();
+  if (typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('issueMessages');
+}
 const health = () => ({ ok: lastErrorAt <= lastOkAt, lastError, lastErrorAt });
 
 function init() {
@@ -172,12 +176,13 @@ const dirty = () => { chatsCache = null; countsCache = null; };
 function addMessage(m) {
   init();
   try {
-    db.prepare(`INSERT OR IGNORE INTO messages
+    const inserted = db.prepare(`INSERT OR IGNORE INTO messages
       (id, chat_id, chat_name, ts, from_me, author, author_name, type, body, media_kind, media_serve, media_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       m.id, m.chatId, m.chatName || null, m.ts, m.fromMe ? 1 : 0,
       m.author || null, m.authorName || null, m.type || 'chat', readableBody(m.body), m.mediaKind || null, m.mediaServe || null, m.mediaId || null
     );
+    if (inserted.changes && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('message');
     dirty();
     lastOkAt = Date.now();
     return true;
@@ -236,6 +241,7 @@ function addManyDetailed(list) {
       ? `[messages] a batch of ${rows.length} messages was not saved:`
       : `[messages] ${out.failed} of ${rows.length} messages in a batch could not be saved:`, out.error);
   } else if (rows.length) lastOkAt = Date.now();
+  if (out.saved && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('message', out.saved);
   if (out.saved) dirty();
   return out;
 }

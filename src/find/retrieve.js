@@ -17,6 +17,7 @@
 // A match by meaning is weighed against these, and a thing found both ways
 // rises above either.
 const contentSearch = require('../content/search');
+const previewFormat = require('../../public/preview-format');
 
 const { normalize } = contentSearch;
 const HEBREW = /[֐-׿]/;
@@ -33,6 +34,8 @@ const MEDIA_TYPES = ['image', 'video', 'document', 'audio'];
 const typeOfKind = (kind) => (kind === 'image' || kind === 'video' || kind === 'document' ? kind : (kind === 'voice' || kind === 'audio') ? 'audio' : 'document');
 const LIMITS = { image: 120, video: 48, document: 60, audio: 48, message: 60, topic: 24, chat: 12, album: 12, contact: 8 };
 const EXPANDED = 600;
+const isPicture = rec => rec.kind === 'image' || rec.kind === 'sticker' ||
+  (rec.kind === 'document' && previewFormat.of(rec) === 'image');
 
 /* ---------------- matching ---------------- */
 function compile(plan) {
@@ -221,21 +224,55 @@ async function mediaHits(plan, m, ctx) {
   const entries = await contentSearch.entries();
   for (const entry of entries) {
     const type = typeOfKind(entry.kind);
-    if (!wantTypes.includes(type)) continue;
+    const rec = store.get(entry.id);
+    if (!passes(rec)) continue;
+    // A picture sent as a document is still a picture. Keep its ordinary
+    // record/type so the Library and the original message open as usual.
+    const picture = plan.visual && isPicture(rec);
+    if (!wantTypes.includes(type) && !(picture && wantTypes.includes('image'))) continue;
+    const indexed = !!entry.stamp;
+    ctx.coverage[indexed ? 'indexed' : 'unindexed']++;
+    if (picture) {
+      if (m.exclude && entry.passages.some(p => m.exclude.test(p.normalized))) continue;
+      if (!indexed) {
+        // Order a deeper pass by useful clues, without calling a same-name
+        // chat a match. Artwork is often a PNG sent as a file attachment.
+        let priority = 0;
+        if (plan.visual === 'logo') {
+          if (rec.kind === 'document' || rec.kind === 'sticker' || /\.(?:png|webp)$/i.test(rec.filename)) priority++;
+          if (ctx.anchors.length && ctx.anchors.every(g => strengthOf(g, nameOf(rec.chat || '')))) priority += 2;
+        }
+        ctx.unread[priority].push(entry.id);
+      }
+    }
     if (!m.n) {
       // Nothing to look for: everything inside the filters, newest first.
-      const rec = store.get(entry.id);
-      if (!passes(rec)) continue;
       if (m.exclude && entry.passages.some((p) => m.exclude.test(p.normalized))) continue;
       if (plan.docType && tables.docTypes.get(entry.id) !== plan.docType) continue;
-      out.push({ key: 'media:' + entry.id, type, id: entry.id, rec, coverage: 1, lex: 0.5, passage: null, ts: rec.ts });
+      out.push({ key: 'media:' + entry.id, type, id: entry.id, rec, indexed, coverage: 1, lex: 0.5, passage: null, ts: rec.ts });
       continue;
     }
     const free = m.docType >= 0 && type === 'document' && tables.docTypes.get(entry.id) === plan.docType ? m.docType : -1;
-    const s = scorePassages(entry.passages, m, free);
+    // Chat names are copied into WhatsApp's generated file names too.
+    // Neither is evidence that every picture in a brand's chat is its logo.
+    let passages = entry.passages;
+    if (plan.visual === 'logo') {
+      passages = passages.filter(p => !p.metadata);
+      const text = [rec.docName, rec.originalFilename, rec.caption, rec.filename && !rec.filename.includes('__') ? rec.filename : ''].filter(Boolean).join(' ');
+      if (text) passages.push({ text, normalized: normalize(text), metadata: true });
+    }
+    const context = picture && ctx.attachments.get(entry.id);
+    let s = scorePassages(passages, m, free);
+    if (context && (!s || s.coverage < 1)) {
+      s = { lex: context.direct ? 0.87 : 0.7, coverage: context.direct ? 1 : 0, fields: 1,
+        passage: { text: context.row.body, evidence: context.direct ? 'Message caption' : 'Nearby message' } };
+    }
     if (!s) continue;
-    const rec = store.get(entry.id);
-    if (!passes(rec)) continue;
+    // A picture named for the brand is worth checking even without a label saying
+    // "logo". An unrelated brand's logo is never an alternative spelling.
+    if (plan.visual === 'logo' && s.coverage < 1 && !context) {
+      if (!picture || !ctx.anchors.length || !ctx.anchors.every(g => passages.some(p => strengthOf(g, p.normalized)))) continue;
+    }
     // Three things make a file the surer find among those that have the words:
     // it is called that (or captioned so), the AI filed it as the kind asked
     // for, and the words turn up in more than one place in it.
@@ -246,7 +283,12 @@ async function mediaHits(plan, m, ctx) {
       if (free >= 0) lex += 0.04;
       lex += 0.02 * Math.min(2, Math.max(0, s.fields - 1));
     }
-    out.push({ key: 'media:' + entry.id, type, id: entry.id, rec, coverage: s.coverage, lex, passage: s.passage, ts: rec.ts });
+    if (plan.visual === 'logo' && picture && s.coverage === 1) {
+      lex += 0.24;
+      if (s.passage && /\b(transparent|isolated|standalone|wordmark)\b/.test(s.passage.normalized)) lex += 0.08;
+    }
+    out.push({ key: 'media:' + entry.id, type, id: entry.id, rec, indexed, picture, context,
+      coverage: s.coverage, lex, passage: s.passage, ts: rec.ts });
   }
   return out;
 }
@@ -301,7 +343,7 @@ function messageHits(plan, m, ctx, { loose = false } = {}) {
   for (const row of rows) {
     // A caption can be found again as a message, including when the
     // underlying file has a different ID from its WhatsApp message.
-    if ([row.id, row.mediaId].some(id => id && (store.isHidden?.(id) || store.get(id)?.purged))) continue;
+    if (!visibleMessage(row, store)) continue;
     const normalized = normalize(row.body);
     if (!normalized) continue;
     let coverage = 1, lex = 0.5;
@@ -313,6 +355,41 @@ function messageHits(plan, m, ctx, { loose = false } = {}) {
     out.push({ key: 'message:' + row.id, type: 'message', id: row.id, row, coverage, lex, ts: row.ts });
   }
   return out;
+}
+
+const visibleMessage = (row, store) => ![row.id, row.mediaId].some(id => {
+  if (!id) return false;
+  const rec = store.get(id);
+  return store.isHidden?.(id) || rec?.purged || rec?.hidden || rec?.sample;
+});
+
+// A caption may live on a separate message. Use the actual chat ID and
+// message/media IDs, never a same-name chat or a coincidental file time.
+// Bounded, indexed windows keep a common search from walking every thread.
+function nearbyPictures(hits) {
+  const messages = require('../messages'), store = require('../store');
+  const links = new Map();
+  const link = (source, row) => {
+    const id = source.mediaId || source.id;
+    const rec = store.get(id);
+    if (!rec || !isPicture(rec) || !visibleMessage(source, store)) return;
+    const distance = Math.abs(source.ts - row.ts);
+    const direct = source.id === row.id;
+    const previous = links.get(id);
+    if (previous && (previous.direct || (!direct && previous.distance <= distance))) return;
+    links.set(id, { row, source, direct, distance });
+  };
+  for (const { row, coverage } of hits.slice(0, 24)) {
+    if (coverage < 1) continue;
+    link(row, row);
+    if (!messages.windowFrom || !row.chatId) continue;
+    const span = 90 * 1000;
+    for (const source of messages.windowFrom(row.chatId, row.ts - span, '', 24)) {
+      if (source.ts > row.ts + span) break;
+      if (source.mediaId || source.mediaKind) link(source, row);
+    }
+  }
+  return links;
 }
 
 /* ---------------- topics, chats, albums, people ---------------- */
@@ -432,7 +509,7 @@ function vectorHits(hits, plan, ctx) {
       if (plan.kinds.length && !plan.kinds.includes(type)) continue;
       if ((plan.from && rec.ts < plan.from) || (plan.to && rec.ts >= plan.to) || (plan.dir && rec.dir !== plan.dir)) continue;
       if (ctx.person && !ctx.person.matches(normalize(rec.chat || ''))) continue;
-      out.push({ key: 'media:' + rec.id, type, id: rec.id, rec, sem, passage: null, ts: rec.ts });
+      out.push({ key: 'media:' + rec.id, type, id: rec.id, rec, indexed: true, sem, passage: null, ts: rec.ts });
     }
   }
   return out;
@@ -465,33 +542,45 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
     effective = { ...effective, groups };
   }
   const m = compile(effective);
-  const ctx = { person: ctxPerson };
+  const ctx = { person: ctxPerson, unread: [[], [], [], []], coverage: { indexed: 0, unindexed: 0, checked: 0, unindexedChecked: 0, skipped: 0 } };
+  const logo = effective.visual === 'logo';
+  if (logo) ctx.anchors = m.groups.filter(g => !g.words.includes('logo'));
+  const messages = messageHits(effective, m, ctx);
+  if (effective.visual) {
+    const related = effective.kinds.length ? messageHits({ ...effective, kinds: ['message'] }, m, ctx) : messages;
+    ctx.attachments = nearbyPictures(related);
+  }
 
   const lists = [
     await mediaHits(effective, m, ctx),
-    messageHits(effective, m, ctx),
-    topicHits(effective, m, ctx),
-    chatHits(effective, m, ctx),
-    albumHits(effective, m),
-    contactHits(effective, m, ctx),
+    messages,
+    ...(logo ? [] : [topicHits(effective, m, ctx), chatHits(effective, m, ctx), albumHits(effective, m), contactHits(effective, m, ctx)]),
   ];
   const byKey = new Map();
   for (const hit of lists.flat()) byKey.set(hit.key, { sem: 0, ...hit });
   for (const hit of vectorHits(vectors, effective, ctx)) {
     const known = byKey.get(hit.key);
     if (known) known.sem = Math.max(known.sem, hit.sem);
-    else byKey.set(hit.key, { coverage: 0, lex: 0, ...hit });
+    else if (!logo && !m.exclude) byKey.set(hit.key, { coverage: 0, lex: 0, ...hit });
   }
   let all = [...byKey.values()];
   // Everything asked for, or found by meaning. Things with only some of the
   // words are shown when there is little else, and said to be partial.
-  const full = (h) => h.coverage >= 1 || h.sem > 0;
+  const full = (h) => h.coverage >= 1 || (!logo && h.sem > 0);
   let strict = all.filter(full);
   let loose = false;
-  if (m.n >= 2 && strict.filter((h) => !h.aside).length < 6) {
+  if (effective.visual) {
+    const related = all.filter(h => !full(h) && h.picture && (logo || h.context)).sort((a, b) => b.lex - a.lex).slice(0, 12);
+    if (related.length) {
+      loose = true;
+      for (const h of related) h.partial = true;
+      strict = strict.concat(related);
+    }
+  }
+  if (!logo && m.n >= 2 && strict.filter((h) => !h.aside).length < 6) {
     const more = messageHits(effective, m, ctx, { loose: true });
     for (const hit of more) if (!byKey.has(hit.key)) { byKey.set(hit.key, { sem: 0, ...hit }); all.push(byKey.get(hit.key)); }
-    const partial = all.filter((h) => !full(h) && h.coverage >= 0.5);
+    const partial = all.filter((h) => !h.partial && !full(h) && h.coverage >= 0.5);
     if (partial.length) { loose = true; for (const h of partial) h.partial = true; strict = strict.concat(partial); }
   }
   for (const h of strict) h.rel = relevance(h.lex || 0, h.sem || 0);
@@ -508,7 +597,9 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
     const list = groups[h.type] || (groups[h.type] = []);
     if (list.length < cap) list.push(h);
   }
-  return { groups, counts, ranked: strict.slice(0, 400), total: strict.length, loose, matcher: m, person: ctxPerson, plan: effective, tables: sideTables() };
+  const unread = ctx.unread.reverse().flat();
+  return { groups, counts, ranked: strict.slice(0, 400), total: strict.length, loose, matcher: m, person: ctxPerson, plan: effective, tables: sideTables(),
+    coverage: { ...ctx.coverage, remaining: unread.length, nextOffset: 0 }, unread };
 }
 
 module.exports = { run, compile, scorePassages, snippet, ftsExpression, resolvePerson, isChat, vectorHits, typeOfKind, forget, tables: sideTables, LIMITS, MEDIA_TYPES };

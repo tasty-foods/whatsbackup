@@ -103,7 +103,14 @@ function createImporter({
       // Either device folder can be missing before the first phone backup.
       if (error.code !== 'ENOENT') failed();
     } finally {
-      if (!cancelled()) { cache = next; stats.lastCheck = Date.now(); }
+      if (!cancelled()) {
+        cache = next;
+        stats.lastCheck = Date.now();
+        // The phone folder is polled every 20s. Quiet checks stay silent.
+        if ((stats.saved || stats.failed) && typeof process !== 'undefined' && process.parentPort) {
+          require('./desktop-events').report(stats.failed ? 'issueImport' : 'import');
+        }
+      }
     }
   }
   function check() {

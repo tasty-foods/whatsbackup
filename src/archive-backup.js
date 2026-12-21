@@ -100,7 +100,7 @@ async function run({ force = false, reason = 'manual' } = {}) {
   const dir = targetDir();
   if (!dir) return { ok: false, error: 'Choose a cloud folder first.' };
   try { if (!(await fs.promises.stat(cfg.CLOUD_ROOT)).isDirectory()) throw new Error(); }
-  catch (_) { state.lastError = 'The cloud folder is not reachable right now.'; return { ok: false, error: state.lastError }; }
+  catch (_) { if (typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('issueCopy'); state.lastError = 'The cloud folder is not reachable right now.'; return { ok: false, error: state.lastError }; }
 
   state.running = true;
   const snap = path.join(cfg.DATA_DIR, 'archive-backup-snapshot.db');
@@ -154,6 +154,7 @@ async function run({ force = false, reason = 'manual' } = {}) {
     return { ok: false, error: state.lastError };
   } finally {
     state.running = false;
+    if (typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report(state.lastError ? 'issueCopy' : 'archive');
     for (const f of [...temps, ...parts]) { if (f) { try { await fs.promises.rm(f, { force: true }); } catch (_) {} } }
   }
 }

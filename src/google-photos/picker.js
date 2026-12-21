@@ -76,6 +76,32 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     }
     return value;
   }
+  // Verify authorization only on explicit request. Creating a picking session
+  // here would replace the user's current selection.
+  async function checkLink(signal) {
+    if (state.busy || disconnecting || !state.linked) return null;
+    const release = lock.acquire('picker-access');
+    if (!release) return null;
+    state.busy = true;
+    controller = new AbortController();
+    const signals = [controller.signal, AbortSignal.timeout(7000)];
+    if (signal) signals.push(signal);
+    return tracked((async () => {
+      try {
+        const saved = await loadTokens();
+        if (!saved?.refreshToken) return null;
+        await access(AbortSignal.any(signals), true);
+        return true;
+      } catch (error) {
+        return error.reconnect ? false : null;
+      } finally {
+        controller = null;
+        state.busy = false;
+        state.stopping = false;
+        release();
+      }
+    })());
+  }
   async function beginConnect() {
     if (state.busy || disconnecting) return { ok: false, error: 'Stop the current Google Photos operation before reconnecting.' };
     if (!readyVault()) return { ok: false, error: 'Connect Google Photos from the updated desktop app.' };
@@ -269,9 +295,9 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   }
   async function init() { state.lastRun = history.read('googlephotos-picker'); try { await loadTokens(); state.status = state.linked ? 'linked' : 'unlinked'; } catch (error) { state.lastError = error.message; } }
   async function shutdown() { epoch++; oauth?.cancel(); controller?.abort(new Error('App closing. Completed Google Photos files were kept.')); await Promise.allSettled([...work, loading, refreshing].filter(Boolean)); await Promise.allSettled([...saves]); }
-  return { setVault, setClientSecret, init, shutdown, getState: status, beginConnect, createSession, checkSession, importSelected, cancel, disconnect };
+  return { setVault, setClientSecret, init, shutdown, getState: status, checkLink, beginConnect, createSession, checkSession, importSelected, cancel, disconnect };
 }
 let instance;
 const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
 module.exports = { createConnector, mediaUrl, validPickerUri, recordId };
-for (const method of ['setVault', 'setClientSecret', 'init', 'shutdown', 'getState', 'beginConnect', 'createSession', 'checkSession', 'importSelected', 'cancel', 'disconnect']) module.exports[method] = (...args) => current()[method](...args);
+for (const method of ['setVault', 'setClientSecret', 'init', 'shutdown', 'getState', 'checkLink', 'beginConnect', 'createSession', 'checkSession', 'importSelected', 'cancel', 'disconnect']) module.exports[method] = (...args) => current()[method](...args);

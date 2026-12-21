@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.10.0
+- Version covered here: 2.11.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -30,7 +30,11 @@
 
 ## Find and reuse files
 
-- Ask anything is the opening screen: one search box over file names, captions, messages, photo and video descriptions, document text, voice-note transcripts, topics, chats, albums and contacts. Without AI it matches words on the PC as the user types and understands kinds, dates and chat names in several languages. With optional AI it interprets a request in any language, checks the best results, answers questions with numbered sources and accepts spoken requests.
+- Ask AI opens by default. Typing searches filenames, captions, messages, saved descriptions, document text, voice transcripts, topics, chats, albums and people on the PC. Optional AI interprets multilingual requests and answers questions with numbered sources. Spoken requests need a speech provider.
+- Users can combine a search with a Google Photos or pCloud connection check. An available folder alone cannot confirm an upload. Users can also request a saved Library view or a supported settings change and confirm it before saving.
+- A pasted or chosen picture is compared locally. Text clues from nearby WhatsApp messages can also lead to unindexed attachments. With AI photo analysis enabled, visual search can send up to eight previews per batch, resized to fit within 512 × 512 pixels. Choose “Check more pictures” for another batch. Providers may charge for each request.
+- A logo can be cropped, isolated from a simple background, copied or saved as PNG. Trace SVG approximates flat colours. The original stays unchanged.
+- Emerald is the default dark theme. Use Change colours at the top right or Settings → Appearance to select Cobalt, Amethyst, Copper, Light or Match system. Choose Windows notifications in Settings → App. Grouped activity alerts omit names, filenames and message text.
 - The Library’s Documents & files filter includes file types such as PDF, spreadsheet and audio. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
 - Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
 - Keep as final copies the chosen version. An automatic exact-file scan offers extras within the same chat or source on Home and Clean up. Favourites, marked finals and queued Status items are protected. Confirm Set aside to move extra PC and cloud copies together. Restore in Clean up.
@@ -58,6 +62,10 @@
 - Product and setup: https://whatsbackup.cc/
 - Windows installer: https://whatsbackup.cc/download.html
 - Help: https://whatsbackup.cc/faq.html
+- [Ask AI and saved views](https://whatsbackup.cc/faq.html#ask-ai)
+- [Search unindexed pictures](https://whatsbackup.cc/faq.html#picture-search)
+- [Themes and opening screen](https://whatsbackup.cc/faq.html#themes)
+- [Windows notifications](https://whatsbackup.cc/faq.html#notifications)
 - Phone and SMS: https://whatsbackup.cc/faq.html#phone
 - Contacts and Google accounts: https://whatsbackup.cc/faq.html#contacts
 - ChatGPT connection: https://whatsbackup.cc/faq.html#chatgpt

@@ -296,6 +296,7 @@ function addRecord(rec) {
   byId.set(rec.id, rec);
   records.push(rec);
   catalogChanged(rec);
+  if (!rec.sample && !rec.purged && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('file');
   return true;
 }
 

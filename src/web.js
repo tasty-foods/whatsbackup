@@ -111,7 +111,7 @@ const guarded = (fn) => (typeof fn !== 'function' || fn.length > 3 ? fn : functi
 // One place that says what each setting is, so the POST handler can validate
 // generically instead of growing an if-branch per field.
 const SETTING_SPEC = {
-  uiTheme: { type: 'enum', values: ['system', 'light', 'dark'] },
+  uiTheme: { type: 'enum', values: ['dark', 'amethyst', 'cobalt', 'copper', 'light', 'system'] },
   uiLayout: { type: 'enum', values: ['grid', 'masonry', 'list'] },
   uiDensity: { type: 'enum', values: ['comfortable', 'compact'] },
   uiStartView: { type: 'enum', values: ['search', 'overview', 'media', 'convo'] },
@@ -148,6 +148,13 @@ const SETTING_SPEC = {
   startMinimized: { type: 'bool' },
   closeToTray: { type: 'bool' },
   notifyOnProblem: { type: 'bool' },
+  notifyArrivals: { type: 'bool' },
+  notifyMessages: { type: 'bool' },
+  notifyBackups: { type: 'bool' },
+  notifySources: { type: 'bool' },
+  notifyTasks: { type: 'bool' },
+  notifyUpdates: { type: 'bool' },
+  notifyStatus: { type: 'bool' },
   autoUpdate: { type: 'bool' },
   logMaxMB: { type: 'int', min: 1, max: 100, restart: true },
   setupComplete: { type: 'bool' },
@@ -1319,6 +1326,48 @@ function createApp() {
     const item = require('./mcp/archive').citation(id);
     return item ? res.json(item) : missing();
   });
+  // Read-only questions and transforms. Only explicit submissions can query
+  // a provider. A reference photo stays on the PC and is never persisted.
+  const deskRoute = handler => async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    try {
+      await handler(req, res, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted || res.headersSent) return;
+      const status = error.status >= 400 && error.status < 500 ? error.status : 500;
+      res.status(status).json({error: status < 500 ? error.message : 'Could not finish this check. Please try again.'});
+    }
+  };
+  app.get('/api/find/connections', deskRoute(async (_req,res,signal) => {
+    res.json(await require('./find/connections').status({signal}));
+  }));
+  app.post('/api/find/verify', sameOrigin, deskRoute(async (req,res,signal) => {
+    const ids = ['google','local'].filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
+    res.json(await require('./find/connections').status({signal,verify:true,ids}));
+  }));
+  app.post('/api/find/assistant', sameOrigin, deskRoute(async (req,res,signal) => {
+    const q = typeof req.body?.q === 'string' ? req.body.q.trim() : '';
+    if (!q || q.length > 500) return res.status(400).json({error: 'Enter a request of up to 500 characters.'});
+    res.json(await require('./find/assistant').understand(q, {ai:req.body.ai === true, signal, verify: false}));
+  }));
+  app.post('/api/find/similar', sameOrigin, express.raw({type:'application/octet-stream', limit:'10mb'}), deskRoute(async (req,res,signal) => {
+    if (!Buffer.isBuffer(req.body)) return res.status(400).json({error:'Choose a photo first.'});
+    res.json(await require('./find/assets').similar(req.body, {signal, offset: Math.max(0,parseInt(req.query.offset,10) || 0)}));
+  }));
+  app.post('/api/find/extract', sameOrigin, deskRoute(async (req,res,signal) => {
+    const {id, crop, original, format} = req.body || {};
+    if (typeof id !== 'string' || !id || id.length > 1000) return res.status(400).json({error:'Choose a saved picture.'});
+    const vector = format === 'svg';
+    const out = await require('./find/assets').extract(id, {signal, crop, original:original === true, format:vector ? 'svg' : 'png'});
+    res.set('X-Asset-Note', encodeURIComponent(out.note || ''));
+    res.set('X-Asset-Size', out.width + ' × ' + out.height);
+    res.set('Content-Disposition', vector ? 'attachment; filename="trace.svg"' : 'inline; filename="image.png"');
+    res.set('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.type(vector ? 'image/svg+xml' : 'image/png').send(out.data);
+  }));
+
   app.get('/api/find/start', (req, res) => {
     try { res.json(find.start()); } catch (e) { res.status(500).json({ error: e.message }); }
   });
@@ -1330,6 +1379,9 @@ function createApp() {
     res.on('close', () => { if (!res.writableEnded) stop.abort(); });
     const options = { ai: body.ai !== false, check: body.check !== false, expand: typeof body.expand === 'string' ? body.expand.slice(0, 12) : '', sort: typeof body.sort === 'string' ? body.sort.slice(0, 12) : '', signal: stop.signal };
     try {
+      if (body.deep === true && options.ai && options.check && !options.expand) {
+        options.deep = true; options.offset = Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0;
+      }
       if (body.stream !== true) return res.json(await find.find(q, options));
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');

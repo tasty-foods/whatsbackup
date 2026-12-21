@@ -1272,6 +1272,11 @@ async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false
     } finally {
       // How it ended, in one word, so the screen need not read it out of the message.
       state.outcome = state.error ? 'error' : outcome;
+      if (typeof process !== 'undefined' && process.parentPort) {
+        const { report } = require('../desktop-events');
+        if (state.failed || state.error || outcome === 'budget') report('issueAI');
+        if (state.done) report('indexed', state.done);
+      }
       ai.updateRun(state.runId, {
         items: state.done + state.failed + state.skipped,
         ok: state.done, failed: state.failed, skipped: state.skipped,
@@ -1446,6 +1451,7 @@ async function kick() {
     // pass — each ten minutes, each new message — re-arranged the whole
     // library: up to three whole-library calls a time, albums rebuilt.)
     // One that failed is not tried again for a day.
+    if (why === 'budget' && typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueAI');
     const unplaced = countUnplaced();
     const now = settings.read();
     let arrangedAt = Number(now.aiArrangedUnplaced) || 0;
@@ -1457,6 +1463,7 @@ async function kick() {
       else if (failedAt) settings.write({ aiArrangeFailedAt: 0 });
     }
   } catch (e) {
+    if (typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueAI');
     console.warn('[ai] background pass stopped:', e.message);
   } finally {
     const empty = !(state.done + state.failed + state.skipped) && !state.cost && !state.costCap && !state.tokensIn && !state.tokensOut;
@@ -1471,6 +1478,11 @@ async function kick() {
         cost_usd: state.cost, cost_cap_usd: state.costCap, finished_at: Date.now(),
       });
     } catch (e) { console.warn('[ai] could not close the background run:', e.message); }
+    if (!empty && typeof process !== 'undefined' && process.parentPort) {
+      const { report } = require('../desktop-events');
+      if (state.failed || state.error) report('issueAI');
+      if (state.done) report('indexed', state.done);
+    }
     if (empty && !state.message && !state.error) { state.message = before.message; state.error = before.error; state.outcome = before.outcome; }
     state.cost = 0; state.costCap = 0; state.tokensIn = 0; state.tokensOut = 0;
     kicking = false;
@@ -1524,16 +1536,25 @@ async function searchCompletion(request) {
 // every other job does. Why a step cannot run is on the error as `why`:
 // 'off', 'budget', 'resting' or 'none'.
 const refuseFind = (message, why) => Object.assign(new Error(message), { why });
-async function findCompletion(request, { task = 'find_plan', complex = false } = {}) {
-  const s = settings.read();
-  if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
-  if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+async function findCompletion(request, { task = 'find_plan', complex = false, canSendImages } = {}) {
+  const needsVision = !!request.images?.length;
+  // A paced provider can wait before sending. Recheck the owner's choices,
+  // the records and this search at that instant too, including on fallback.
+  const beforeCall = () => {
+    const s = settings.read();
+    if (request.signal?.aborted) throw refuseFind('Search cancelled.', 'cancelled');
+    if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
+    if (needsVision && (s.aiAnalyseImages === false || !canSendImages?.(s))) throw refuseFind('Picture review is unavailable.', 'off');
+    if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+  };
+  beforeCall();
   const tried = new Set();
   await prepareAutoRouting();
   for (;;) {
-    const cfg = pickProvider({ task, complex, request });
+    const needs = { task, complex, request, needsVision };
+    const cfg = pickProvider(needs);
     if (!cfg) {
-      const next = nextAvailable({});
+      const next = nextAvailable(needs);
       throw next ? refuseFind(`Every AI provider is resting - ${next.provider} is back around ${clock(next.until)}.`, 'resting') : refuseFind('No AI provider is set up.', 'none');
     }
     const lane = cfg.provider + '|' + cfg.restModel;
@@ -1543,12 +1564,12 @@ async function findCompletion(request, { task = 'find_plan', complex = false } =
     const meter = require('./request-meter').createRequestMeter({ store: ai, kind: 'find', model: cfg.model, provider: cfg.provider });
     let answered = false;
     try {
-      const r = await require('./provider').complete({ ...cfg, onUsage: meter.onUsage }, request);
+      const r = await require('./provider').complete({ ...cfg, beforeCall, onUsage: meter.onUsage }, request);
       answered = true;
       return { ...r, provider: cfg.provider, model: cfg.model };
     } catch (e) {
       // A search the owner typed over is not the provider's failure.
-      if (e.usageCharged || (request.signal && request.signal.aborted)) throw e;
+      if (e.why || e.usageCharged || (request.signal && request.signal.aborted)) throw e;
       if (limits.restAfter(e, cfg)) continue;
       throw e;
     } finally { meter.finish({ ok: answered }); }

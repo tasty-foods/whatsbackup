@@ -23,12 +23,19 @@ function clock() {
   }
   return { setTimeout, clearTimeout, advance, settle };
 }
-function harness(t, { hiddenLaunch = false } = {}) {
+function harness(t, { hiddenLaunch = false, alerts = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsbackup-shutdown-'));
   t.after(() => { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('whatsbackup-shutdown-')); fs.rmSync(root, { recursive: true, force: true }); });
   const app = new EventEmitter(), timer = clock(); let quits = 0, starts = 0;
   Object.assign(app, { isPackaged: true, getVersion: () => '2.2.0', setPath() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => true, whenReady: () => ({ then() {} }), quit: () => { quits++; }, exit() {} });
   const windows = [];
+  const notes = [], navigation = [];
+  const preferences = { startMinimized: hiddenLaunch, closeToTray: true, notifyMessages: true, notifyOnProblem: true };
+  class FakeNotification extends EventEmitter {
+    static isSupported() { return alerts; }
+    constructor(options) { super(); this.options = options; }
+    show() { notes.push(this); }
+  }
   class TestWindow extends EventEmitter {
     constructor(options) {
       super();
@@ -38,6 +45,7 @@ function harness(t, { hiddenLaunch = false } = {}) {
       this.scripts = [];
       this.webContents = {
         getURL: () => this.url,
+        send: (channel, value) => navigation.push([channel, value, this.scripts.slice()]),
         setWindowOpenHandler() {}, setFrameRate() {}, on() {}, setAudioMuted() {},
         executeJavaScript: async code => {
           this.scripts.push(code);
@@ -68,15 +76,15 @@ function harness(t, { hiddenLaunch = false } = {}) {
     process: { env: { LOCALAPPDATA: root }, resourcesPath: root, argv: hiddenLaunch ? ['--hidden'] : [] },
     setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout, setInterval: timer.setTimeout, setImmediate,
     countStart: () => { starts++; },
-    require: name => name === 'electron' ? { app, BrowserWindow: TestWindow, nativeImage: { createEmpty() {}, createFromPath() {} }, ipcMain: { handle() {} }, Notification: { isSupported: () => false } }
+    require: name => name === 'electron' ? { app, BrowserWindow: TestWindow, nativeImage: { createEmpty() {}, createFromPath() {} }, ipcMain: { handle() {} }, Notification: FakeNotification }
       : name === './updates' ? require('../electron/updates') : name === './migrate' ? { findOldInstall: () => null }
-      : name.endsWith('src' + path.sep + 'settings.js') ? { read: () => ({ startMinimized: hiddenLaunch, closeToTray: true }) } : require(name),
+      : name.endsWith('src' + path.sep + 'settings.js') ? { read: () => preferences } : require(name),
   });
   vm.runInContext(fs.readFileSync(path.join(directory, 'main.js'), 'utf8') + `
     startEngine = () => countStart();
     module.exports = {
       stop: stopEngine, restart: restartEngine,
-      openWindow, engineListening, extractFrames,
+      openWindow, engineListening, extractFrames, activity, raiseAlert,
       setChild(value) { child = value; value.on('exit', () => { if (child === value) child = null; }); },
       state() { return { suspended, quitting }; }
     };
@@ -84,8 +92,50 @@ function harness(t, { hiddenLaunch = false } = {}) {
   const child = new EventEmitter(), sent = []; let kills = 0;
   child.postMessage = message => { sent.push(message); }; child.kill = () => { kills++; return true; };
   context.module.exports.setChild(child);
-  return { ...context.module.exports, app, child, sent, timer, windows, kills: () => kills, quits: () => quits, starts: () => starts };
+  return { ...context.module.exports, app, child, sent, timer, windows, notes, navigation, preferences, kills: () => kills, quits: () => quits, starts: () => starts };
 }
+
+test('clicking a Windows activity reopens a retired dashboard and navigates after restoring its old view', async t => {
+  const h = harness(t, { alerts: true });
+  h.engineListening(8788);
+  const w = h.windows[0];
+  h.activity({ message: 1 });
+  await h.timer.advance(9000);
+  assert.equal(h.notes.length, 0);
+  w.snapshot = { view: 'media', y: 10 };
+  w.minimize();
+  await h.timer.advance(30000);
+  assert.equal(w.isDestroyed(), true);
+  h.activity({ message: 2, filename: 'private name' });
+  await h.timer.advance(9000);
+  assert.equal(h.notes.length, 1);
+  assert.equal(h.notes[0].options.body, '2 messages saved');
+  h.notes[0].emit('click');
+  await h.timer.settle();
+  assert.equal(h.windows[1].visible, true);
+  assert.deepEqual(h.navigation, [['wb:notification', 'convo', ['window.DashboardResume?.restore({"view":"media","y":10})']]]);
+  h.windows[1].url = 'https://untrusted.invalid/';
+  h.notes[0].emit('click');
+  await h.timer.settle();
+  assert.equal(h.navigation.length, 1);
+});
+
+test('disabled and foreground alerts stay silent and delayed alerts respect changes during grouping', async t => {
+  const h = harness(t, { hiddenLaunch: true, alerts: true });
+  h.engineListening(8788);
+  h.activity({ message: 2 });
+  h.preferences.notifyMessages = false;
+  h.preferences.notifyOnProblem = false;
+  await h.timer.advance(10000);
+  h.raiseAlert('storage');
+  assert.equal(h.notes.length, 0);
+  h.preferences.notifyOnProblem = true;
+  h.raiseAlert('storage');
+  assert.equal(h.notes.length, 1);
+  h.notes[0].emit('click');
+  await h.timer.settle();
+  assert.equal(h.navigation[0][1], 'storage');
+});
 
 test('desktop shutdown waits for the engine prepared-stop reply before killing, then waits for exit and profile release', async t => {
   const h = harness(t); let resolved = false;

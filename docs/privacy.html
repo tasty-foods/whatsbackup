@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy and your data | WhatsBackUp</title>
   <meta name="description" content="See where WhatsBackUp stores your archive and what each optional source, cloud connection and AI feature shares.">
-  <meta name="theme-color" content="#fbfaf5">
+  <meta name="theme-color" content="#080f0e">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <link rel="canonical" href="https://whatsbackup.cc/privacy.html">
   <meta property="og:type" content="website">
@@ -13,13 +13,13 @@
   <meta property="og:title" content="Privacy and your data | WhatsBackUp">
   <meta property="og:description" content="See where WhatsBackUp stores your archive and what each optional source, cloud connection and AI feature shares.">
   <meta property="og:url" content="https://whatsbackup.cc/privacy.html">
-  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=wb">
+  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=211">
   <meta property="og:image:alt" content="WhatsBackUp for Windows">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" href="/assets/wb-monogram.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/support.css">
+  <link rel="stylesheet" href="/assets/support.css?v=211">
 
   <script src="/assets/analytics.js" defer></script>
 </head>
@@ -31,7 +31,8 @@
   </div></header>
   <main id="main" class="shell">
     <section class="intro"><h1>Where your data goes.</h1><p class="lede">Your archive starts on your PC. Here’s what changes when you connect a source, add cloud storage or turn on AI.</p></section>
-    <section class="band" id="local"><h2>On your PC</h2><div><p>Your media uses the folder you choose. Messages, the archive index, settings and sign-in sessions live in the app’s data folder, normally <code>%LOCALAPPDATA%\WhatsBackUp\</code>.</p><p>Indexed text and cached thumbnails can remain visible on the PC when the original drive is offline. Opening originals and making new previews requires access to the files.</p><p>Keep that folder private. Its browser profiles hold active account sessions. Windows secure storage protects saved provider keys and Google authorizations.</p></div></section>
+    <section class="band" id="local"><h2>On your PC</h2><div><p>Your media uses the folder you choose. Messages, the archive index, settings and sign-in sessions live in the app’s data folder, normally <code>%LOCALAPPDATA%\WhatsBackUp\</code>.</p><p>Indexed text and cached thumbnails can remain visible on the PC when the original drive is offline. Opening originals and making new previews requires access to the files.</p><p>Keep that folder private. Its browser profiles hold active account sessions. Windows secure storage protects saved provider keys and Google authorizations.</p>
+      <p>Grouped activity alerts show counts without names, filenames or message text. Choose <a href="/faq.html#notifications">which alerts appear</a> in <b>Settings → App</b>.</p></div></section>
     <section class="band" id="phone"><h2>Phone &amp; contacts</h2><div>
       <p>Phone backups use <code>%LOCALAPPDATA%\KeyphoneDesk\</code>. Windows protects saved SMS and their contact labels under your account. Photos and files are ordinary local copies. Pairing your phone and linking WhatsApp are separate choices.</p>
       <p>Messages from both sources can appear in a single conversation when the numbers match. The archives stay separate. WhatsApp conversations are read-only. When you send a text, WhatsBackUp passes the number and message over Bluetooth to your phone for carrier delivery.</p>
@@ -43,7 +44,7 @@
     <section class="band" id="sources"><h2>Connected sources</h2><dl class="entries">
       <div><dt>WhatsApp</dt><dd>Your linked device reads the messages and media you choose to save. Optional Status Studio sends posts to WhatsApp when you enable live posting.</dd></div>
       <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads messages that match your import and saves their attachments. You supply the Google desktop OAuth client.</dd></div>
-      <div><dt>Google Photos</dt><dd>The Picker lets Google share the items you select. Takeout imports read an extracted folder on your PC. The separate experimental timeline importer uses a signed-in browser profile to download available photos and videos.</dd></div>
+      <div><dt>Google Photos</dt><dd>The Picker lets Google share the items you select. Takeout imports read an extracted folder on your PC. The separate experimental timeline importer uses a signed-in browser profile to download available photos and videos. A connection check can contact Google to verify your saved sign-in.</dd></div>
       <div><dt>ChatGPT and Gemini image imports</dt><dd>You sign in to each service in a separate browser profile. The app reads available conversation images from ChatGPT and generated Library images from Gemini.</dd></div>
     </dl></section>
     <section class="band" id="cloud"><h2>Cloud copies</h2><div>
@@ -53,11 +54,15 @@
     </div></section>
     <section class="band" id="pcloud"><h2>pCloud links and storage</h2><div>
       <p>Save PC space runs only on your approval. It compares older PC copies against the file details and checksums on your pCloud account and moves verified local copies to the Windows Recycle Bin. Search data and cached previews stay on this PC. Checking originals creates no public links. <a href="faq.html#save-space">Review your copies</a></p>
-      <p>Creating links in WhatsBackUp needs separate pCloud account access. Windows encrypts the saved access token. Choose <b>Disconnect pCloud</b> to remove the local connection.</p>
+      <p>Creating links in WhatsBackUp needs separate pCloud account access. Windows encrypts the saved access token. A connection check can contact pCloud to verify that access. Choose <b>Disconnect pCloud</b> to remove the local connection.</p>
       <p>When you choose <b>Create link</b>, WhatsBackUp checks the selected file’s metadata and checksum against pCloud before requesting a link. It sends your chosen password and requested expiry to pCloud for shared pages. <a href="/faq.html#pcloud">How to share</a></p>
       <p>Anyone with a working link can download the file unless a password is required. pCloud controls direct link expiry. Manage existing shared links in pCloud, even after disconnecting WhatsBackUp.</p>
     </div></section>
-    <section class="band" id="ai-data"><h2>Optional AI</h2><div><p>Basic browsing, message search and local document text indexing work without a provider key. When you enable AI, your PC sends the content needed for that feature to the provider you configure.</p><p>Depending on the task, this can include images, sampled video frames, document content, chat excerpts, audio for transcription (a voice note, or a request you speak), or a search request with short excerpts of the best matches. Review the data notice, provider and budget in <b>Settings → AI &amp; search</b>.</p>
+    <section class="band" id="ai-data"><h2>Optional AI</h2><div>
+      <p>Search as you type, document text indexing and comparison with a picture you paste or choose run on your PC. These features work without a provider key.</p>
+      <p>When you submit a request with AI on, your provider may receive the request for interpretation or translation and short excerpts of matching results. Spoken requests and voice notes you transcribe go to a speech provider.</p>
+      <p>With AI photo analysis enabled, visual search can send up to eight resized previews per batch, each up to 512 pixels on its longest side. For logo searches, matching filenames or captions can accompany the pictures. <b>Check more pictures</b> requests another batch, which can include unindexed images.</p>
+      <p>AI indexing can also send images, sampled video frames, document text, scanned pages or chat excerpts. Review the data notice, provider and budget in <b>Settings → AI &amp; search</b>.</p>
       <p>If you save a Yiddish Tools key, voice notes detected as Yiddish or selected for Yiddish transcription also go to Yiddish Tools. Recordings and transcripts are stored in your team’s library and use your team’s plan or credits. <a href="https://yiddish.tools/privacy">Yiddish Tools enables training by default.</a> The team owner or administrator can switch it off before uploading recordings.</p></div></section>
     <section class="band" id="chatgpt"><h2>ChatGPT access</h2><div>
       <p>This connection starts off. If enabled, a dedicated OpenAI tunnel lets ChatGPT request saved content from your running PC. Everyone who can use that tunnel can access the same archive. Keep the tunnel and plugin private.</p>
@@ -67,7 +72,7 @@
       <p>Choose <b>Settings → ChatGPT access → Disconnect</b> to stop the connection and clear its local profile. Disconnect before uninstalling and revoke unused keys with OpenAI. Results already in ChatGPT remain there. <a href="/faq.html#chatgpt">Connection help</a></p>
     </div></section>
     <section class="band" id="remove"><h2>Disconnect or remove data</h2><div><p>Unlink WhatsApp in your phone’s <b>Linked devices</b> list. Disconnect other sources in <b>Settings → Sources</b>. You can also revoke Google permissions in your Google Account.</p><p>Uninstalling leaves the archive available. To remove it, review the phone backup folder, chosen media folder, app data, exports and cloud copies separately.</p></div></section>
-    <section class="band" id="website"><h2>This website</h2><div><p>GitHub Pages hosts this site, and GitHub serves installer downloads. The home and download pages may request current release information from GitHub. The sample chat is fictional and filters locally in the browser. The contact form opens a draft in your own email app.</p><a href="/contact.html">Ask about privacy →</a></div></section>
+    <section class="band" id="website"><h2>This website</h2><div><p>GitHub Pages hosts this site, and GitHub serves installer downloads. The home and download pages may request current release information from GitHub. The contact form opens a draft in your own email app.</p><a href="/contact.html">Ask about privacy →</a></div></section>
   </main>
   <footer><div class="shell">
     <div class="foot-row"><a class="brand" href="/" aria-label="WhatsBackUp home"><img src="/assets/wb-monogram.svg" width="30" height="30" alt="">WhatsBackUp</a>

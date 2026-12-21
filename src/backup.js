@@ -357,6 +357,12 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
     }
   } finally {
     state.running = false;
+    if (typeof process !== 'undefined' && process.parentPort) {
+      const {report} = require('./desktop-events');
+      if (!started || state.failed) report('issueCopy');
+      if (started && state.copied) report('copied', state.copied);
+    }
+    if (started && state.copied && typeof process !== 'undefined' && process.parentPort) require('./find/activity').record('copies', state.copied);
     if (started) { state.finishedAt = Date.now(); state.lastSweepAt = state.finishedAt; probe.at = 0; }
     scheduleNudge();
   }

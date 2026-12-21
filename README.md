@@ -1,5 +1,11 @@
 # WhatsBackUp
 
+Version 2.11.0 opens in **[Ask AI](https://whatsbackup.cc/faq.html#ask-ai)** by default. Type to search your PC or paste a picture to compare it with saved images. Try “Find the WB logo and check Google Photos and pCloud.” You can also create a saved Library view or review a suggested setting change before confirming it.
+
+Find an unindexed attachment through its name, caption or nearby conversation. Optional AI can [check resized pictures](https://whatsbackup.cc/faq.html#picture-search) in batches of up to eight. Review the match, crop or isolate a logo, and copy it or save a PNG. **Trace SVG** approximates simple flat colours. The original stays unchanged.
+
+Emerald is the default dark theme. Use [Change colours](https://whatsbackup.cc/faq.html#themes) at the top right to switch to Cobalt, Amethyst, Copper, Light or Match system. Choose your opening screen in **Settings → Appearance** and [Windows notifications](https://whatsbackup.cc/faq.html#notifications) in **Settings → App**.
+
 Version 2.10.0 adds **Contacts**, one searchable list for multiple Google accounts, saved WhatsApp contacts and your Bluetooth phonebook. See each source, compare possible duplicates and review missing contacts before copying them to your preferred Google account. [Connect Google Contacts](GOOGLE_SETUP.md#google-contacts).
 
 **Conversations** brings WhatsApp and Bluetooth texts together. Open **All**, **WhatsApp** or **SMS** at the latest messages. In the Windows app, **Enter** or **Send SMS** immediately sends a text through your paired phone. Carrier charges may apply. WhatsApp stays read-only in Conversations. [Phone setup and contact matching](INSTALL.md#phone-on-windows) explains the delivery ticks, duplicate checks and optional Google Contacts connection.
@@ -12,18 +18,12 @@ Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & impor
 
 Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. See [Phone setup and migration](INSTALL.md#phone-on-windows).
 
-Version 2.6.0 opens on **Ask anything**, which replaces Search & ask. One box
-searches file names, captions, messages, photo and video descriptions, document
-text, voice-note transcripts, topics, chats, albums and people together, and
-shows results while you type. Requests can be typed in any language. With AI
-enabled, press Enter to have the request understood (people, dates, kinds,
-exclusions and the same idea in other languages), the best findings checked and
-a question answered with numbered sources. A provider that offers speech also
-takes spoken requests through the microphone button. Reading files the AI has
-not read yet and building the index for search by meaning both show their price
-and start only when you choose them. Choose another opening screen in
-**Settings → Appearance**. The engine is in `src/find/`, the screen in
-`public/find.js`.
+Version 2.6.0 introduced **Ask anything**, now **Ask AI**. Search filenames,
+captions, messages, photo and video descriptions, document text, voice-note
+transcripts, topics, chats, albums and people together. Optional AI interprets
+multilingual requests and answers questions with numbered sources. The microphone
+needs a speech provider. Set up providers and a budget in **Settings → AI & search**.
+Provider charges may apply.
 
 Version 2.5.2 adds optional **Yiddish Tools** transcription. In **Settings →
 AI & search**, enable voice transcription with OpenAI or Groq and save your
@@ -182,7 +182,8 @@ success.
 
 ## Content search and AI sorting (`src/content/`, `src/ai/`)
 
-Off by default; needs the user's own key. Two passes:
+Local search and document text indexing work without a key. AI starts off and
+uses the provider and budget you choose.
 
 **label** — detailed descriptions, object states and visible text are cached in
 `ai_labels`. Photos are resized before a vision request; identical photo bytes
@@ -193,12 +194,17 @@ be transcribed by the chosen AI provider. Chats send a digest of 30 newest +
 30 sampled messages at 200 chars each. Old labels or changed detail settings
 may require fresh indexing and additional provider usage.
 
-**search** — typing searches the saved index locally. “Interpret search with AI”
-expands the query and verifies candidate excerpts against it. The provider sees
-the query and short matching excerpts. Results identify their document page or
-video timestamp. Names/captions can be included or excluded. Saved views retain
-that scope. Existing archives need **Library → Manage index → Build content
-index** to add the new detail; **Read document text locally** needs no AI key.
+**Search** — typing searches saved text locally. **Read document text locally**
+works without AI. Submitting with AI can send the request and short excerpts
+of matching results to the provider. Results can identify a document page or
+video timestamp.
+
+**Picture checks** — with AI photo analysis enabled, visual search can send
+up to eight previews per batch, each resized to fit within 512 × 512 pixels.
+For logo searches, matching filenames or captions can accompany the previews.
+**Check more pictures** includes unindexed pictures without text clues.
+Unavailable previews are skipped. The search engine lives in `src/find/` and
+the interface in `public/find.js` and `public/archive-desk.js`.
 
 Expensive decoding runs in bounded worker threads, with one thumbnail lane and
 one indexing lane. Quiet/Balanced/Faster controls limit concurrent AI requests.
@@ -324,41 +330,19 @@ Desktop updater diagnostics are saved under `<appHome>/logs/updates.log`.
 
 ## Website (`docs/`)
 
-The marketing site, built to be published straight from this repo:
-**Settings → Pages → Deploy from a branch → `master` / `/docs`**, which serves it at
-`https://tasty-foods.github.io/whatsbackup/`.
-
-Five static pages, one stylesheet, inline SVG. No build step, no framework, no
-webfonts, and the only third-party request on the whole site is an optional
-`api.github.com` call that upgrades the download button to point at the newest
-release asset — the button works without it.
-
-**The design is an archive, because the product is one.** Paper and ink rather
-than a dark gradient; a system serif doing the talking with mono reserved for
-labels, catalogue references and figures; hairline rules instead of cards;
-numbered `§` sections in the margin like a finding aid; the disclosure block set
-as a rubber stamp. One vermilion accent, used sparingly. Deliberately *not* a
-messaging app's green, and no WhatsApp mark anywhere.
-
-The hero carries the argument on its own: a contact sheet of twelve frames with
-two already empty and marked *no longer available*. That is the product's whole
-case in one glance, and it is reused as the social card, the favicon and the 404.
+[whatsbackup.cc](https://whatsbackup.cc/) uses static files in `docs/` on
+`master`, served by GitHub Pages. No build step is needed. The download page
+links to a specific Windows installer even without JavaScript. A GitHub release
+lookup can update that link when a newer stable installer is available.
 
 ```bash
 node tools/serve-site.js     # preview at http://127.0.0.1:4321
-npm run og                   # re-render docs/assets/og.png (the social card)
+node --test tests/site.test.cjs
 ```
 
-Written for search engines *and* for the AI assistants people now ask instead:
-`SoftwareApplication` / `FAQPage` / `HowTo` / `Article` JSON-LD, a `sitemap.xml`,
-a `robots.txt` that names the AI crawlers explicitly, and an `llms.txt` giving a
-model the whole product — including the caveats — in one plain-text file. Every
-answer leads with the answer, because that is the sentence that gets quoted.
-
-**Moving to a custom domain** means changing the absolute URLs in one pass —
-`canonical`, `og:url`, `og:image`, the JSON-LD `@id`/`url` fields, `sitemap.xml`,
-`robots.txt`, `llms.txt` and the three links in `404.html` — then adding a `CNAME`
-file to `docs/`. Everything else is relative and moves by itself.
+Keep the version in `index.html`, `download.html` and `llms.txt` aligned with
+`package.json`. Check the installer URL and release notes together. Update the
+help and privacy pages whenever a feature changes what leaves the PC.
 
 `docs/` is deliberately outside the electron-builder `files` list, so none of it
 ships inside the installer.

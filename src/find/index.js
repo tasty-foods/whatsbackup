@@ -19,10 +19,12 @@
 // standing, with a line saying why.
 //
 // What may be sent is what the rest of the app already sends under the same
-// consent: the request itself and short excerpts of what was found. A
+// consent: the request itself, short excerpts and, with photo analysis
+// enabled, a bounded set of resized previews for visual queries. A
 // document's own words go only when the owner allowed that in Settings.
 const planner = require('./plan');
 const retrieve = require('./retrieve');
+const visual = require('./visual');
 
 const CANDIDATES = 30;
 const CACHE_MAX = 80;
@@ -242,7 +244,7 @@ function nameOf(row) {
   if (!row.author || row.author === 'me') return '';
   try { return require('../contacts').resolve(row.author) || ''; } catch (_) { return ''; }
 }
-function publicItem(h, m, tables) {
+function publicItem(h, m, tables, withSource = false) {
   const base = { key: h.key, type: h.type, id: h.id, ts: h.ts || 0, score: round(h.rel), by: h.sem && h.lex ? 'both' : h.sem ? 'meaning' : 'words' };
   if (h.partial) base.partial = true;
   if (h.row) {
@@ -261,11 +263,24 @@ function publicItem(h, m, tables) {
   if (h.contact) return { ...base, title: h.contact.name || h.contact.number, number: h.contact.number, hasChat: h.contact.hasChat, isGroup: h.contact.isGroup };
   // A file: the passage that matched, and where in the file it is.
   const rec = h.rec, p = h.passage;
-  const out = { ...base, record: rec, chat: rec.chat || '', dir: rec.dir || '', snippet: '', evidence: '' };
+  const out = { ...base, record: rec, chat: rec.chat || '', dir: rec.dir || '', indexed: !!h.indexed, snippet: '', evidence: '' };
+  if (h.picture || withSource) out.picture = require('./assets').canPreview(rec);
+  if (h.verified) {
+    out.verified = true; out.by = 'visual';
+    if (h.crop) out.crop = h.crop;
+  }
+  const sourceOf = row => ({ chatId: row.chatId, id: row.id, chat: row.chatName || '', ts: row.ts });
+  if (h.context) {
+    out.source = sourceOf(h.context.source);
+    out.context = { ...sourceOf(h.context.row), snippet: retrieve.snippet(h.context.row.body, m, { length: 220 }) };
+  } else if (withSource) {
+    const row = require('../messages').getById?.(rec.id);
+    if (row && (!row.mediaId || row.mediaId === rec.id)) out.source = sourceOf(row);
+  }
   if (p && p.metadata) {
     // The name passage holds chat, caption and file names in one line; show
     // the one that matched.
-    const fields = [['Caption', rec.caption], ['File name', rec.docName], ['File name', rec.originalFilename], ['Chat', rec.chat]];
+    const fields = [['Caption', rec.caption], ['File name', rec.docName], ['File name', rec.originalFilename], ['Chat', rec.chat], ['File name', rec.filename]];
     const hit = fields.find(([, text]) => text && /\[\[/.test(retrieve.snippet(text, m))) || (p.generatedName ? ['Name', p.text] : null);
     if (hit) { out.evidence = hit[0]; out.snippet = retrieve.snippet(hit[1], m, { length: 200 }); }
   } else if (p) {
@@ -280,7 +295,7 @@ function publicItem(h, m, tables) {
 
 function present(found) {
   const groups = {};
-  for (const [type, list] of Object.entries(found.groups)) groups[type] = list.map((h) => publicItem(h, found.matcher, found.tables));
+  for (const [type, list] of Object.entries(found.groups)) groups[type] = list.map((h, i) => publicItem(h, found.matcher, found.tables, found.plan.visual && i < 8));
   // The best of everything for the top of the page: three of a kind at most.
   const top = [], per = {};
   for (const h of found.ranked) {
@@ -290,16 +305,18 @@ function present(found) {
     top.push(h.key);
     if (top.length >= 8) break;
   }
-  return { groups, counts: found.counts, total: found.total, top, loose: found.loose };
+  return { groups, counts: { ...found.counts }, total: found.total, top, loose: found.loose, coverage: { ...found.coverage } };
 }
 
 /* ---------------- the search ---------------- */
 // options.ai     false keeps everything on this PC
 // options.check  false stops before the AI reads the findings
+// options.deep   explicitly inspect another batch of unindexed pictures
+// options.offset position of that batch in the eligible unread list
 // options.expand a kind to return in full ("image"), for "show all"
 // options.sort   "newest", "oldest" or "relevance", picked on screen, over what was asked
 // options.emit   called with each step as it finishes
-async function find(raw, { ai: useAi = true, check = true, expand = '', sort = '', emit = () => {}, signal = null, now = Date.now() } = {}) {
+async function find(raw, { ai: useAi = true, check = true, deep = false, offset = 0, expand = '', sort = '', emit = () => {}, signal = null, now = Date.now() } = {}) {
   const started = Date.now();
   const query = clean(raw);
   const state = { query, stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: [], answer: '', sources: [], read: 0, notices: [], cost: 0, ai: { used: false, provider: '', model: '' }, ms: 0 };
@@ -309,7 +326,7 @@ async function find(raw, { ai: useAi = true, check = true, expand = '', sort = '
   const finish = () => { state.ms = Date.now() - started; say({ type: 'done', ms: state.ms, cost: round(state.cost * 1000) / 1000, ai: state.ai, stage: state.stage }); return state; };
   const show = (stage, plan, found) => {
     Object.assign(state, present(found), { stage, plan: planner.publicPlan(plan, found.person) });
-    say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, total: state.total, top: state.top, loose: state.loose, ms: Date.now() - started });
+    say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, total: state.total, top: state.top, loose: state.loose, coverage: state.coverage, ms: Date.now() - started });
   };
   if (!query) return finish();
   const ctx = { isChat: retrieve.isChat };
@@ -330,9 +347,12 @@ async function find(raw, { ai: useAi = true, check = true, expand = '', sort = '
 
   // Understanding the request and looking by meaning, side by side.
   say({ type: 'status', step: 'understand' });
+  // A named mark needs the actual brand. Approximate vector neighbours
+  // neither identify a different logo nor help page the unread pictures.
+  const useVectors = local.visual !== 'logo' && !deep;
   const [read, vectors] = await Promise.all([
     understand(query, { now, signal }).catch((error) => ({ error })),
-    byMeaning([query], { signal }),
+    useVectors ? byMeaning([query], { signal }) : { hits: null, cost: 0 },
   ]);
   if (stopped()) return state;
   state.cost += (read.cost || 0) + (vectors.cost || 0);
@@ -358,7 +378,29 @@ async function find(raw, { ai: useAi = true, check = true, expand = '', sort = '
     show(plan === local ? 'words' : 'understood', plan, found);
   }
   // Nothing to read into: a list of everything inside a date or a chat needs no checking.
-  if (!check || expand || !found.total || read.error || (!found.matcher.n && plan.intent !== 'question')) return finish();
+  if (read.error || (!found.matcher.n && plan.intent !== 'question')) return finish();
+
+  // A request for a picture can succeed even when no text hit exists.
+  // A text-only judge cannot verify a logo. Its results must never be
+  // presented as a visual check merely because a filename contains a word.
+  if (plan.visual && (plan.intent === 'find' || plan.isolate || deep === true)) {
+    const reviewed = await visual.review(query, found, {
+      signal, deep: deep === true, offset, cachedOnly: !check || !!expand,
+      onStart: count => say({ type: 'status', step: 'visual', count }),
+    });
+    if (stopped()) return state;
+    if (reviewed.notice) notice('visual', reviewed.notice);
+    state.cost += reviewed.cost || 0;
+    if (reviewed.read) {
+      state.ai = { used: true, provider: reviewed.provider || state.ai.provider, model: reviewed.model || state.ai.model };
+      state.read = reviewed.read;
+      state.best = reviewed.best;
+    }
+    show(reviewed.read ? 'checked' : state.stage, plan, found);
+    if (reviewed.read) say({ type: 'checked', best: state.best, read: state.read, answer: '', sources: [] });
+    return finish();
+  }
+  if (!check || expand || !found.total) return finish();
 
   // The AI reads the best of what was found.
   say({ type: 'status', step: 'check', count: Math.min(CANDIDATES, found.total) });
@@ -462,6 +504,6 @@ function startNow() {
   return out;
 }
 
-const reset = () => { planCache.clear(); judgeCache.clear(); languageCache = null; startCache = null; retrieve.forget(); };
+const reset = () => { planCache.clear(); judgeCache.clear(); languageCache = null; startCache = null; retrieve.forget(); visual.reset(); };
 
 module.exports = { find, hear, start, aiState, archiveLanguages, evidenceFor, candidatesOf, reset, JUDGE_SCHEMA, MAX_SPOKEN_BYTES };

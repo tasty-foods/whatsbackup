@@ -663,6 +663,7 @@ async function scan({ reason = 'manual' } = {}) {
     state.lastError = e.message;
     // A sign-in that could not be checked is still saved: an error, not "unlinked".
     state.status = (state.linked || e.message === UNSURE) ? 'error' : 'unlinked';
+    if (typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueImport');
     log('scan failed:', e.message);
     return { ok: false, error: e.message };
   } finally {

@@ -39,6 +39,13 @@ const waiting = new Map();
 const sendFails = new Map();
 
 const s = () => settings.read();
+function reportStatus(event) {
+  // A delivery or history failure is never a reason to resend the status.
+  // Do not let an unavailable tray change the outcome of the original post.
+  try {
+    if (typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report(event);
+  } catch (_) {}
+}
 const folderPath = () => (s().statusFolder && s().statusFolder.trim()) || path.join(cfg.APP_HOME, 'status-inbox');
 
 /* ---------------- when ---------------- */
@@ -257,6 +264,7 @@ function recordFailure(err, meta) {
   }
   store.addHistory({ slotId: meta.slotId || null, source: meta.source, sourceRef: err.sourceRef || null, ok: 0, error: err.message, type: 'error' });
   health.consecutiveFailures++; health.lastError = err.message; health.lastErrorAt = Date.now();
+  if (!s().statusDryRun) reportStatus('issueStatus');
 }
 
 // The small copy shown in the history. A file that comes round again (a dry
@@ -292,6 +300,7 @@ async function postComposed(composed, meta) {
     if (composed.key) sendFails.delete(composed.key);
     store.addHistory({ ...hist, ok: 1, waMsgId: r.id });
     health.consecutiveFailures = 0; health.lastOkAt = Date.now(); health.lastError = null;
+    reportStatus(r.id ? 'status' : 'issueStatus');
     console.log(`[status] Posted ${composed.describe}`);
     return { ok: true, id: r.id };
   } catch (e) {
@@ -315,6 +324,7 @@ async function postComposed(composed, meta) {
     }
     store.addHistory({ ...hist, ok: 0, error: e.message });
     health.consecutiveFailures++; health.lastError = e.message; health.lastErrorAt = Date.now();
+    reportStatus('issueStatus');
     console.error(`[status] Post failed: ${e.message} (${health.consecutiveFailures} in a row)`);
     return { ok: false, error: e.message };
   }
@@ -326,6 +336,7 @@ async function runSlot(slot, now) {
     // The day is full. Say so once and wait for the slot's next regular time.
     waiting.delete(slot.id);
     store.addHistory({ slotId: slot.id, source: slot.source, ok: 0, dry: 0, error: 'skipped: ' + cap, type: 'skip' });
+    if (!s().statusDryRun) reportStatus('statusSkipped');
     store.updateSlot(slot.id, { nextRunAt: computeNextRun(slot, now) });
     return;
   }
@@ -372,6 +383,7 @@ async function tick() {
           // Due while the PC was off, or held back until it was too late to
           // still make sense. One line, then on to the next regular time.
           const why = waiting.get(slot.id); waiting.delete(slot.id);
+          if (!st.statusDryRun) reportStatus('statusSkipped');
           store.addHistory({ slotId: slot.id, source: slot.source, ok: 0, type: 'skip', error: `skipped: missed by more than ${Math.round(catchup / 60000)} min` + (why ? ` - ${why}` : '') });
           store.updateSlot(slot.id, { nextRunAt: computeNextRun(slot, now) });
           continue;
@@ -379,10 +391,12 @@ async function tick() {
         await runSlot(slot, now);
       } catch (e) {
         // One schedule in trouble must not stop the ones after it.
+        if (!st.statusDryRun) reportStatus('issueStatus');
         console.error(`[status] slot ${slot.id} failed:`, e.message);
       }
     }
   } catch (e) {
+    if (!st.statusDryRun) reportStatus('issueStatus');
     console.error('[status] tick failed:', e.message);
   } finally { running = false; }
 }
