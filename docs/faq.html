@@ -31,7 +31,7 @@
   </div></header>
   <main id="main" class="shell">
     <section class="intro"><h1>Help with your archive.</h1><p class="lede">Choose a question to see the steps.</p></section>
-    <nav class="jump" aria-label="Jump to topic"><a href="#basics">Getting started</a><a href="#phone">Phone &amp; SMS</a><a href="#sources">Imports</a><a href="#chatgpt">ChatGPT</a><a href="#ai">Search &amp; tools</a><a href="#sharing">Sharing</a><a href="#privacy">Storage &amp; privacy</a></nav>
+    <nav class="jump" aria-label="Jump to topic"><a href="#basics">Getting started</a><a href="#phone">Phone &amp; SMS</a><a href="#contacts">Contacts</a><a href="#sources">Imports</a><a href="#chatgpt">ChatGPT</a><a href="#ai">Search &amp; tools</a><a href="#sharing">Sharing</a><a href="#privacy">Storage &amp; privacy</a></nav>
     <section id="basics" class="band"><h2>Getting started</h2><div>
       <details><summary>How do I save my first WhatsApp chat?</summary><p>Finish setup to see the QR code on your PC. On your phone, open <b>Linked devices → Link a device</b> and scan the QR code. Keep the desktop app running to save new messages and the media types you select. <a href="/download.html#install">Installation steps</a></p></details>
       <details><summary>How far back can I go?</summary><p>Choose <b>Import older chats</b>. The app can request up to 100,000 messages per chat. How much it receives depends on the history and files WhatsApp still makes available to your linked device.</p></details>
@@ -52,14 +52,28 @@
         <p>The clock means the phone accepted the text. One tick means it appears in Sent. Two ticks mean the phone reported delivery. These marks do not show whether anyone read the text. A phone or carrier that lacks delivery reports may only show one tick.</p>
         <p>If the connection drops, check Sent on your phone before trying again. WhatsBackUp never retries a send automatically.</p>
       </details>
-      <details id="contacts"><summary>Will contacts match across devices?</summary>
-        <p>Open <b>Phone → Contacts → Read phonebook</b>. Allow Bluetooth access on a supported handset. WhatsBackUp groups matching numbers from your phone and WhatsApp. Review conflicting names. Your WhatsApp contacts stay read-only.</p>
-        <p><b>Phone to Google.</b> Set up your Google desktop client in <b>Sources &amp; imports</b> and choose <b>Connect Google Contacts</b> on the Contacts tab. Use <b>+ Google</b> for individual contacts. You can also turn on automatic copying every 15 minutes for new phone contacts without conflicts.</p>
-        <p><b>Google or WhatsApp to phone.</b> Choose <b>Send to phone</b>, then accept and save the contact card on the handset. This requires Bluetooth Object Push. Each card needs your approval on the phone. <a href="/privacy.html#phone">Contact permissions</a></p>
+    </div></section>
+    <section class="band"><h2>Contacts</h2><div>
+      <details id="contacts"><summary>How do I see all my contacts in one place?</summary>
+        <p>Open <b>Contacts → Accounts</b>. Choose <b>Add Google account</b> for each address book. For a paired Bluetooth phone, choose <b>Read phonebook</b> and allow access on the handset. Saved WhatsApp contacts appear automatically and stay read-only.</p>
+        <p>Search by name, number or email. Open a person to compare the sources. WhatsBackUp groups matching details on your PC and leaves the original entries in their accounts.</p>
+        <p>For your first Google connection, set up a desktop OAuth client in <b>Sources &amp; imports</b> and enable the People API. If your work setup blocks personal Gmail, open <b>Work account blocking personal Gmail?</b> in Accounts to use a separate desktop client.</p>
+      </details>
+      <details id="copy-contacts"><summary>How do I copy missing contacts to one Google account?</summary>
+        <p>In <b>Contacts → Accounts</b>, choose <b>Make main</b> beside a verified address. This sets your preferred names and the destination for new copies. Choosing the main account alone copies nothing.</p>
+        <p>Choose <b>Copy to Google…</b> and select up to 50 people. Review their names, numbers, emails and the destination before choosing <b>Save to Google</b>. Anyone with access to that account can see the copies.</p>
+        <p>WhatsBackUp leaves out existing contacts, conflicts, duplicates, unnamed entries and Gmail suggestions. You can keep work and personal contacts in their original accounts and still search both. <a href="/privacy.html#google-contacts">Contact permissions</a></p>
+      </details>
+      <details id="gmail-suggestions"><summary>Where are the people I’ve emailed but never saved?</summary>
+        <p>In <b>Contacts → Accounts</b>, choose <b>Include suggestions</b> beside the Google account and allow access to Other contacts. Browse them under <b>Suggestions</b>. To keep one, save it in Google Contacts, then choose <b>Refresh</b> in WhatsBackUp.</p>
+      </details>
+      <details id="phone-contacts"><summary>Can I keep my Bluetooth phonebook up to date?</summary>
+        <p><b>Phone to Google.</b> Automatic copying is off by default. After choosing a <a href="#copy-contacts">main Google account</a>, you can enable it in <b>Contacts → Accounts</b>. WhatsBackUp checks every 15 minutes while running and copies only new phone contacts without conflicts. Review older entries with <b>Copy to Google…</b>.</p>
+        <p><b>Google or WhatsApp to phone.</b> Read the phonebook first. Open a missing contact, choose <b>Send to phone</b>, then accept and save the card on the handset. This requires Bluetooth Object Push. Choose <b>Read phonebook</b> again to see the change.</p>
       </details>
       <details id="duplicate-contacts"><summary>How do I handle duplicate contacts?</summary>
-        <p>In <b>Phone → Contacts</b>, choose <b>Review contacts</b>. Matching names or shared numbers can belong to different people. WhatsBackUp never deletes contacts automatically.</p>
-        <p>Choose <b>Open Google Merge &amp; fix</b>. Check the account and review its suggestions before merging. Repeat for each Google account, then select <b>Refresh Google</b> in WhatsBackUp. Edit repeated phone entries on the handset and select <b>Read phonebook</b> again.</p>
+        <p>Open <b>Contacts → Review</b> when it appears. Compare the sources before combining records. Shared numbers and matching names can belong to different people. WhatsBackUp never deletes contacts automatically.</p>
+        <p>Choose <b>Google Merge &amp; fix</b>. Check the account and review its suggestions before merging. Repeat for each Google account, then choose <b>Refresh</b> in WhatsBackUp. Edit repeated phone entries on the handset and choose <b>Read phonebook</b> again.</p>
       </details>
     </div></section>
     <section id="sources" class="band"><h2>Imports</h2><div>

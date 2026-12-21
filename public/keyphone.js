@@ -91,6 +91,15 @@ const KeyphonePhotos = (() => {
   const action = name => root.querySelector('[data-kp="' + name + '"]');
   const query = byId('query');
   const nav = document.getElementById('nav-keyphone');
+  const shortcut = document.getElementById('open-contact-list');
+  if (shortcut && window.desktop.contactBooks) {
+    shortcut.hidden = false;
+    shortcut.onclick = () => {
+      setView('keyphone');
+      changePage('contacts', true);
+      window.scrollTo(0,0);
+    };
+  }
   nav.hidden = false;
   let active = false, state = null, busy = false, polling = false, page = 'overview';
   let refreshTimer, searchTimer, offset = 0, request = 0, generation = 0;
@@ -141,7 +150,7 @@ const KeyphonePhotos = (() => {
     byId('main').hidden = false;
     notify(byId('title'), state.deviceName || 'Your phone');
     notify(byId('device'), state.paired ? 'Paired via Bluetooth' : 'Pair in Windows, then choose Connect phone.');
-    notify(byId('contact-count'), state.contacts ? count(state.contacts) : '');
+    notify(byId('contact-count'), !window.desktop.contactBooks && state.contacts ? count(state.contacts) : '');
     action('enroll').hidden = state.paired;
     for (const name of toggle) {
       const button = action(name);
@@ -262,6 +271,19 @@ const KeyphonePhotos = (() => {
     offset = 0;
     query.value = '';
     page = next;
+    const standalone = page === 'contacts' && !!window.desktop.contactBooks;
+    if (shortcut && !shortcut.hidden) {
+      for (const [item, current] of [[shortcut, active && standalone], [nav, active && !standalone]]) {
+        item.classList.toggle('active', current);
+        if (current) item.setAttribute('aria-current', 'page');
+        else item.removeAttribute('aria-current');
+      }
+      root.querySelector('.kp-heading').hidden = standalone;
+      root.querySelector('.kp-toolbar').hidden = standalone;
+      root.querySelector('.kp-bottom').hidden = standalone;
+      root.setAttribute('aria-labelledby', standalone ? 'book-title' : 'kp-title');
+      if (active) document.getElementById('workspace-title').textContent = standalone ? 'Contacts' : 'Phone';
+    }
     const privatePage = page !== 'overview';
     byId('results').replaceChildren();
     byId('pager').hidden = true;
@@ -277,6 +299,7 @@ const KeyphonePhotos = (() => {
       button.setAttribute('aria-pressed', String(on));
     }
     if (page === 'contacts') {
+      byId('main').hidden = false;
       contacts.open();
     } else if (privatePage) {
       query.placeholder = 'Search file names';
@@ -328,7 +351,7 @@ const KeyphonePhotos = (() => {
     changePage('overview', true);
   });
   document.addEventListener('visibilitychange', () => {
-    if (active) setActive(true);
+    if (active && !contacts.connecting) setActive(true);
   });
   window.addEventListener('pagehide', () => setActive(false));
   window.KeyphoneView = { setActive };

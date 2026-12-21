@@ -2,12 +2,15 @@
 const path = require('node:path'), fs = require('node:fs');
 const auth = require('../src/google-photos/picker-auth');
 const directory = require('../public/phone-directory');
+const { randomUUID } = require('node:crypto');
+const { readPeople, postCard } = require('./contact-books');
 
 // Only the Windows main process has this vault. No Google tokens or phone
 // contacts pass through the archive server, the AI index or the MCP.
 function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImpl = fetch, signIn = auth.startLoopback }) {
   const file = path.join(home, 'phone-contacts.bin');
   let vault, cache = [], cachedAt = 0, working = false, session, timer, syncError = '';
+  let snapshot;
   const textError = message => Object.assign(new Error(message), { display: message });
   const clientId = () => settings.read().gmailClientId;
   function secret() {
@@ -28,8 +31,14 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     vault = next;
   }
   function state() {
-    const saved = read();
-    return { configured: !!clientId(), connected: !!saved, auto: !!saved?.auto, working,
+    let saved = read();
+    // A random local connection id lets updated clients recognize the same
+    // grant after an upgrade without ever using a token as an identifier.
+    if (saved && !saved.linkId) {
+      saved = { ...saved, linkId: randomUUID() };
+      store(saved);
+    }
+    return { configured: !!clientId(), connected: !!saved, auto: !!saved?.auto, working, linkId: saved?.linkId,
       syncError: saved?.auto ? syncError : '', lastAuto: saved?.lastAuto || null, needsReview: !!saved?.needsReview };
   }
   async function connect() {
@@ -38,7 +47,8 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     session = await signIn({ clientId: clientId(), clientSecret: secret(), contacts: true, fetchImpl,
       onTokens: async tokens => {
         if (tokens.clientId !== clientId()) throw textError('Google setup changed. Connect again.');
-        store({ ...tokens, auto: false, seen: [], attempted: [] });
+        store({ ...tokens, linkId: randomUUID(), auto: false, seen: [], attempted: [] });
+        snapshot = null;
         cache = []; cachedAt = 0;
       } });
     try {
@@ -119,8 +129,32 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     store({ ...current, attempted: [...(current.attempted || []), number] });
     const saved = await api('people:createContact', { names: [{ givenName: name }], phoneNumbers: [{ value: number }] });
     if (!saved.resourceName) throw textError('Check Google Contacts to verify the result.');
+    snapshot = null;
     cache.push({ name, number });
     return { added: true };
+  }
+  async function cards(refresh) {
+    const saved = read();
+    if (!saved) throw textError('Connect Google Contacts first.');
+    if (!refresh && snapshot?.linkId === saved.linkId && snapshot.until > Date.now()) return snapshot.cards;
+    const items = await readPeople(await access(), false, fetchImpl);
+    if (read()?.linkId !== saved.linkId) throw textError('Google setup changed. Refresh your contacts.');
+    snapshot = { linkId: saved.linkId, until: Date.now() + 15 * 60000, cards: items };
+    return items;
+  }
+  async function addCard({ name, numbers, emails }) {
+    const rows = await cards(true);
+    const ids = [...numbers, ...emails];
+    const fold = s => s.trim().normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+    if (!ids.length || rows.some(r => [...r.numbers,...r.emails].some(k => ids.includes(k)))) return { existing:true };
+    if (rows.some(r => r.name && fold(r.name) === fold(name))) throw textError('Review the matching name in Google Contacts first.');
+    const accessToken = await access();
+    const current = read();
+    if (ids.some(k => current.attempted?.includes(k))) throw textError('Already submitted. Check Google Contacts before adding again.');
+    store({ ...current, attempted: [...(current.attempted || []), ...ids] });
+    snapshot = null;
+    cachedAt = 0;
+    return postCard({ accessToken, fetchImpl, name, numbers, emails });
   }
   async function loadPhone(refresh) {
     const s = await keyphone.request(refresh ? 'syncContacts' : 'state');
@@ -153,12 +187,15 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     working = true;
     try {
       if (action === 'disconnect') {
+        if (input.linkId && (read()?.linkId !== input.linkId || read().auto)) throw textError('Google setup changed. Check your accounts first.');
         fs.rmSync(file, { force: true });
-        vault = null; cache = []; cachedAt = 0;
+        vault = null; cache = []; cachedAt = 0; snapshot = null;
         return state();
       }
       if (action === 'connect') return await connect();
       if (action === 'list') return { items: await list(input.refresh === true) };
+      if (action === 'cards') return { cards: await cards(input.refresh === true) };
+      if (action === 'addCard') return await addCard(input);
       if (action === 'scheduled') { await update(); syncError = ''; return state(); }
       if (!read()) throw textError('Connect Google Contacts first.');
       if (action === 'merge') {

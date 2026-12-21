@@ -38,6 +38,14 @@ const settings = require(path.join(ROOT, 'src', 'settings.js'));
 // Use Windows trust settings for desktop-only providers. No browser cookies or cached responses.
 const desktopFetch = (url, options) => require('electron').net.fetch(url, { ...options, credentials: 'omit', cache: 'no-store' });
 const phoneContacts = require(path.join(__dirname, 'phone-contacts.js')).createContacts({ home: HOME, settings, safeStorage, shell, keyphone, fetchImpl: desktopFetch });
+const books = require(path.join(__dirname, 'contact-books.js')).createBooks({
+  home:HOME, settings, safeStorage, shell, legacy:phoneContacts, fetchImpl:desktopFetch,
+  pickClient:() => require(path.join(__dirname, 'personal-client.js')).pickClient(dialog, win),
+});
+const automatic = require(path.join(__dirname, 'phone-auto-copy.js')).createAutoCopy({ home:HOME, safeStorage, keyphone, books });
+const contactCenter = require(path.join(__dirname, 'contact-center.js')).createCenter({
+  home:HOME, safeStorage, shell, legacy:phoneContacts, keyphone, post, books, automatic,
+});
 const pcloudLinks = require(path.join(__dirname, 'pcloud-links.js')).createLinks({ home: HOME, safeStorage, shell, settings, get, fetchImpl: desktopFetch });
 const spacePass = require(path.join(__dirname, 'space-pass.js')).createPass({
   home: HOME, settings, links:pcloudLinks, get: route => get(route, 120000),
@@ -1030,10 +1038,17 @@ function registerIpc() {
   });
   handle('wb:phoneContacts', (event, action, input) => {
     requireDashboard(event);
-    if (!['state','list','connect','cancel','disconnect','auto','add','merge'].includes(action) ||
-        (!['state','list'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting)))
+    if (!['state','list'].includes(action))
       return { error: 'Open Phone to manage contacts.' };
     return phoneContacts.request(action, input);
+  });
+  handle('wb:contactBooks', (event, action, input) => {
+    requireDashboard(event);
+    if (!['state','list','sms','plan','apply','primary','connect','cancel','disconnect','merge','auto','setupPersonal'].includes(action) ||
+        !trustedSender(event) || (!['state','list','sms','cancel'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting)))
+      return { error:'Open Contacts on this PC.' };
+    if (action === 'setupPersonal') return shell.openExternal('https://console.cloud.google.com/auth/overview/personal').then(() => ({ opened:true }));
+    return contactCenter.request(action, input);
   });
   handle('wb:spacePass', (event, action, token) => {
     requireDashboard(event);
@@ -1279,7 +1294,10 @@ if (!ownsInstance) {
 
   app.whenReady().then(() => {
     registerIpc();
-    if (isPackaged && process.platform === 'win32' && !process.env.WB_NO_WHATSAPP) phoneContacts.start();
+    if (isPackaged && process.platform === 'win32' && !process.env.WB_NO_WHATSAPP) {
+      phoneContacts.start();
+      contactCenter.start();
+    }
 
     tray = new Tray(icon('tray-off.ico'));
     tray.on('click', () => openWindow());

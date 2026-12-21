@@ -74,12 +74,15 @@ function createPhoneView(openRecipient, onSubmitted) {
           const local = await PhoneDirectory.phonebook((cmd, data) => window.desktop.keyphone(cmd, data), state);
           if (!current()) return;
           // Slow or offline Google access must not hold up saved messages.
-          const google = window.desktop.phoneContacts ? await Promise.race([
-            window.desktop.phoneContacts('list'), new Promise(resolve => setTimeout(() => resolve({ deferred:true }), 1200)),
+          const unified = window.desktop.contactBooks;
+          const google = unified || window.desktop.phoneContacts ? await Promise.race([
+            unified ? unified('sms') : window.desktop.phoneContacts('list'),
+            new Promise(resolve => setTimeout(() => resolve({ deferred:true }), 1200)),
           ]) : {};
           if (!current()) return;
-          book = PhoneDirectory.group(local, google.items || []).filter(row => row.number && !row.conflict);
-          directoryAt = google.deferred ? 0 : Date.now();
+          book = unified && google.items ? google.items :
+            PhoneDirectory.group(local, google.items || []).filter(row => row.number && !row.conflict);
+          directoryAt = google.deferred || google.error ? 0 : Date.now();
         } catch (_) { problem = 'Some contact names are unavailable. Trying again shortly.'; }
       }
     } catch (_) {
@@ -119,6 +122,8 @@ function createPhoneView(openRecipient, onSubmitted) {
     const rows = PhoneThreads.combine(chats, contacts, submitted.length ? [...snapshot, ...submitted] : snapshot, channel, book);
     if (!start.hidden) {
       recipients = PhoneThreads.recipients(chats, contacts);
+      const preferred = new Map(book.map(p => [p.number, p.name]));
+      for (const row of recipients) if (preferred.has(row.number)) row.name = preferred.get(row.number);
       const numbers = new Set(recipients.map(r => r.number));
       for (const person of book) {
         if (numbers.has(person.number)) continue;

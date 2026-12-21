@@ -218,3 +218,180 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Windows Conversations merges SMS,
     throw error;
   } finally { await browser.close(); }
 });
+
+if (process.env.WB_TEST_CITATION_CHROME) test('Unified contacts preserve sources, isolate suggestions and require a reviewed Google selection', async () => {
+  const contacts = require('../public/contact-list');
+  const cards = [
+    {name:'Ada Bell', accountId:'phone', numbers:['+32470000001']},
+    {name:'Ada Bell', accountId:'whatsapp', numbers:['+32470000001']},
+    {name:'Ada Bell', accountId:'home', numbers:['+32470000001'], emails:['ada@example.test']},
+    {name:'Ada Bell', accountId:'office', numbers:['+32470000001'], emails:['ada@example.test']},
+    {name:'Bo Grant', accountId:'home', numbers:['+12025550124'], emails:['bo@example.test']},
+    {name:'Cara', accountId:'home', numbers:['+12025550121']},
+    {name:'Dan', accountId:'home', numbers:['+12025550121']},
+    {name:'Eva', accountId:'phone', numbers:['+12025550122']},
+    {name:'Fran', accountId:'office', other:true, emails:['fran@example.test']},
+    {name:'', accountId:'home', numbers:['+12025550125']},
+    {name:'<img src=x>', accountId:'home', other:true, emails:['x@example.test']},
+  ].map((c,i) => ({id:String(i), numbers:[], emails:[], ...c}));
+  const people = contacts.combine(cards);
+  const preview = contacts.plan(people, 'office');
+  const browser = await require('puppeteer').launch({executablePath:process.env.WB_TEST_CITATION_CHROME,headless:true});
+  const page = await browser.newPage();
+  const errors = [];
+  const snap = async name => {
+    if (process.env.WB_CONVO_SCREENSHOTS) await page.screenshot({path:path.join(process.env.WB_CONVO_SCREENSHOTS, 'contacts-' + name + '.png')});
+  };
+  page.setDefaultTimeout(7000);
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', req => {
+    if (/example\.test|bookfixture/i.test(req.url() + req.postData())) errors.push('Contact sent to HTTP');
+  });
+  try {
+    await page.setViewport({width:1236,height:834});
+    await page.evaluateOnNewDocument(({people, preview}) => {
+      const state = {configured:true, accounts:[
+        {id:'home',email:'personal@example.test'},
+        {id:'office',email:'office@example.test',other:true},
+        {id:'legacy',legacy:true,email:''},
+      ], primary:'', people, errors:[],
+      phone:{paired:true,phonebook:true,contactPush:true,contactsAt:'2026-12-08T10:45:00Z'}};
+      window.contactCalls = [];
+      window.desktop = {
+        keyphone:async (action,input) => {
+          if (action === 'state' || action === 'syncContacts') return {...state.phone,deviceName:'Sample phone',messages:0};
+          if (action === 'sendContact') { window.contactCalls.push([action,input]); return {offered:true}; }
+          throw Error('Unexpected phone action');
+        },
+        contactBooks:async (action,input) => {
+          if (action === 'list' || action === 'state') return state;
+          if (action === 'primary') { state.primary = input.accountId; return state; }
+          if (action === 'auto' && input.accountId === 'office') {
+            state.auto = input.enabled;
+            state.autoAccount = input.enabled ? 'office' : '';
+            return state;
+          }
+          if (action === 'plan' && window.largePlan) {
+            const ready = Array.from({length:51}, (_,i) => ({...preview.ready[0],key:'key'+i,name:'Example '+i}));
+            return {...preview,ready,token:'batch'};
+          }
+          if (action === 'plan' && input.accountId === 'office') return {...preview,token:'sample'};
+          if (action === 'setupPersonal') { window.contactCalls.push([action]); return {opened:true}; }
+          if (action === 'apply') { window.contactCalls.push([action,input]); return {added:1,skipped:0}; }
+          if (action === 'connect') { window.contactCalls.push([action,input]); return {}; }
+          throw Error('Unexpected Contacts action');
+        },
+      };
+    }, {people,preview});
+    // Keep the real trusted-click guard. Only the IPC transport is synthetic.
+    const preload = fs.readFileSync(path.resolve(__dirname, '../electron/preload.js'), 'utf8');
+    await page.evaluateOnNewDocument('((require) => {' + preload + '\n})(() => ({' +
+      'contextBridge: { exposeInMainWorld: (key, api) => { if(key==="desktop") {' +
+      'window.fakeBooks=window.desktop.contactBooks; window.desktop.contactBooks=api.contactBooks; } } },' +
+      'ipcRenderer: { invoke:async (route,action,data) => { if(route!=="wb:contactBooks") throw Error("Unexpected IPC");' +
+      'return window.fakeBooks(action,data); } } }))');
+    const click = async sel => { await page.waitForSelector(sel,{visible:true}); await page.click(sel); };
+    const size = () => page.$$eval('#book-list > *', rows => rows.length);
+    const fits = async () => assert.ok(await page.$eval('#kp-book', e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth));
+    await page.goto(base);
+    await click('#nav-keyphone');
+    await click('[data-kp-view=contacts]');
+    await page.waitForSelector('#book-list .book-entry');
+    await snap('setup');
+    assert.equal(await size(),6);
+    assert.equal(await page.$eval('#book-other', el => el.checked),false);
+    assert.equal(await page.$$eval('#book-accounts [aria-label^="Make main"]', nodes => nodes.length),2);
+    await click('#book-other');
+    await click('#book-connect');
+    await click('#book-personal summary');
+    await click('#book-personal-setup');
+    await click('#book-personal-connect');
+    await click('#book-accounts [aria-label="Make main office@example.test"]');
+    assert.equal(await page.$eval('#book-auto', el => el.dataset.account),'office');
+    assert.ok(await page.evaluate(async () => (await window.desktop.contactBooks('auto',{enabled:true,accountId:'office'})).error));
+    assert.equal(await page.$eval('#book-auto', el => el.checked),false);
+    await click('#book-auto');
+    assert.equal(await page.$eval('#book-accounts [aria-label^="Make main"]', el => el.disabled),true);
+    await click('#book-auto');
+    assert.equal(await page.$eval('#book-accounts [aria-label^="Make main"]', el => el.disabled),false);
+    await snap('accounts');
+    await click('#book-manage');
+    await click('#book-list summary');
+    await fits();
+    await snap('desktop');
+    await page.setViewport({width:390,height:844});
+    await fits();
+    await snap('mobile');
+    await click('#book-manage');
+    await fits();
+    await snap('mobile-settings');
+    await click('#book-manage');
+    await page.select('#book-source','phone');
+    assert.equal(await size(),2);
+    await click('#book-suggestions');
+    assert.equal(await size(),2);
+    assert.equal(await page.$('#book-list img, #book-list button'),null);
+    await click('#book-review');
+    assert.equal(await size(),3);
+    assert.equal(await page.$('#book-list button:not([data-compare])'),null);
+    await click('#book-list summary');
+    await click('#book-list details[open] [data-compare="number"]');
+    assert.equal(await size(),2);
+    assert.deepEqual(await page.$$eval('#book-list summary bdi',all=>all.map(e=>e.textContent).sort()),['Cara','Dan']);
+    await fits();
+    await snap('compare');
+    await click('#book-compare-back');
+    assert.equal(await size(),3);
+    await click('#book-all');
+    await page.type('#book-find','BO@example');
+    assert.equal(await size(),1);
+    await click('#book-list summary');
+    await click('#book-list button');
+    await click('#book-plan');
+    assert.equal(await size(),2);
+    assert.equal(await page.$eval('#book-check', e => e.disabled),true);
+    await click('#book-list input');
+    await click('#book-check');
+    await page.waitForSelector('#book-confirm[open]');
+    await snap('preview');
+    assert.match(await page.$eval('#book-confirm', e => e.textContent), /office@example\.test.*Bo Grant/s);
+    assert.equal(await page.$eval('#contact-approve', e => e.dataset.keys), JSON.stringify([preview.ready[0].key]));
+    await page.keyboard.press('Escape');
+    assert.ok(await page.evaluate(async () => (await window.desktop.contactBooks('apply',{token:'sample',keys:[]})).error));
+    assert.equal(await page.evaluate(() => window.contactCalls.length),4);
+    await click('#book-check');
+    await click('#contact-approve');
+    await page.waitForFunction(() => document.getElementById('book-status').textContent.includes('added'));
+    assert.deepEqual(await page.evaluate(() => window.contactCalls), [
+      ['connect',{other:true}], ['setupPersonal'], ['connect',{separate:true,other:false}],
+      ['sendContact',{name:'Bo Grant',number:'+12025550124'}],
+      ['apply',{token:'sample',keys:[preview.ready[0].key]}],
+    ]);
+    await page.setViewport({width:1236,height:834});
+    await page.evaluate(() => { window.largePlan = true; });
+    await click('#book-plan');
+    await page.$$eval('#book-list input', all => all.forEach(box => box.click()));
+    await click('#book-more');
+    assert.equal(await size(),51);
+    assert.equal(await page.$eval('#book-list .book-entry:last-child input', el => el.disabled),true);
+    assert.equal(await page.$eval('#book-check', el => {
+      const {x,y} = el.getBoundingClientRect();
+      return document.elementFromPoint(x + 8,y + 8) === el;
+    }),true);
+    await click('#book-back');
+    await click('#nav-keyphone');
+    assert.doesNotMatch(await page.$eval('#kp-book',e=>e.innerHTML),/example\.test|Ada Bell|12025550/);
+    await click('#open-contact-list');
+    await page.waitForSelector('#book-list .book-entry');
+    assert.equal(await page.$eval('#workspace-title',e=>e.textContent),'Contacts');
+    assert.equal(await page.$eval('#open-contact-list',e=>e.getAttribute('aria-current')),'page');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#kp-controls',{visible:true});
+    assert.doesNotMatch(await page.$eval('#kp-book',e=>e.innerHTML),/example\.test|Ada Bell|12025550/);
+    assert.deepEqual(errors,[]);
+  } catch (error) {
+    await snap('failed');
+    console.log('Page errors', errors);
+    throw error;
+  } finally { await browser.close(); }
+});

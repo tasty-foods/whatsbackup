@@ -8,8 +8,9 @@ function run(release, opts={}) {
   const panels = Array.from({length:4},(_,i)=>({hidden:i!==0}));
   const tabs = panels.map((_,i)=>({tabIndex:i? -1:0,attrs:{'aria-controls':String(i),'aria-selected':String(i===0)},listeners:{},setAttribute(k,v){this.attrs[k]=v;},getAttribute(k){return this.attrs[k];},addEventListener(k,fn){this.listeners[k]=fn;},focus(){this.focused=true;}}));
   const tablist = {hidden:true,querySelectorAll(){return tabs;},getAttribute(){return 'vertical';}};
-  const download = {href:base+'download/v1.4.1/WhatsBackUp-Setup-1.4.1.exe'};
-  const version = {textContent:'1.4.1'},size={textContent:'',hidden:true},notes={href:base+'tag/v1.4.1'};
+  const published = opts.published || '1.4.1';
+  const download = {href:base+'download/v'+published+'/WhatsBackUp-Setup-'+published+'.exe'};
+  const version = {textContent:published},size={textContent:'',hidden:true},notes={href:base+'tag/v'+published};
   const nodes = {'[data-download]':[download],'[data-version]':[version],'[data-size]':[size],'[data-release]':[notes]};
   if (opts.home) {
     nodes['[data-download]'] = [];
@@ -22,6 +23,26 @@ function run(release, opts={}) {
   return {panels,tabs,tablist,download,version,size,notes};
 }
 const flush = ()=>new Promise(resolve=>setImmediate(resolve));
+test('website shows the same published release and installer without JavaScript',()=>{
+  const home = fs.readFileSync('docs/index.html','utf8');
+  const download = fs.readFileSync('docs/download.html','utf8');
+  const guide = fs.readFileSync('docs/llms.txt','utf8');
+  const release = '2.10.0';
+  assert.deepEqual([...home.matchAll(/<span data-version>([^<]+)</g)].map(m=>m[1]),[release,release]);
+  assert.ok(download.includes('<span data-version>'+release+'</span>'));
+  assert.ok(download.includes('data-download href="'+base+'download/v'+release+'/WhatsBackUp-Setup-'+release+'.exe"'));
+  assert.ok(download.includes('data-release href="'+base+'tag/v'+release+'"'));
+  assert.ok(guide.includes('Version covered here: '+release));
+});
+test('a stale GitHub response cannot downgrade the published 2.10.0 installer to 2.9.0',async()=>{
+  const old = 'WhatsBackUp-Setup-2.9.0.exe';
+  const x = run({tag_name:'v2.9.0',assets:[{name:old,browser_download_url:base+'download/v2.9.0/'+old,size:1048576}]},{published:'2.10.0'});
+  await flush();
+  assert.equal(x.version.textContent,'2.10.0');
+  assert.equal(x.download.href,base+'download/v2.10.0/WhatsBackUp-Setup-2.10.0.exe');
+  assert.equal(x.notes.href,base+'tag/v2.10.0');
+  assert.equal(x.size.hidden,true);
+});
 test('site links open existing pages and help topics',()=>{
   const origin = 'https://whatsbackup.cc';
   const pages = new Map(fs.readdirSync('docs').filter(name=>name.endsWith('.html'))

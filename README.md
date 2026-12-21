@@ -1,6 +1,8 @@
 # WhatsBackUp
 
-Version 2.9.0 brings WhatsApp and Bluetooth texts together in **Conversations**. Open **All**, **WhatsApp** or **SMS** at the latest messages. In the Windows app, **Enter** or **Send SMS** immediately sends a text through your paired phone. Carrier charges may apply. WhatsApp stays read-only in Conversations. [Phone setup and contact matching](INSTALL.md#phone-on-windows) explains the delivery ticks, duplicate checks and optional Google Contacts connection.
+Version 2.10.0 adds **Contacts**, one searchable list for multiple Google accounts, saved WhatsApp contacts and your Bluetooth phonebook. See each source, compare possible duplicates and review missing contacts before copying them to your preferred Google account. [Connect Google Contacts](GOOGLE_SETUP.md#google-contacts).
+
+**Conversations** brings WhatsApp and Bluetooth texts together. Open **All**, **WhatsApp** or **SMS** at the latest messages. In the Windows app, **Enter** or **Send SMS** immediately sends a text through your paired phone. Carrier charges may apply. WhatsApp stays read-only in Conversations. [Phone setup and contact matching](INSTALL.md#phone-on-windows) explains the delivery ticks, duplicate checks and optional Google Contacts connection.
 
 Home shows WhatsApp and Phone separately, with the location of your media copies. The **Phone** section replaces Keyphone and keeps your existing backups. Review exact duplicates on Home and create [pCloud links](INSTALL.md#pcloud-links) beside the attachment controls.
 

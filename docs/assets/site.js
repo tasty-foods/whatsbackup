@@ -39,6 +39,9 @@
       if (!release || release.draft || release.prerelease || !Array.isArray(release.assets)) return;
       var version = String(release.tag_name || '').replace(/^v/, '');
       if (!/^\d+\.\d+\.\d+$/.test(version)) return;
+      // The latest-release response can lag behind a newly published page.
+      var published = versions[0]?.textContent.trim();
+      if (published && published.localeCompare(version, 'en', { numeric: true }) > 0) return;
       var installer = release.assets.find(function (asset) { return asset.name === 'WhatsBackUp-Setup-' + version + '.exe'; });
       var expected = 'https://github.com/tasty-foods/whatsbackup/releases/download/' + release.tag_name + '/' + installer?.name;
       if (!installer || installer.browser_download_url !== expected) return;

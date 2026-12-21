@@ -1,0 +1,484 @@
+'use strict';
+
+// Review compares one shared field at a time. A shared name is only a clue,
+// and following a chain of shared numbers could mix unrelated households.
+function contactComparisons(people) {
+  const groups = new Map(), matches = new Map();
+  const add = (person, type, value, key = value) => {
+    const id = type + ':' + key;
+    if (!groups.has(id)) groups.set(id, {type, value, people:[]});
+    groups.get(id).people.push(person);
+  };
+  for (const person of people) {
+    if (person.other || !person.conflict) continue;
+    for (const number of person.numbers) add(person, 'number', number);
+    for (const email of person.emails) add(person, 'email', email);
+    if (person.names.length) add(person, 'name', person.name,
+      person.name.normalize('NFKC').toLowerCase().replace(/\s+/g, ' '));
+  }
+  for (const group of groups.values()) {
+    if (group.people.length < 2) continue;
+    for (const person of group.people) {
+      if (!matches.has(person)) matches.set(person, []);
+      matches.get(person).push(group);
+    }
+  }
+  return matches;
+}
+
+// Contact data stays in this panel. Only the desktop bridge can read or
+// change an address book, and only a reviewed set of keys can be copied.
+function createUnifiedContacts(call) {
+  const field = id => document.getElementById('book-' + id);
+  const list = field('list'), search = field('find'), source = field('source');
+  const status = field('status'), warnings = field('errors'), settings = field('settings');
+  const confirm = field('confirm'), book = document.getElementById('kp-book');
+  const approve = document.getElementById('contact-approve');
+  document.getElementById('kp-legacy-contacts').hidden = true;
+  book.hidden = false;
+  const node = (tag, text = '', cls = '') => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = cls;
+    return el;
+  };
+  const button = (label, action) => {
+    const b = node('button', label, 'btn small');
+    b.type = 'button';
+    b.onclick = action;
+    return b;
+  };
+  const icon = name => {
+    const paths = {
+      phone: 'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2ZM11 18h2',
+      whatsapp: 'M4 17a9.5 9.5 0 1 1 3 3L2 22ZM8 10h8m-8 4h5',
+      google: 'M8 20v-1a4 4 0 0 1 8 0v1M12 7a3 3 0 1 0 .01 0ZM5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5ZM3 8h3m-3 8h3',
+      expand: 'm8 5 7 7-7 7',
+      refresh: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6',
+      check: 'M12 3 2 20h20ZM12 9v4m0 3v.1',
+      person: 'M4 21a8 8 0 0 1 16 0M12 3a4 4 0 1 0 .01 0Z',
+    };
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', paths[name]);
+    svg.append(path);
+    return svg;
+  };
+  let data = {}, mode = 'all', plan = null, limit = 50, busy = false, generation = 0;
+  let comparisons = new Map(), comparing = null;
+  const selected = new Set(), offered = new Set();
+  const primary = () => data.accounts?.find(a => a.id === data.primary && a.email && !a.legacy);
+  const account = id => data.accounts?.find(a => a.id === id)?.email || 'Google Contacts';
+  const label = id => id === 'phone' ? 'Phone' : id === 'whatsapp' ? 'WhatsApp' : account(id);
+  const review = person => person.conflict || person.duplicate || !person.names.length;
+  const count = num => num.toLocaleString() + (num === 1 ? ' contact' : ' contacts');
+  const values = item => [...(item.numbers || []), ...(item.emails || [])].join(' · ');
+  const sourcesOf = p => p.accounts.filter(id => p.other || p.cards.some(c => c.accountId === id && !c.other));
+  const reason = group => ({number:'Shared number', email:'Shared email', name:'Same name'})[group.type];
+  const returnToList = button('', () => {
+    const {query, scope, pageSize, position} = comparing;
+    comparing = null;
+    search.value = query;
+    source.value = scope;
+    limit = pageSize;
+    render();
+    const previous = list.children[position];
+    if (previous) previous.open = true;
+    previous?.querySelector('summary')?.focus();
+  });
+  returnToList.id = 'book-compare-back';
+  returnToList.hidden = true;
+  returnToList.setAttribute('aria-describedby', 'book-help');
+  field('tip').prepend(returnToList);
+  function compare(group, row) {
+    if (plan || busy || comparing) return;
+    const previous = {query:search.value, scope:source.value, pageSize:limit,
+      position:Array.from(list.children).indexOf(row)};
+    resetFilter();
+    comparing = {group, ...previous};
+    render();
+    returnToList.focus();
+  }
+  const showSettings = visible => {
+    settings.hidden = !visible;
+    field('manage').setAttribute('aria-expanded', String(visible));
+  };
+  const lock = () => {
+    for (const el of book.querySelectorAll('button, input, select')) el.disabled = busy;
+    field('stop').disabled = false;
+    field('connect').disabled = busy || !data.configured;
+    field('read').disabled = busy || !data.phone?.paired || data.phone.phonebook === false;
+    field('auto').disabled = busy || (!data.auto && field('read').disabled);
+    for (const b of field('accounts').querySelectorAll('[data-main]')) {
+      b.disabled = busy || (!!data.auto && data.autoAccount !== b.dataset.main);
+    }
+    for (const b of field('accounts').querySelectorAll('[data-unlink]')) {
+      b.disabled = busy || (!!data.auto && data.autoAccount === b.dataset.unlink);
+    }
+    field('check').disabled = busy || !selected.size;
+    field('check').textContent = selected.size ? 'Review ' + count(selected.size) : 'Review selection';
+    for (const box of list.querySelectorAll('input')) box.disabled = busy || (!box.checked && selected.size >= 50);
+  };
+  async function api(action, input = {}) {
+    const result = await window.desktop.contactBooks(action, input);
+    if (!result || result.error) throw Error(result?.error || 'Could not open contacts. Try Refresh.');
+    return result;
+  }
+  async function run(note, task, reload = true) {
+    if (busy) return;
+    const ticket = ++generation;
+    busy = true;
+    lock();
+    status.textContent = note;
+    status.classList.remove('kp-failed');
+    try {
+      const done = await task();
+      if (ticket !== generation) return;
+      if (reload) {
+        const updated = await api('list', reload === 'refresh' ? {refresh:true} : {});
+        if (ticket !== generation) return;
+        data = updated;
+        update();
+      }
+      status.textContent = done || '';
+    } catch (err) {
+      if (ticket !== generation) return;
+      field('auto').checked = !!data.auto;
+      status.classList.add('kp-failed');
+      status.textContent = err.message || 'Could not update contacts. Try Refresh.';
+    } finally {
+      if (ticket === generation) {
+        busy = false;
+        field('stop').hidden = true;
+        lock();
+      }
+    }
+  }
+  function change(action, input, note) {
+    return run('Updating accounts…', async () => { await api(action, input); return note; });
+  }
+  function update() {
+    const {accounts, people, phone, errors = []} = data;
+    comparing = null;
+    comparisons = contactComparisons(people);
+    const destination = primary();
+    const counts = (tab, n, name) => {
+      field(tab).hidden = n === 0;
+      field(tab).textContent = name + ' ' + n.toLocaleString();
+      if (!n && mode === tab) mode = 'all';
+    };
+    counts('review', people.filter(p => review(p) && !p.other).length, 'Review');
+    counts('suggestions', people.filter(p => p.other).length, 'Suggestions');
+    field('title').textContent = count(people.filter(p => !p.other).length);
+    field('destination').textContent = destination ? 'Main Google account · ' + account(destination.id) :
+      accounts.length ? 'Choose a main account for names and new Google copies.' : 'Connect Google to see your saved contacts here.';
+    field('plan').hidden = !destination;
+    field('setup').hidden = !!data.configured;
+    field('auto-label').hidden = !destination && !data.auto;
+    field('auto').checked = !!data.auto;
+    field('auto').dataset.account = data.auto ? data.autoAccount : data.primary;
+    field('auto-label').querySelector('span').textContent = 'Copy new phone contacts every 15 minutes to ' + account(data.auto ? data.autoAccount : data.primary);
+    field('auto-help').hidden = !data.auto;
+    field('phone').textContent = !phone.paired ? 'Pair a phone in Bluetooth settings.' :
+      phone.phonebook === false ? 'This phone does not share contacts.' :
+      phone.contactsAt ? 'Last read ' + new Date(phone.contactsAt).toLocaleString() : 'Allow contact access on your phone.';
+    const previous = source.value;
+    source.replaceChildren(new Option('All sources', ''), new Option('Phone', 'phone'), new Option('WhatsApp', 'whatsapp'));
+    field('accounts').replaceChildren();
+    for (const a of accounts) {
+      const name = account(a.id), row = node('div', '', 'book-line'), text = node('div');
+      const active = destination === a;
+      source.add(new Option(name, a.id));
+      text.append(node('strong', name), node('p', !a.email || a.legacy ? 'Reconnect to verify your email before copying.' :
+        (active ? 'Main account' : 'Google Contacts') + (a.separate ? ' · Separate sign-in' : '') + (a.other ? ' · Gmail suggestions on' : '')));
+      row.append(text);
+      if (!active && a.email && !a.legacy) {
+        const choose = button('Make main', () => change('primary', {accountId:a.id}));
+        choose.dataset.main = a.id;
+        row.append(choose);
+      }
+      if (a.email && !a.legacy) {
+        row.append(button(a.other ? 'Hide suggestions' : 'Include suggestions', () =>
+          connect({loginHint:a.email, other:!a.other})));
+      } else {
+        row.append(button('Reconnect', () => connect({other:field('other').checked})));
+      }
+      const disconnect = button('Disconnect', () => change('disconnect', {accountId:a.id}, 'Disconnected. Your Google contacts are unchanged.'));
+      disconnect.dataset.unlink = a.id;
+      row.append(disconnect);
+      for (const b of row.querySelectorAll('button')) b.setAttribute('aria-label', b.textContent + ' ' + name);
+      field('accounts').append(row);
+    }
+    source.add(new Option('Missing on phone', 'missing'));
+    if (Array.from(source.options).some(o => o.value === previous)) source.value = previous;
+    if (!destination) showSettings(true);
+    warnings.textContent = [...errors.map(e => label(e.accountId) + ' · ' + e.error),
+      data.syncError || (data.needsReview && 'Some phone contacts were left out. Check Review or Copy to Google.')].filter(Boolean).join('  ');
+    render();
+  }
+
+  function entry(p) {
+    // Collapsed rows show the combined result. Opening a row shows each
+    // source separately, especially when an identifier belongs to two names.
+    const row = node(plan ? 'label' : 'details', '', 'book-entry');
+    const summary = node(plan ? 'div' : 'summary', '', 'book-summary');
+    const name = p.names.length ? p.name : 'Unnamed contact';
+    if (plan) {
+      const box = node('input');
+      box.type = 'checkbox';
+      box.checked = selected.has(p.key);
+      box.onchange = () => {
+        if (box.checked && selected.size < 50) selected.add(p.key);
+        else { box.checked = false; selected.delete(p.key); }
+        lock();
+      };
+      summary.append(box);
+    } else {
+      const initial = node('span', '', 'book-initial');
+      if (p.names.length) initial.textContent = Array.from(name)[0].toUpperCase();
+      else initial.append(icon('person'));
+      initial.setAttribute('aria-hidden', 'true');
+      summary.append(initial);
+    }
+    const person = node('div', '', 'book-person'), sources = node('div', '', 'book-sources');
+    person.append(node('bdi', name), node('p', values(p)));
+    for (const id of sourcesOf(p)) {
+      const badge = node('span', label(id));
+      badge.prepend(icon(id === 'phone' || id === 'whatsapp' ? id : 'google'));
+      sources.append(badge);
+    }
+    const groups = comparisons.get(p) || [];
+    if (review(p)) {
+      const shared = comparing?.group || groups.find(g => g.type !== 'name') || groups[0];
+      const why = p.duplicate ? 'Possible duplicate' :
+        shared ? reason(shared) + ' · ' + shared.people.length.toLocaleString() :
+        !p.names.length ? 'Missing name' : !values(p) ? 'Check number or email' : 'Check details';
+      const flag = node('span', why, 'book-flag');
+      flag.prepend(icon('check'));
+      sources.append(flag);
+    }
+    summary.append(person, sources);
+    row.append(summary);
+    if (plan) return row;
+    summary.append(icon('expand'));
+    const details = node('div', '', 'book-details');
+    for (const card of p.cards) {
+      const sourceLine = node('div');
+      sourceLine.append(node('strong', label(card.accountId) + (card.other ? ' · Suggestion' : '') +
+        (card.copies > 1 ? ' · ' + card.copies + ' copies' : '')),
+      node('p', [card.name, values(card)].filter(Boolean).join(' · ')));
+      details.append(sourceLine);
+    }
+    const phone = data.phone;
+    if (groups.length) {
+      // Only create the comparison controls when a row is opened. Large
+      // shared mailboxes otherwise repeat the same controls on every row.
+      if (!comparing) row.ontoggle = () => {
+        if (!row.open) return;
+        row.ontoggle = null;
+        for (const group of groups) {
+          const line = node('div', '', 'book-line');
+          const action = button('Compare ' + count(group.people.length), () => compare(group, row));
+          action.dataset.compare = group.type;
+          action.disabled = busy;
+          action.setAttribute('aria-label', action.textContent + ' · ' + reason(group) + ' ' + group.value);
+          line.append(action, node('bdi', group.value));
+          details.append(line);
+        }
+      };
+    }
+    else if (p.conflict) details.append(node('p', 'Check the name, phone number and email in the original address book.'));
+    else if (!p.other && !review(p) && !p.accounts.includes('phone') && phone.paired && phone.contactPush && phone.contactsAt) {
+      for (const number of p.numbers.filter(n => /^\+[1-9]\d{7,14}$/.test(n))) {
+        if (offered.has(number)) { details.append(node('p', 'Card offered · ' + number)); continue; }
+        const send = button(p.numbers.length === 1 ? 'Send to phone' : 'Send ' + number + ' to phone', () =>
+          run('Accept the contact card on your phone.', async () => {
+            const ticket = generation;
+            const result = await call('sendContact', {name:p.name, number});
+            if (ticket === generation && result.offered) {
+              offered.add(number);
+              send.replaceWith(node('p', 'Card offered · ' + number));
+            }
+            return 'Save the card on your phone, then read the phonebook again.';
+          }, false));
+        details.append(send);
+      }
+    }
+    row.append(details);
+    return row;
+  }
+  function render() {
+    const q = search.value.toLocaleLowerCase().trim(), digits = q.replace(/\D/g, '');
+    const scope = source.value;
+    const rows = (plan?.ready || comparing?.group.people || data.people || []).filter(p => {
+      if (!plan && (p.other !== (mode === 'suggestions') || (mode === 'review' && !review(p)))) return false;
+      if (scope === 'missing' ? p.accounts.includes('phone') : scope && !p.cards.some(c => c.accountId === scope && (p.other || !c.other))) return false;
+      const numberMatch = n => typeof n === 'string' && n.replace(/\D/g, '').includes(digits);
+      return !q || [...p.names, ...p.emails].some(v => v.toLocaleLowerCase().includes(q)) ||
+        (digits && /^[\d+().\s-]+$/.test(q) && (p.numbers.some(numberMatch) || p.cards.some(c => c.numbers?.some(numberMatch))));
+    });
+    for (const id of ['all','review','suggestions']) {
+      field(id).classList.toggle('active', mode === id);
+      field(id).setAttribute('aria-pressed', String(mode === id));
+    }
+    field('tabs').hidden = field('heading').hidden = !!plan;
+    field('copy').hidden = !plan;
+    field('tip').hidden = !!plan || (!comparing && mode === 'all');
+    field('merge').hidden = !!comparing || mode !== 'review' || !data.accounts?.length;
+    returnToList.hidden = !comparing;
+    returnToList.textContent = mode === 'review' ? 'Back to Review' : 'Back to contacts';
+    const help = field('help');
+    if (comparing) {
+      const {type, value, people} = comparing.group;
+      help.replaceChildren(count(people.length) + (type === 'name' ? ' named ' : ' share '), node('bdi', value),
+        type === 'name' ? '. Different people can have the same name.' : '. Each contact stays separate.');
+    } else help.textContent = mode === 'review' ? 'Open a contact to compare sources. Check the account in Google before merging.' :
+      'Gmail’s Other contacts stay separate. Save a suggestion in Google Contacts to include it here.';
+    field('count').textContent = rows.length ? (q || scope ? count(rows.length) : '') :
+      q || scope ? 'No matches. Try another name or source.' :
+      plan ? 'No new contacts to copy.' : 'No contacts yet. Connect an account or read the phonebook.';
+    const rank = p => mode === 'review' && !comparing ? (p.duplicate ? 0 : comparisons.has(p) ? 1 : 2) : 0;
+    rows.sort((a,b) => rank(a) - rank(b) || Number(!a.names.length) - Number(!b.names.length));
+    list.replaceChildren(...rows.slice(0, limit).map(entry));
+    field('more').hidden = rows.length <= limit;
+    lock();
+  }
+  function resetFilter() {
+    comparing = null;
+    search.value = source.value = '';
+    limit = 50;
+  }
+  for (const id of ['all','review','suggestions']) field(id).onclick = () => {
+    mode = id;
+    resetFilter();
+    render();
+  };
+  search.oninput = source.onchange = () => { limit = 50; render(); };
+  field('more').onclick = () => {
+    const previous = limit;
+    limit += 50;
+    render();
+    list.children[previous]?.querySelector('summary, input')?.focus();
+  };
+  field('manage').onclick = () => showSettings(settings.hidden);
+  field('refresh').prepend(icon('refresh'));
+  field('refresh').onclick = () => run('Refreshing sources…', () => '', 'refresh');
+  field('read').onclick = () => run('Reading phonebook… Allow access on your phone.', async () => {
+    await call('syncContacts');
+    offered.clear();
+  });
+  field('merge').onclick = () => run('Opening Google Contacts…', async () => {
+    await api('merge');
+    return 'Refresh after reviewing Google’s suggestions.';
+  }, false);
+  field('stop').onclick = () => api('cancel').catch(() => {});
+  function connect(input) {
+    return run('Choose a Google account in your browser.', async () => {
+      field('stop').hidden = false;
+      const ticket = generation;
+      const result = await api('connect', input);
+      if (result.cancelled) return 'Sign-in cancelled.';
+      if (ticket === generation) {
+        field('other').checked = field('personal-other').checked = false;
+        field('personal').open = false;
+      }
+      return 'Google Contacts connected.';
+    });
+  }
+  field('connect').onclick = () => connect({other:field('other').checked});
+  field('personal-setup').onclick = () => run('Opening Google Cloud…', async () => {
+    await api('setupPersonal');
+    return 'Choose Use desktop JSON after downloading the file.';
+  }, false);
+  field('personal-connect').onclick = () => connect({separate:true, other:field('personal-other').checked});
+  field('auto').onchange = () => run(data.auto ? 'Stopping automatic copies…' : 'Reading your phonebook to check for future additions…', async () => {
+    await api('auto', {enabled:field('auto').checked, accountId:data.auto ? data.autoAccount : data.primary});
+  });
+
+  function clearPlan() {
+    plan = null;
+    selected.clear();
+    delete approve.dataset.token;
+    delete approve.dataset.keys;
+    field('copy-title').textContent = field('copy-help').textContent = '';
+    field('selected').replaceChildren();
+    field('confirm-title').textContent = '';
+    resetFilter();
+  }
+  field('plan').onclick = () => run('Checking Google for existing contacts…', async () => {
+    const ticket = generation;
+    const preview = await api('plan', {accountId:data.primary});
+    if (ticket !== generation) return;
+    plan = preview;
+    showSettings(false);
+    mode = 'all';
+    resetFilter();
+    field('copy-title').textContent = 'Add to ' + account(data.primary);
+    field('copy-help').textContent = (preview.ready.length ? 'Choose up to 50 missing contacts. ' : '') +
+      preview.present.length.toLocaleString() + ' already saved · ' + preview.review.length.toLocaleString() + ' left out for review.';
+    render();
+    field('copy-title').focus();
+  }, false);
+  field('back').onclick = () => { clearPlan(); render(); field('plan').focus(); };
+  field('check').onclick = () => {
+    if (!plan || !selected.size || busy) return;
+    field('confirm-title').textContent = 'Save ' + count(selected.size) + ' to ' + account(data.primary) + '?';
+    field('confirm-note').textContent = 'Anyone with access to this Google account can see these details. Original contacts stay unchanged.';
+    field('selected').replaceChildren(...plan.ready.filter(p => selected.has(p.key)).map(p => {
+      const line = node('li');
+      line.append(node('strong', p.name), node('p', values(p)), node('p', 'From ' + sourcesOf(p).map(label).join(' · ')));
+      return line;
+    }));
+    approve.dataset.token = plan.token;
+    approve.dataset.keys = JSON.stringify([...selected]);
+    confirm.showModal();
+  };
+  field('cancel').onclick = () => confirm.close();
+  approve.onclick = () => {
+    if (!confirm.open || busy || !plan || !selected.size) return;
+    confirm.close();
+    run('Saving selected contacts…', async () => {
+      const ticket = generation;
+      const result = await window.desktop.contactBooks('apply', {token:plan.token, keys:[...selected]});
+      if (ticket !== generation) return;
+      clearPlan();
+      render();
+      return [result.added != null ? count(result.added) + ' added to Google.' : '',
+        result.skipped ? result.skipped + ' skipped.' : '', result.error].filter(Boolean).join(' ');
+    });
+  };
+  function close() {
+    generation++;
+    if (!field('stop').hidden) field('stop').click();
+    if (confirm.open) confirm.close();
+    data = {};
+    comparisons.clear();
+    returnToList.hidden = true;
+    field('help').textContent = '';
+    mode = 'all';
+    busy = false;
+    offered.clear();
+    clearPlan();
+    showSettings(false);
+    field('personal').open = false;
+    field('other').checked = field('personal-other').checked = field('auto').checked = false;
+    delete field('auto').dataset.account;
+    field('stop').hidden = field('plan').hidden = true;
+    field('copy').hidden = true;
+    field('heading').hidden = false;
+    source.replaceChildren();
+    list.replaceChildren();
+    for (const id of ['tip','review','suggestions','more','auto-label','auto-help']) field(id).hidden = true;
+    field('review').textContent = 'Review';
+    field('suggestions').textContent = 'Suggestions';
+    for (const id of ['accounts','title','destination','phone','status','errors','count']) field(id).textContent = '';
+    field('auto-label').querySelector('span').textContent = '';
+  }
+  return {
+    open: () => run('Checking contacts…', () => ''),
+    close,
+    get connecting() { return !field('stop').hidden; },
+  };
+}

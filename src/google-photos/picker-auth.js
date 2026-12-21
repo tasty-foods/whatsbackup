@@ -3,6 +3,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
 const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts';
+const OTHER_CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts.other.readonly';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 
@@ -42,7 +43,8 @@ async function tokenRequest(fields, { fetchImpl = fetch, signal, contacts = fals
   };
 }
 
-async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, onTokens, timeoutMs = 5 * 60000, contacts = false }) {
+async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, onTokens, timeoutMs = 5 * 60000, contacts = false,
+  account = false, other = false, loginHint = '' }) {
   if (typeof clientId !== 'string' || !/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId.trim())) throw new Error('Add a Google OAuth Desktop app client ID in Google connection setup first.');
   clientId = clientId.trim();
   const state = crypto.randomBytes(32).toString('base64url'), verifier = crypto.randomBytes(48).toString('base64url');
@@ -90,9 +92,14 @@ async function startLoopback({ clientId, clientSecret = '', fetchImpl = fetch, o
   server.on('error', error => finish(error));
   redirectUri = `http://127.0.0.1:${server.address().port}/oauth2callback`;
   const authUrl = new URL(AUTH_URL);
-  authUrl.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope: contacts ? CONTACTS_SCOPE : SCOPE, state, code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent' }).toString();
+  const identify = contacts && account;
+  const scope = identify ? ['openid', 'email', CONTACTS_SCOPE, ...(other ? [OTHER_CONTACTS_SCOPE] : [])].join(' ')
+    : contacts ? CONTACTS_SCOPE : SCOPE;
+  authUrl.search = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: 'code', scope, state,
+    code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: identify ? 'select_account consent' : 'consent',
+    ...(identify && loginHint ? { login_hint: loginHint } : {}) }).toString();
   const expiresAt = Date.now() + timeoutMs;
   timer = setTimeout(() => finish(new Error('Google Photos sign-in timed out. Connect again when you are ready.')), timeoutMs); timer.unref?.();
   return { authUrl: authUrl.href, result, expiresAt, cancel: () => finish(new Error('Google Photos sign-in was stopped.')) };
 }
-module.exports = { SCOPE, TOKEN_URL, AUTH_URL, readJson, tokenRequest, startLoopback };
+module.exports = { SCOPE, CONTACTS_SCOPE, OTHER_CONTACTS_SCOPE, TOKEN_URL, AUTH_URL, readJson, tokenRequest, startLoopback };

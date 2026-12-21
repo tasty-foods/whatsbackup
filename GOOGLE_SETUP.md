@@ -42,9 +42,13 @@ Official references: [Desktop OAuth](https://developers.google.com/identity/prot
 
 ## Google Contacts
 
-Enable the **People API** for the desktop client above. In the Windows app, open **Phone → Contacts → Read phonebook** and allow access on your paired phone. Choose **Connect Google Contacts** and grant Contacts access in your browser. This permission is separate from Gmail and Photos. WhatsBackUp uses it to compare numbers and create contacts you choose to copy.
+Open **Contacts → Accounts** in the Windows app. For a shared Google desktop client, enable the **People API** for the project above. Choose **Add Google account** and allow Contacts access in your browser. Repeat for each account. This permission is separate from Gmail and Photos. **Include Gmail suggestions** adds read-only access to Google's Other contacts. Suggestions stay out of the copy selection.
 
-- Choose **+ Google** to copy an individual contact. The **Review duplicates** filter groups repeated numbers and flags conflicting names. No record is deleted, merged or overwritten in either address book.
-- **Copy new phone contacts to Google every 15 minutes** starts off. When you turn it on, the current phonebook becomes the starting point. While WhatsBackUp runs, it checks for newly added numbers and skips ambiguous entries. Existing contacts remain available for individual copying.
-- Choose **Missing on phone** and **Send to phone** to offer a Google or WhatsApp contact as a Bluetooth card. Accept and save the card on your handset, then choose **Read phonebook** to check it. This requires Bluetooth Object Push. WhatsApp-only contacts may be absent from Google. WhatsBackUp does not change WhatsApp contacts.
-- Choose **Disconnect Google** in this tab to remove the saved Contacts authorization from this PC and stop automatic copying. Contacts already created remain in Google.
+If Google reports **403 org_internal**, your work project only accepts accounts from that organisation. Sign into the personal account in [Google’s personal setup](https://console.cloud.google.com/auth/overview/personal). Choose **Desktop app**, download the JSON and enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in that project. In **Accounts**, expand the personal Gmail option and choose **Use desktop JSON**. Keep the file private. WhatsBackUp saves the connection using Windows secure storage.
+
+- Choose **Make main** on a verified Google account to prefer its names and use it as the destination. The combined list stays on this PC. Connecting accounts leaves the originals in place.
+- Search by name, number or email. Open a person to see each source. **Review** helps compare matching details. Use **Google Merge & fix** in the correct Google account to review any actual merges.
+- Choose **Copy to Google** to see eligible missing contacts. Select up to 50, check the details and destination, then confirm. Only displayed names, numbers and email addresses are copied. The app skips conflicting or already saved contacts.
+- **Read phonebook** requests Bluetooth contact access. Optional automatic copying starts with the current phonebook and checks for new numbers every 15 minutes while the app runs. It leaves ambiguous or cross-account matches for review.
+- Choose **Missing on phone** and **Send to phone** to offer an individual Bluetooth card. Accept it on a handset that supports Object Push and read the phonebook again to check it. WhatsApp contacts are read-only.
+- To remove an account, turn off automatic copying to that address and choose **Disconnect**. Contacts already saved stay in Google.

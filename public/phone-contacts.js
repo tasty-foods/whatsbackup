@@ -3,6 +3,7 @@
 // Render only while Phone > Contacts is open. Use text nodes for every
 // address-book value, including names received over Bluetooth.
 function createContactPanel(call) {
+  if (window.desktop?.contactBooks) return createUnifiedContacts(call);
   const el = key => document.getElementById('kp-' + key);
   const panel = el('contacts'), status = el('contact-status'), target = el('directory');
   let serial = 0, busy = false, rows = [], phone = {}, google = {}, limit = 50;

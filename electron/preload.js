@@ -6,7 +6,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // A trusted click or Enter press is the entire SMS approval. Capture the
 // visible draft in this isolated world before dashboard handlers run. Neither
 // a scripted click nor a later IPC invocation can reuse a different draft.
-let intent = null, shareIntent = null, spaceIntent = null;
+let intent = null, shareIntent = null, spaceIntent = null, contactIntent = null;
 function captureSms(event) {
   intent = null;
   if (!event.isTrusted || event.defaultPrevented || document.hidden) return;
@@ -23,6 +23,13 @@ if (typeof window !== 'undefined') {
   window.addEventListener('click', event => {
     shareIntent = null;
     spaceIntent = null;
+    contactIntent = null;
+    const save = event.target?.closest?.('#contact-approve:not(:disabled)');
+    if (event.isTrusted && !document.hidden && save?.getClientRects().length && save.closest('dialog[open]'))
+      contactIntent = { action:'apply', token:save.dataset.token, keys:save.dataset.keys, at:performance.now() };
+    const auto = event.target?.closest?.('#book-auto:not(:disabled)');
+    if (event.isTrusted && !document.hidden && auto?.getClientRects().length && auto.checked)
+      contactIntent = { action:'auto', account:auto.dataset.account, at:performance.now() };
     const approve = event.target?.closest?.('#space-approve:not(:disabled)');
     if (event.isTrusted && !document.hidden && approve?.getClientRects().length && approve.closest('dialog[open]'))
       spaceIntent = { token:approve.dataset.token, at:performance.now() };
@@ -38,6 +45,17 @@ contextBridge.exposeInMainWorld('desktop', {
   mcp: (action, input = {}) => ipcRenderer.invoke('wb:mcp', action, input),
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
   phoneContacts: (action, input = {}) => ipcRenderer.invoke('wb:phoneContacts', action, input),
+  contactBooks: (action, input = {}) => {
+    if (action === 'apply' || (action === 'auto' && input.enabled)) {
+      const click = contactIntent;
+      contactIntent = null;
+      if (!click || click.action !== action || performance.now() - click.at > 1000 ||
+          (action === 'apply' ? !click.token || click.token !== input.token || click.keys !== JSON.stringify(input.keys)
+            : !click.account || click.account !== input.accountId))
+        return Promise.resolve({ error: 'Confirm the selected contacts and account on this PC.' });
+    }
+    return ipcRenderer.invoke('wb:contactBooks', action, input);
+  },
   spacePass: (action, token) => {
     if (action === 'start') {
       const click = spaceIntent;
