@@ -121,17 +121,17 @@ test('untrusted installer URLs, prereleases and missing assets retain the fallba
   }
 });
 
-test('the five website previews match desktop colour options and have real screenshots',()=>{
+test('the interactive website offers the same colour choices as the desktop',()=>{
   const app = fs.readFileSync('public/index.html','utf8');
   const home = fs.readFileSync('docs/index.html','utf8');
+  const demo = fs.readFileSync('docs/assets/demo.js','utf8');
+  const styles = fs.readFileSync('docs/assets/demo.css','utf8');
   const options = app.match(/<select[^>]*id="set-uiTheme"[^>]*>([\s\S]*?)<\/select>/)[1];
-  const previews = [...home.matchAll(/<button data-colour="(\w+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)];
-  assert.equal(previews.length,5);
-  for(const [,colour,pressed,label] of previews){
+  for(const [colour,label] of [['emerald','Emerald'],['cobalt','Cobalt'],['amethyst','Amethyst'],['copper','Copper'],['light','Light']]){
     assert.ok(options.includes('>'+label+'</option>'),label);
-    assert.equal(pressed,colour==='emerald'?'true':'false');
-    const suffix=colour==='emerald'?'':'-'+colour;
-    assert.equal(fs.readFileSync('docs/assets/desktop-search'+suffix+'.webp').toString('ascii',8,12),'WEBP');
+    assert.ok(demo.includes("['"+colour+"','"+label+"'"),label);
+    assert.ok(colour==='emerald'||styles.includes('[data-theme='+colour+']'),colour);
   }
-  assert.match(home,/Sample archive/);
+  assert.match(home,/Interactive WhatsBackUp demonstration/);
+  assert.match(home,/Fictional messages and files/);
 });

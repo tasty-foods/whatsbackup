@@ -238,21 +238,33 @@ window.Connections = (() => {
   function stop() { active = false; clearInterval(timer); timer = null; if ($('gmail-client-secret')) $('gmail-client-secret').value = ''; }
   setupPhotos(); setupGmail();
   const shortcuts=document.createElement('nav');shortcuts.className='source-shortcuts row wrap';shortcuts.setAttribute('aria-label','Jump to a source');
-  for(const [name,id]of [['WhatsApp','conn-status'],['ChatGPT','cgpt-status'],['Gemini','gem-status'],['Google Photos','gp-sec'],['Gmail','gmail-sec'],['Phone','kp-sec'],['Cloud folder','cloud-sec']]){
+  const sections = new Map([
+    ['WhatsApp', 'conn-status'], ['ChatGPT', 'cgpt-sec'], ['Gemini', 'gem-sec'],
+    ['Google Photos', 'gp-sec'], ['Gmail', 'gmail-sec'], ['Phone', 'kp-sec'], ['Cloud folder', 'cloud-sec'],
+  ]);
+  function jumpTo(name) {
+    const target = $(sections.get(name))?.closest('.sec');
+    if (!target) return;
+    // Home and the shortcut bar both lead to the same section. Give the
+    // heading focus so Tab goes straight to that source's first control.
+    const heading = target.querySelector('.sec-title');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+    target.style.scrollMarginTop = (shortcuts.offsetHeight + 10) + 'px';
+    target.scrollIntoView({ block: 'start', behavior: 'auto' });
+  }
+  for (const name of sections.keys()) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn small';
+    button.dataset.sourceName = name;
     button.textContent = name;
-    button.onclick = () => {
-      const target = $(id)?.closest('.sec') || $(id);
-      if (!target) return;
-      // The sticky source buttons can wrap on smaller windows.
-      target.style.scrollMarginTop = (shortcuts.offsetHeight + 10) + 'px';
-      target.scrollIntoView({ block: 'start', behavior: 'auto' });
-    };
+    button.onclick = () => jumpTo(name);
     shortcuts.append(button);
   }
   document.querySelector('[data-pane="connection"]')?.prepend(shortcuts);
   if (typeof SourceCards !== 'undefined') SourceCards.push({ start, stop, refresh });
-  return { start, stop, refresh };
+  return { start, stop, refresh, jumpTo };
 })();

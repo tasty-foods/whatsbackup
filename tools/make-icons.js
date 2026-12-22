@@ -41,6 +41,8 @@ async function renderIco(svg, sizes, muted = false) {
 }
 
 async function generate() {
+  // Keep the demo’s search illustration in sync with the Windows dashboard.
+  fs.copyFileSync(path.join(root, 'public', 'orbit.js'), path.join(site, 'assets', 'orbit.js'));
   const master = fs.readFileSync(path.join(site, 'assets', 'wb-monogram.svg'), 'utf8');
   fs.mkdirSync(output, { recursive: true });
 
@@ -58,7 +60,7 @@ async function generate() {
   fs.writeFileSync(path.join(site, 'favicon.ico'), await renderIco(master, [16, 32, 48]));
   await sharp(Buffer.from(master), { density: 384 })
     .resize(180, 180)
-    .flatten({ background: '#075749' })
+    .flatten({ background: '#076353' })
     .png()
     .toFile(path.join(site, 'apple-touch-icon.png'));
   for (const alias of ['archive-mark.svg', 'icon.svg']) {

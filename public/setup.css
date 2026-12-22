@@ -1,0 +1,94 @@
+/* The same three decisions stay visible as setup advances. An earlier
+   installation and a new local folder are two routes through Archive. */
+.wizard { padding:clamp(12px,5vh,44px) 14px; }
+.wizard .wizard-card {
+  min-width:0; max-width:590px; padding:clamp(18px,4vw,34px);
+  border-radius:16px; box-shadow:none; overflow-wrap:anywhere;
+}
+.wz-progress {
+  display:flex; align-items:center; margin:0 0 26px; padding:0;
+  list-style:none; color:var(--muted); font-weight:500;
+}
+.wz-progress li { display:flex; align-items:center; gap:8px; }
+.wz-progress li + li { flex:1; }
+.wz-progress li + li::before {
+  content:""; height:1px; flex:1; background:var(--line); margin-inline:clamp(5px,2vw,18px);
+}
+.wz-progress span {
+  display:grid; place-items:center; width:24px; height:24px;
+  border:1px solid var(--stroke-control); border-radius:50%; font-variant-numeric:tabular-nums;
+}
+.wz-progress [aria-current] { font-weight:650; color:var(--text); }
+.wz-progress [aria-current] span { background:var(--accent2); color:var(--on-accent); border-color:transparent; }
+.wizard h1 {
+  display:flex; align-items:center; gap:12px; line-height:1.2; margin:0 0 18px;
+  font-size:clamp(21px,4.5vw,26px); font-weight:650; letter-spacing:-.02em;
+}
+.wz-notices { list-style:none; padding:0; margin:0 0 16px; color:var(--text-dim); }
+.wz-notices li { display:flex; gap:14px; align-items:flex-start; padding:10px 0; }
+.wz-notices svg {
+  fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round;
+  stroke-linejoin:round; width:21px; height:21px; color:var(--accent);
+}
+.wz-notices b { font-weight:650; color:var(--text); }
+.wz-notices li:last-child :is(b,svg) { color:var(--warn); }
+.wz-consent {
+  display:flex; align-items:center; gap:14px; padding-top:18px;
+  border-top:1px solid var(--line); cursor:pointer; font-weight:600;
+}
+.wz-consent input,.wizard .opt input {
+  accent-color:var(--accent2); width:18px; height:18px; flex:none; margin:1px;
+}
+.wizard .opt { padding:14px; align-items:center; }
+.wizard .opt:has(:checked) { background:var(--ok-soft); border-color:var(--accent); }
+.wizard .opt small { font-size:13px; color:var(--text-dim); }
+.wizard .wz-cloud summary { padding-block:10px; }
+.wizard .row.toggle { margin:0; min-height:42px; }
+.wizard .row.toggle:has(:disabled) { color:var(--muted); cursor:default; }
+.wizard .row input.txt { min-height:40px; }
+.wizard input[aria-invalid=true] { border-color:var(--bad); }
+.wizard .wz-actions { gap:8px; margin-top:24px; }
+.wizard .btn,#link .btn { min-height:40px; white-space:normal; font-size:14px; }
+.wizard .btn.primary { min-width:124px; }
+.wizard .btn.wz-back { background:transparent; border-color:transparent; }
+.wizard .btn.wz-back:hover { background:var(--panel2); }
+.wizard[aria-busy] { cursor:progress; }
+.wizard #wz-import-status { line-height:1.8; font-variant-numeric:tabular-nums; }
+#wizard-error { margin:0 0 16px; }
+@media (max-width:470px) {
+  .wz-progress { font-size:13px; margin-bottom:20px; }
+  .wz-progress li { gap:5px; }
+  .wz-progress span { width:21px; height:21px; }
+  .wz-progress li + li::before { margin-inline:4px; }
+  .wizard .wz-actions :is(#wz-finish,#wz-import-go) { width:100%; }
+}
+@media (max-width:350px) {
+  .wz-progress { justify-content:space-between; }
+  .wz-progress li { flex-direction:column; }
+  .wz-progress li + li { flex:none; }
+  .wz-progress li + li::before { display:none; }
+}
+
+/* Keep the code and its instructions together. After Link later the entry
+   point becomes a single Library row, even when a new QR code arrives. */
+#link:not(.hidden) {
+  display:flex; align-items:center; gap:clamp(16px,3vw,36px); flex-wrap:wrap;
+  margin:10px var(--ui-space) 20px; padding:clamp(16px,2.4vw,28px);
+  border-radius:var(--r-card); border:1px solid var(--line); background:var(--panel);
+}
+#link .link-body { max-width:42ch; flex:1 1 290px; min-width:0; }
+#link h2 { font-size:21px; font-weight:650; line-height:1.3; margin:0; }
+#link-status { margin:10px 0; color:var(--text-dim); }
+#link-status:empty { display:none; }
+#link-guide { margin:16px 0 0; padding-inline-start:22px; }
+#link-guide li { margin-top:8px; padding-inline-start:4px; }
+#link-guide li::marker { font-weight:650; color:var(--accent); }
+#link .link-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
+#link #qrwrap { min-height:0; flex:0 1 280px; min-width:0; }
+#link #qrwrap img { width:100%; height:auto; aspect-ratio:1; }
+#link.collapsed { padding:8px 14px; }
+#link.collapsed .link-body {
+  display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; max-width:none;
+}
+#link.collapsed .link-actions { margin-top:0; }
+#link.collapsed h2 { font-size:14px; font-weight:500; color:var(--text-dim); }

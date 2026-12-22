@@ -2,6 +2,7 @@
 window.ContentSearch = (() => {
   const $ = id => document.getElementById(id);
   let term = '', hits = new Map(), sequence = 0, searching = false, lastRunning = false, statusBusy = false;
+  let failed = false;
   let indexingRecording = null;
   const panel = document.createElement('details');
   panel.className = 'library-search-options';
@@ -12,10 +13,9 @@ window.ContentSearch = (() => {
   feedback.id = 'content-result-status';
   feedback.className = 'library-query-feedback';
   feedback.setAttribute('role', 'status');
-  // The two disclosure toggles share one line; the result note and the
-  // active-filter chips sit below them.
-  $('media-toolbar').after(panel);
-  (document.querySelector('#view-media > .collection-browser') || panel).after(feedback);
+  // Keep setup controls in Filters, but search progress visible even when closed.
+  $('filters-done').before(panel);
+  $('filterbar').after(feedback);
   panel.querySelector('[data-settings-tab]').onclick = () => openSettingsTab('ai');
   const localButton = document.createElement('button'); localButton.className = 'btn'; localButton.textContent = 'Read document text locally'; localButton.title = 'No AI account or budget needed. Scanned pages can be added with AI later.'; $('content-index-run').after(localButton);
   localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); else lastRunning = true; refresh(); } catch (e) { Workspace.toast(e.message); } };
@@ -29,16 +29,22 @@ window.ContentSearch = (() => {
     // space before the next word and threw the caret to the end. Callers that
     // want different text in the box set it themselves.
     term = value.trim().toLowerCase(); F.q = term; F.contentScope = $('content-scope').value;
-    hits = new Map(); searching = !!term;
+    hits = new Map(); searching = !!term; failed = false;
     if (!term) { searching = false; $('content-understand').disabled = true; feedback.textContent = ''; render(allItems); return; }
     $('content-result-status').textContent = understand ? 'Interpreting your description…' : 'Searching your saved index…';
+    if (listLoaded && !filteredCache.length) els.empty.classList.add('hidden');
     $('content-understand').disabled = true;
     try {
       const result = await request('/api/content/search', { query: term, understand, scope: $('content-scope').value });
       if (ticket !== sequence) return;
       hits = new Map(result.matches.map(hit => [hit.id, hit]));
       feedback.textContent = [result.understood ? 'AI searched for ' + result.concepts.join(', ') + '.' : '', result.notice || ''].filter(Boolean).join(' ');
-    } catch (error) { if (ticket === sequence) $('content-result-status').textContent = 'Search failed: ' + error.message + '. Try again.'; }
+    } catch (error) {
+      if (ticket === sequence) {
+        failed = true;
+        feedback.textContent = 'Search failed. ' + error.message;
+      }
+    }
     finally { if (ticket === sequence) { searching = false; $('content-understand').disabled = false; render(allItems); } }
   }
   $('content-understand').onclick = () => query($('search').value, true);
@@ -197,6 +203,10 @@ window.ContentSearch = (() => {
     } catch (e) { const note = document.createElement('p'); note.textContent = 'Content details unavailable: ' + e.message; box.append(note); }
   }
   panel.addEventListener('toggle', () => { if (panel.open) refresh(); });
-  pollWhenVisible(() => { if ((currentView === 'media' && panel.open) || lastRunning) refresh(); }, 5000);
-  return { query, current: q => q === term && !!term, matches: id => hits.has(id), hitFor: id => F.q === term ? hits.get(id) : null, score: id => hits.get(id)?.score || 0, decorate, viewer, refresh, labelsChanged };
+  pollWhenVisible(() => { if ((currentView === 'media' && panel.open && !panel.closest('.hidden')) || lastRunning) refresh(); }, 5000);
+  function state(q) {
+    if (!q || q !== term) return 'idle';
+    return searching ? 'searching' : failed ? 'failed' : 'ready';
+  }
+  return { query, state, current: q => q === term && !!term, matches: id => hits.has(id), hitFor: id => F.q === term ? hits.get(id) : null, score: id => hits.get(id)?.score || 0, decorate, viewer, refresh, labelsChanged };
 })();

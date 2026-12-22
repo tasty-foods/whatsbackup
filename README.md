@@ -1,6 +1,8 @@
 # WhatsBackUp
 
-Version 2.11.0 opens in **[Ask AI](https://whatsbackup.cc/faq.html#ask-ai)** by default. Type to search your PC or paste a picture to compare it with saved images. Try “Find the WB logo and check Google Photos and pCloud.” You can also create a saved Library view or review a suggested setting change before confirming it.
+**Version 2.12.0** · Choose an archive folder, then link WhatsApp now or later. Search opens with recent files. In Library, use **Files & audio** for documents and recordings. **Show original message** opens a matching saved WhatsApp message. **Back** (Alt + Left) returns to your last view. The website lets visitors try these paths with fictional data.
+
+**[Search](https://whatsbackup.cc/faq.html#ask-ai)** opens by default. Type to search your PC or paste a picture to compare it with saved images. Try “Find the WhatsBackUp logo and check Google Photos and pCloud.” You can also create a saved Library view or review a suggested setting change before confirming it.
 
 Find an unindexed attachment through its name, caption or nearby conversation. Optional AI can [check resized pictures](https://whatsbackup.cc/faq.html#picture-search) in batches of up to eight. Review the match, crop or isolate a logo, and copy it or save a PNG. **Trace SVG** approximates simple flat colours. The original stays unchanged.
 
@@ -18,7 +20,7 @@ Version 2.6.3 adds **Keyphone** to the Library source list and **Sources & impor
 
 Version 2.6.2 adds **Keyphone** to the Windows sidebar. The WhatsBackUp installer includes the KP1 USB and Bluetooth support. The tray app manages it, including while the main window is closed. Keyphone photos can appear in the Library. See [Phone setup and migration](INSTALL.md#phone-on-windows).
 
-Version 2.6.0 introduced **Ask anything**, now **Ask AI**. Search filenames,
+Version 2.6.0 introduced **Ask anything**, now **Search**. Search filenames,
 captions, messages, photo and video descriptions, document text, voice-note
 transcripts, topics, chats, albums and people together. Optional AI interprets
 multilingual requests and answers questions with numbered sources. The microphone
@@ -338,7 +340,18 @@ lookup can update that link when a newer stable installer is available.
 ```bash
 node tools/serve-site.js     # preview at http://127.0.0.1:4321
 node --test tests/site.test.cjs
+node --test tests/site-demo.test.cjs
 ```
+
+The homepage is a browser-only, clickable sample archive. `docs/assets/demo.js`
+owns fictional files and local interaction state; it does not call the installed
+app, an AI provider or any account connection. `demo.css` follows the existing
+desktop colours. Keep every route reachable with a keyboard and on small screens.
+Use `website-direction.md` for the scope and review record. The generated sample
+photo has provenance beside the asset. Review-style cards are explicitly
+illustrative use cases, with no customer identity or rating structured data.
+The Contact page invites actual feedback; publishing a person's words requires
+their permission.
 
 Keep the version in `index.html`, `download.html` and `llms.txt` aligned with
 `package.json`. Check the installer URL and release notes together. Update the

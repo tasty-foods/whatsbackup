@@ -1,0 +1,100 @@
+/* One stable frame for every view, including Search. */
+.workspace-location {display:flex;align-items:center;gap:10px;min-width:max-content}
+.workspace-location h1 {margin:0}
+#workspace-title:focus {outline:none}
+.back-link {display:grid;place-items:center;color:var(--text);border:1px solid var(--line);border-radius:9px;width:34px;height:34px;background:var(--panel);cursor:pointer}
+.back-link svg,.browse-types svg,#connection-list .btn svg,#connection-button svg,.desk-recent header svg {width:18px;height:18px}
+.back-link:hover:not(:disabled),.browse-types button:hover,#connection-button:hover {color:var(--accent);background:var(--ok-soft)}
+.back-link:disabled {opacity:.4;cursor:default}
+.workspace-topbar {padding-block:14px 10px;gap:16px}
+.workspace-topbar .workspace-search {flex:1;min-width:120px;max-width:540px;margin-inline:auto}
+.workspace-topbar .workspace-top-actions {margin-left:0}
+.workspace-topbar .connection-menu {margin-left:auto}
+.workspace-brand {padding-bottom:24px}
+.nav-divider {margin:14px 8px;width:auto;border:0;border-top:1px solid var(--line);flex:none}
+.app-sidebar .workspace-nav button.active::after {display:none}
+.app-sidebar .workspace-nav button,.app-sidebar .sidebar-links button,.app-sidebar .nav-tools>summary {font-size:14px;min-height:39px;margin-block:0}
+.app-sidebar .nav-tools:has([aria-current=page]):not([open]) summary {color:var(--accent);background:var(--ok-soft)}
+.app-sidebar .sidebar-version {margin-top:7px}
+#desk-profile[hidden],#desk-empty[hidden] {display:none}
+#desk-profile span {display:none}
+#connection-button {display:flex;align-items:center;gap:8px;padding:7px 12px;font-size:14px}
+#connection-list {position:fixed;inset:62px 20px auto auto;margin:0;width:min(295px,calc(100vw - 36px));background:var(--panel);color:var(--text);padding:10px;border-radius:14px;border:1px solid var(--line);max-height:calc(100dvh - 82px);overflow:auto}
+#connection-list #desk-services {display:grid;gap:4px;background:transparent;border:0;box-shadow:none;padding:0}
+#connection-list .desk-service {display:flex;width:100%;padding:10px;gap:14px;border:0;border-radius:8px}
+#connection-list .desk-service svg,#connection-list .desk-service em {display:inline}
+#connection-list .btn {display:flex;gap:10px;width:100%;margin-top:6px;justify-content:center}
+#settings .settabs button {line-height:1.4;white-space:normal;text-align:left}
+#settings .modal-head h2 {font-size:19px}
+.workspace-status,body[data-view=search] .workspace-status {padding-block:4px 10px}
+.workspace-status .sub {white-space:normal;font-size:13px}
+#cloud-pill {font-size:12px}
+#workspace-date {display:none}
+
+/* The search itself is the focal point. Give results the space back after typing. */
+#view-search .desk-portal {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;--orb:clamp(230px,34vh,340px);min-height:calc(var(--orb) * .86);padding:52px 0 30px}
+.desk-portal .desk-core {width:min(840px,calc(100% - 36px))}
+.desk-portal .desk-core::before,.desk-portal .desk-core::after {content:none}
+#find-form,#find-form:focus-within {min-height:66px;box-shadow:0 5px 26px rgba(var(--phosphor),.12)}
+#find-form:focus-within {outline:2px solid var(--accent);outline-offset:3px}
+#find-form .find-go {font-size:15px}
+#find-form .find-go svg {display:none}
+.search-options {display:flex;justify-content:center;align-items:center;gap:18px;font-size:13px;color:var(--text-dim)}
+.search-options .desk-ai-settings {font:inherit;min-height:30px;color:var(--accent);margin:0}
+.search-options .find-ai {margin:0;font-size:inherit}
+#view-search .find-under {position:static;margin:6px 0;justify-content:center}
+#view-search .find-status {margin:0;text-align:center}
+#view-search:has(#find-out:not(.hidden)) .desk-portal {min-height:0;padding:20px 0 7px}
+#view-search:has(#find-out:not(.hidden)) :is(#desk-orbit,#sv-title) {display:none}
+.find-empty .btn {margin-top:14px}
+#desk-intro:not([hidden]),#find-start {max-width:960px;margin:16px auto 0}
+.browse-types {display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.browse-types button {display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);color:var(--text);padding:10px 16px;border-radius:10px;font:inherit;cursor:pointer}
+.browse-types svg,.desk-recent header svg {color:var(--accent)}
+#desk-empty {display:grid;justify-items:center;gap:12px;padding:26px 0}
+#desk-empty svg {width:32px;height:32px;color:var(--accent)}
+#desk-empty h3,.desk-recent h3 {margin:0;font-size:18px;font-weight:600}
+#desk-empty .btn,.desk-recent header .btn {display:flex;align-items:center;gap:8px}
+#desk-empty .btn {padding:10px 14px;color:var(--on-accent);background:var(--accent)}
+#desk-empty .btn svg {width:16px;height:16px;color:inherit}
+#desk-empty:not([hidden])~.browse-types {display:none}
+.desk-recent {margin-top:clamp(22px,4vh,44px)}
+.desk-recent header {display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+#desk-strip {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+#desk-strip button {min-width:0;cursor:pointer;font:inherit;background:none;border:0;color:var(--text);padding:0;text-align:left}
+#desk-strip .recent-art {display:grid;place-items:center;position:relative;aspect-ratio:1.55;background:var(--panel2);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:8px;color:var(--accent)}
+#desk-strip .recent-art svg {width:30%;height:auto;max-width:48px}
+#desk-strip .recent-art img {position:absolute;inset:0}
+#desk-strip button:hover .recent-art {border-color:var(--accent)}
+#desk-strip :is(strong,small) {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px;line-height:1.6}
+#desk-strip strong {font-weight:550}
+#desk-strip small {color:var(--muted);font-size:13px}
+#find-start details {border-top:1px solid var(--line);margin-top:10px}
+#find-start summary,.desk-panel summary {cursor:pointer;padding:12px 0;color:var(--text-dim)}
+#find-start details>*+* {margin:12px 0}
+@media(min-width:941px) and (max-width:1160px) {
+ .workspace-topbar {gap:10px}
+ #desk-profile {display:none}
+}
+@media(max-width:940px) {
+ .workspace-topbar {gap:8px}
+ .workspace-topbar .workspace-search {flex:1 0 100%;max-width:none}
+ .app-sidebar .workspace-nav button,.app-sidebar .sidebar-links button {font-size:13px}
+ .workspace-status {gap:8px}
+ #desk-strip {gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #desk-strip button:nth-child(n+4) {display:none}
+}
+@media(max-width:700px) {
+ .app-sidebar .nav-tools>summary {font-size:0}
+ #view-search .desk-core {width:100%}
+ .workspace-location h1 {font-size:17px}
+ .workspace-status {flex-wrap:wrap}
+ .workspace-status .sub {flex:1 0 100%}
+ #connection-button {font-size:0;gap:0;padding:8px}
+ .browse-types button {padding:9px 10px;font-size:13px}
+ #desk-strip {grid-template-columns:repeat(2,minmax(0,1fr))}
+ #desk-strip button:nth-child(n+3) {display:none}
+ .desk-recent h3 {font-size:16px}
+ #settings .settabs button {white-space:nowrap}
+}
+body[data-view=media] #status-qr {display:none}

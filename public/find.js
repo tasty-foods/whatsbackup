@@ -90,7 +90,7 @@
   const busy = (on) => form.classList.toggle('is-busy', !!on);
   const desk=window.ArchiveDesk;
   function boxChanged() {
-    box.placeholder='What would you like to find or do?';
+    box.placeholder='Search messages, photos and files…';
     clearButton.classList.toggle('hidden', !box.value);
     box.style.height='auto';
     box.style.height=Math.min(124,Math.max(44,box.scrollHeight))+'px';
@@ -508,13 +508,13 @@
   function emptyHtml(s) {
     if (s.full && !s.done && !s.failed) return '<div class="find-empty"><h3>Nothing with these exact words</h3><p>The AI is reading your request to look further.</p></div>';
     const tips = [];
-    if (!s.full && aiWanted()) tips.push('Press Enter to let the AI read your request. It understands questions, other languages and other words for the same thing.');
-    else if (info && !aiReady()) tips.push('With AI switched on, the search also understands questions, other languages and other words for the same thing.');
+    if (!s.full && aiWanted()) tips.push('Press Enter to ask your AI provider.');
     const p = s.plan;
     if (p && (p.from || p.to || (p.kinds || []).length || p.person || p.dir || p.docType)) tips.push('Try it without the date, the name or the kind of file.');
     const unread = unreadText();
     if (unread.n) tips.push(unread.text + (unread.n === 1 ? ' has' : ' have') + ' not been read by the AI yet, so only the name, caption and chat can be searched there.');
-    return '<div class="find-empty"><h3>Nothing found for “<bdi>' + esc(s.query) + '</bdi>”</h3>' + tips.map((t) => '<p>' + esc(t) + '</p>').join('') + '</div>';
+    if (!tips.length) tips.push('Try a name or a few words from the message.');
+    return '<div class="find-empty"><h3>Nothing found for “<bdi>' + esc(s.query) + '</bdi>”</h3>' + tips.map((t) => '<p>' + esc(t) + '</p>').join('') + '<button type="button" class="btn" data-clear-query>Clear search</button></div>';
   }
   const everything = () => tab === 'all' || !TYPE.has(tab);
   function renderBest() {
@@ -573,7 +573,7 @@
     if (!info.ai.on) {
       const text = info.ai.why === 'budget'
         ? 'This month’s AI budget is used up, so the search uses the words as typed until next month. The budget can be raised in AI settings.'
-        : 'The search uses names, captions and message text as typed. With AI on it also understands questions, any language and spoken requests, and finds things by what is in them.';
+        : 'Search still finds saved text, captions and names. Turn on AI for questions and picture analysis.';
       cards.push(card(info.ai.why === 'budget' ? 'The AI is paused' : 'The AI is switched off', text, button('settings', 'Open AI settings')));
       return cards.length ? '<div class="find-cards">' + cards.join('') + '</div>' : '';
     }
@@ -600,18 +600,18 @@
     if (examples.length) parts.push('<div class="find-line"><span class="find-label">Try</span><div class="find-chips">' + examples.map(chip).join('') + '</div></div>');
     if (prefs.recent.length) parts.push('<div class="find-line"><span class="find-label">Recent</span><div class="find-chips">' + prefs.recent.map(chip).join('') + '<button class="find-link" type="button" data-forget>Clear</button></div></div>');
     if (info) parts.push(scopeHtml(), cardsHtml());
-    startEl.innerHTML = parts.join('');
+    const expanded = startEl.querySelector('details')?.open;
+    startEl.innerHTML = parts.length ? '<details'+(expanded?' open':'')+'><summary>Search tips &amp; history</summary>'+parts.join('')+'</details>' : '';
   }
   function syncAi() {
     // Until the app has answered, the box shows what was chosen last time.
     const ready = info ? aiReady() : true;
     el('find-go').querySelector('span').textContent=ready && prefs.ai ? 'Ask AI' : 'Search';
-    el('find-go').querySelector('span:last-child').hidden=!ready || !prefs.ai;
     aiText.title='When enabled, your AI provider can receive your request, result excerpts and resized picture previews if photo analysis is on.';
     aiBox.disabled = !ready;
     aiBox.checked = ready && prefs.ai;
     aiWrap.classList.toggle('is-off', !ready);
-    aiText.textContent = ready ? (prefs.ai ? 'Check results' : 'Use AI')
+    aiText.textContent = ready ? 'Use AI'
       : info && info.ai.why === 'budget' ? 'Budget reached'
         : 'AI is off';
   }
@@ -837,7 +837,7 @@
   /* ---------- the controls ---------- */
   function focus(select) {
     setTimeout(() => {
-      if (document.querySelector('[aria-modal="true"]:not(.hidden)')) return;
+      if (view.classList.contains('hidden') || document.querySelector('[aria-modal="true"]:not(.hidden)')) return;
       box.focus({ preventScroll: true });
       if (select) box.select();
     }, 30);
@@ -886,7 +886,7 @@
       if (hearing) { event.preventDefault(); stopHearing(false); return; }
       if (box.value || state?.similar || box.placeholder.startsWith('Looking for pictures')) { event.preventDefault(); box.value = ''; boxChanged(); search(''); }
     } else if (event.key === 'ArrowDown') {
-      const first = outEl.classList.contains('hidden') ? startEl.querySelector('button') : (answerEl.querySelector('[data-key]') || resultsEl.querySelector('[data-key]:not([disabled])'));
+      const first = outEl.classList.contains('hidden') ? view.querySelector('#desk-empty:not([hidden]) button, .browse-types button') : (answerEl.querySelector('[data-key]') || resultsEl.querySelector('[data-key]:not([disabled])'));
       if (first) { event.preventDefault(); first.focus(); }
     }
   });
@@ -899,7 +899,6 @@
   });
   if (canRecord) {
     mic.classList.remove('hidden');
-    el('desk-inputs').textContent='Text, voice or picture';
     mic.addEventListener('click', () => { hear(); });
     el('find-listen-stop').addEventListener('click', () => stopHearing(true));
     el('find-listen-cancel').addEventListener('click', () => stopHearing(false));
@@ -921,6 +920,7 @@
       return;
     }
     if (button.dataset.expand) { expand(button.dataset.expand, button); return; }
+    if (button.hasAttribute('data-clear-query')) { clearButton.click(); return; }
     if (button.dataset.ask) { ask(button.dataset.ask); return; }
     if ('forget' in button.dataset) { prefs.recent = []; savePrefs(); showStart(); return; }
     if (button.dataset.act) act(button);

@@ -247,7 +247,7 @@ test('the page has every part the Ask anything script reaches for, and opens wit
   assert.ok(order.every((at) => at > 0) && order.every((at, i) => i === 0 || at > order[i - 1]), 'find.js must load after the dashboard scripts');
   // It is the first screen in the sidebar, and the old "Search & ask" is gone.
   const toggle = html.slice(html.indexOf('id="viewtoggle"'));
-  assert.match(toggle.slice(0, toggle.indexOf('</button>')), /data-v="search"[\s\S]*Ask anything/);
+  assert.match(toggle.slice(0, toggle.indexOf('</button>')), /data-v="search"[\s\S]*>Search<\/span>/);
   assert.ok(!/Search (&amp;|&) ask/.test(html));
   assert.equal(html.split('data-v="search"').length - 1, 1);
   // The box takes any language and any direction of writing.
@@ -264,7 +264,7 @@ test('the page has every part the Ask anything script reaches for, and opens wit
   const options = [.../<select[^>]*id="set-uiStartView"[^>]*>([\s\S]*?)<\/select>/.exec(html)[1].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(options, ['search', 'overview', 'media', 'convo']);
   assert.match(app, /\['search', ?'overview', ?'media', ?'convo'\]/);
-  assert.match(workspace, /search:'Ask anything'/);
+  assert.match(workspace, /search:'Search'/);
   // The page's own rules: no script or handler written into the markup the script makes.
   assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(script.replace(/aria-[a-z]+=/g, '')), 'no inline event handlers');
   assert.ok(!/\beval\(|new Function\(|javascript:/.test(script));

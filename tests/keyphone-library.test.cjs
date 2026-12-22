@@ -26,7 +26,7 @@ function library() {
     keyphonePending: null, lastHeavyRefresh: 0, lbId: null,
     document: { createElement: () => ({ click() {}, remove() {} }), body: { append() {} } },
     fEl: id => id === 'library-source' ? select : home, escapeHtml: value => value,
-    Backup: { configured: () => true, onlyHere: () => new Set([other.id]), refresh: async () => {} },
+    Backup: { canFilter: () => true, onlyHere: () => new Set([other.id]), refresh: async () => {} },
     F: { source: 'keyphone' }, archive: [other], previews: [], sent: [], notices: [],
     toast: message => context.notices.push(message),
     requestJson: async (url, options) => {
@@ -46,7 +46,7 @@ function library() {
     app('function applyWithPreviews(', '/* ---------- Desktop bridge'),
     app('function renderSourceBar()', "fEl('library-source').addEventListener"),
     app('function matchesAdvanced(', 'function sortRecords('),
-    part('workspace.js', 'async function exportItems(', 'function openSaveView()'),
+    part('workspace.js', 'async function exportItems(', 'function openSaveView('),
     '({ rows: () => allItems, refreshKeyphone, loadItems, matchesAdvanced, exportItems })',
   ].join('\n'), context);
   return { ...api, context, select, home, refresh: context.window.refreshKeyphoneLibrary };
@@ -97,4 +97,17 @@ test('Phone imports participate in cloud filters and ZIP exports, local previews
   assert.deepEqual(l.context.sent, [[imported.id, other.id]]);
   assert.match(l.context.notices.at(-1), /Skipped 1 local Phone preview/);
   assert.equal(button.disabled, false);
+});
+
+test('backup filters never include samples or substitute all files when storage is unchecked', () => {
+  const l = library();
+  l.context.F.source = '';
+  l.context.F.backup = 'cloud';
+  assert.equal(l.matchesAdvanced({ ...imported, sample: true }), false);
+  l.context.Backup.canFilter = () => false;
+  assert.equal(l.matchesAdvanced(imported), false);
+  l.context.F.backup = 'local';
+  assert.equal(l.matchesAdvanced(other), false);
+  l.context.F.backup = '';
+  assert.equal(l.matchesAdvanced(imported), true);
 });

@@ -1,7 +1,7 @@
 'use strict';
 window.FileActions = (() => {
   const notify = text => window.Workspace?.toast(text);
-  const locations = id => requestJson('/api/media/' + encodeURIComponent(id) + '/where');
+  const locations = (id, preview = false) => requestJson('/api/media/' + encodeURIComponent(id) + '/where' + (preview ? '?origin=1' : ''));
   const preferred = where => where.local || where.cloud;
   const label = { folder: 'Open folder', paths: 'Copy path', links: 'Copy local link', pcloud: 'pCloud link…', files: 'Copy for attachment' };
   const description = {
@@ -59,10 +59,24 @@ window.FileActions = (() => {
     if (!host) return;
     host.textContent = 'Checking file locations…';
     try {
-      const where = await locations(record.id);
+      const where = await locations(record.id, true);
       if (!host.isConnected || lbId !== record.id) return;
       host.replaceChildren();
-      const heading = document.createElement('b'); heading.textContent = 'File & location'; host.append(heading);
+      if (where.origin?.id === record.id) {
+        const { chatId, ts, chatName, id } = where.origin;
+        const original = document.createElement('button');
+        original.id = 'lb-original';
+        original.type = 'button';
+        original.className = 'btn primary';
+        original.textContent = 'Show original message';
+        original.addEventListener('click', () => {
+          closeLightbox();
+          setView('convo');
+          document.getElementById('workspace-title').focus({ preventScroll: true });
+          Convo.openAt(chatId, ts, chatName, id);
+        });
+        host.before(original);
+      }
       const status = document.createElement('p'); status.className = 'file-location-status';
       status.textContent = where.local && where.cloud ? 'Saved on this PC and in the pCloud drive folder.'
         : where.local ? 'Saved on this PC.' : where.cloud ? 'Stored on the pCloud drive. No separate PC copy was found.'
@@ -71,7 +85,12 @@ window.FileActions = (() => {
       if(record.source==='gmail'){
         const origin=document.createElement('p');origin.textContent=`Gmail · ${record.sender||record.gmailAccount||''}${record.subject?' · '+record.subject:''}`;host.append(origin);
       }
+      const details = document.createElement('details');
       if (preferred(where)) {
+        const summary = document.createElement('summary');
+        summary.textContent = 'File actions & location';
+        details.append(summary);
+        host.append(details);
         const buttons = document.createElement('div'); buttons.className = 'file-action-buttons';
         for (const action of ['folder', 'paths', 'files', 'pcloud', 'links']) {
           if (action === 'pcloud' && (!where.cloud || !bridge?.pcloudLinks)) continue;
@@ -80,8 +99,8 @@ window.FileActions = (() => {
           if (action === 'pcloud') button.classList.add('primary');
           button.addEventListener('click', () => run(action, [record], button)); buttons.append(button);
         }
-        host.append(buttons);
-        const hint = document.createElement('p'); hint.className = 'file-location-note'; hint.textContent = 'Local links require access to the same drive.'; host.append(hint);
+        details.append(buttons);
+        const hint = document.createElement('p'); hint.className = 'file-location-note'; hint.textContent = 'Local links require access to the same drive.'; details.append(hint);
       }
       for (const [key, name] of [['local', 'On this PC'], ['cloud', 'pCloud drive']]) {
         if (!where[key]) continue;
@@ -93,7 +112,7 @@ window.FileActions = (() => {
           const open = document.createElement('button'); open.type = 'button'; open.className = 'btn small'; open.textContent = key === 'local' ? 'Open PC folder' : 'Open pCloud folder';
           open.onclick = async () => { try { notify(await perform('folder', [{ local: where[key] }])); } catch (e) { notify(e.message); } }; row.append(open);
         }
-        host.append(row);
+        details.append(row);
       }
       if (!where.cloud && where.cloudExpected && where.local) {
         const note = document.createElement('p'); note.className = 'file-location-note'; note.textContent = 'No pCloud drive copy found yet. Check Storage & copies.'; host.append(note);

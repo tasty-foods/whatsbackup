@@ -287,6 +287,31 @@ test('an overdue "every N hours" slot writes one skipped line and gets a time in
   assert.ok(h.get(id).next_run_at > h.clock.now); assert.equal(h.rows().length, 1);
 });
 
+test('daily and weekly status times follow the local calendar when clocks change', () => {
+  const original = process.env.TZ;
+  try {
+    process.env.TZ = 'Europe/Brussels';
+    const { scheduler } = harness();
+    const check = (slot, from, expected) => {
+      const next = scheduler.computeNextRun(slot, from.getTime());
+      assert.ok(next >= expected.getTime() && next < expected.getTime() + 3 * MIN,
+        'Expected ' + expected + ' within 3 minutes, got ' + new Date(next));
+    };
+    // Adding 24 hours to midnight on this Sunday still lands on Sunday.
+    check({ kind:'weekly', weekday:0, at:'00:00' },
+      new Date(2026, 9, 25, 12), new Date(2026, 10, 1, 0));
+    check({ kind:'daily', at:'09:00' },
+      new Date(2026, 9, 24, 17), new Date(2026, 9, 25, 9));
+    check({ kind:'daily', at:'09:00' },
+      new Date(2026, 2, 28, 17), new Date(2026, 2, 29, 9));
+    check({ kind:'weekly', weekday:0, at:'23:30' },
+      new Date(2026, 2, 28, 22), new Date(2026, 2, 29, 23, 30));
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
+});
+
 test('the next run is always later than now, for any slot and any history', () => {
   const h = harness();
   for (let i = 0; i < 1000; i++) {

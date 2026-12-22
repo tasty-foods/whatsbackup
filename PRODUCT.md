@@ -12,7 +12,7 @@ People who want to find a message, photo, voice note or file without remembering
 
 ## Product Purpose
 
-Keep a personal archive on a Windows PC. Search what was saved, understand which sources are available, and open the original evidence. The website explains the app and offers the verified Windows installer.
+Keep a personal archive on a Windows PC. Search what was saved, understand which sources are available, and open the original evidence. The website lets visitors explore a fictional archive and offers the Windows installer.
 
 ## Capabilities and Constraints
 
@@ -20,7 +20,7 @@ This is an Electron desktop app with a loopback dashboard. Cloud accounts, folde
 
 ## Brand Commitments
 
-Keep the WB monogram, WhatsBackUp name, and familiar names of existing features. Use the owner's dark emerald reference across the desktop and website.
+Use the folded W with a rising backup arrow alongside the WhatsBackUp name. Keep the existing SVG asset paths for older clients. Use the owner's dark emerald reference across the desktop and website.
 
 ## Accessibility & Inclusion
 

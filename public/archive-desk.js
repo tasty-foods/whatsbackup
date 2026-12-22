@@ -1,4 +1,4 @@
-/* Ask AI • Desktop status, source evidence, and local image tools. */
+/* Search • Desktop status, source evidence, and local image tools. */
 window.ArchiveDesk = (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -7,7 +7,6 @@ window.ArchiveDesk = (() => {
   const date = ts => ts ? new Date(ts).toLocaleDateString([], {month:'short',day:'numeric',year:'numeric'}) : '';
   const time = ts => ts ? new Date(ts).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';
   // The menu and Settings share the saved option list and one writer.
-  $('desk-home').onclick=event=>{event.preventDefault(); setView('overview');};
   const palettes=$('desk-palettes');
   for (const option of $('set-uiTheme').options) {
     const choice=document.createElement('button');
@@ -42,9 +41,12 @@ window.ArchiveDesk = (() => {
   const icon = k => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[k]+'</svg>';
   const heading = (key, text) => '<h3>'+icon(key)+esc(text)+'</h3>';
   const btn = (cmd,label,i,extra='') => '<button type="button" class="btn small" data-desk="'+cmd+'" '+extra+'>'+(i?icon(i):'')+esc(label)+'</button>';
-  const settings = tab => openSettingsTab(tab);
+  const settings = (tab, source) => {
+    openSettingsTab(tab);
+    if (tab === 'connection' && source) window.Connections?.jumpTo(source);
+  };
   const intro = $('desk-intro'), result = $('desk-answer'), services = $('desk-services');
-  let facts, revision, lastCheck=0, flight, identityName='', recent=[], model, actions=[], active=null, blobUrl, job;
+  let facts, revision, lastCheck=0, flight, identityName='', recent=[], actions=[], active=null, blobUrl, job;
   const ago = ts => {
     if (!ts) return 'No backup yet';
     const mins=Math.max(0,Math.floor((Date.now()-ts)/60000));
@@ -55,6 +57,7 @@ window.ArchiveDesk = (() => {
     if (identityName !== name) {
       identityName=name;
       const button=$('desk-profile');
+      button.hidden=!s.me;
       button.querySelector('b').textContent=s.me ? name.split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase() : 'WB';
       button.querySelector('span').textContent=name;
       button.title=name+' · Connections';
@@ -66,7 +69,7 @@ window.ArchiveDesk = (() => {
   }
   function service(s, detail=false) {
     const count=s.count!=null && s.count>0 ? num(s.count)+' '+s.unit : '';
-    return '<button type="button" class="desk-service '+esc(s.state)+'" data-service="'+esc(s.tab)+'" title="'+esc(s.detail+' '+count)+'">'+icon(s.id)
+    return '<button type="button" class="desk-service '+esc(s.state)+'" data-service="'+esc(s.tab)+'" data-provider="'+esc(s.name)+'" title="'+esc(s.detail+' '+count)+'">'+icon(s.id)
       +'<span><b>'+esc(s.name)+'</b><small>'+esc(s.label)+(count?'<em> · '+esc(count)+'</em>':'')+'</small>'
       +(detail?'<span>'+esc(s.detail)+'</span>':'')+'</span></button>';
   }
@@ -97,9 +100,15 @@ window.ArchiveDesk = (() => {
     }).catch(()=>{facts=null;services.innerHTML='<button type="button" class="btn small" data-retry>Retry connection status</button>';})
       .finally(()=>{flight=null;});
   }
+  $('connection-list').addEventListener('click',event=>{
+    if (event.target.closest('[data-service],[data-settings-tab]')) {
+      $('connection-list').hidePopover();
+      $('connection-button').focus({preventScroll:true});
+    }
+  },true);
   services.addEventListener('click',e=>{
     const button=e.target.closest('button');
-    if (button?.dataset.service) settings(button.dataset.service);
+    if (button?.dataset.service) settings(button.dataset.service, button.dataset.provider);
     if (button?.hasAttribute('data-retry')) refresh();
   });
   document.addEventListener('visibilitychange',()=>{if (!document.hidden) refresh();});
@@ -139,35 +148,46 @@ window.ArchiveDesk = (() => {
     return (activityChart() || '<div class="desk-route" aria-hidden="true">'+icon('local')+'<i></i>'+icon('backup')+'<i></i>'+icon('pcloud')+'</div>')+'<p>'+esc(text)+'</p>'+(b.total && (b.running || done || b.failed) ? bar(done,b.running?b.total:done+b.failed):'')
       +'<small>'+esc(b.running?'Copying media…':b.lastSweepAt?'Media check · '+time(b.lastSweepAt):'Archive backup · '+ago(facts.lastBackupAt))+'</small>';
   }
-  function drawIntro() {
-    const c=model?.counts || {};
-    const choices=[['photo','Show photos from this month'],['voice','Find voice notes from last week'],['pcloud','Are Google Photos and pCloud connected?'],['layers','Create a saved view for invoices'],['chat','What can you do?']];
-    intro.innerHTML='<div class="desk-panel desk-quick">'+heading('chat','Start with a question')
-      + choices.map(([key,q])=>'<button type="button" data-ask="'+esc(q)+'">'+icon(key)+'<span>'+esc(q)+'</span>'+icon('go')+'</button>').join('')+'</div>'
-      +'<div class="desk-panel desk-recent"><header>'+heading('photo','Recent pictures')+btn('library','Library','open')+'</header><div id="desk-strip"></div></div>'
-      +'<div class="desk-panel desk-overview"><header>'+heading('layers','In your archive')+btn('storage','Storage','open')+'</header><div class="desk-totals">'+
-      [['images','Photos'],['videos','Videos'],['documents','Documents'],['audio','Voice notes'],['messages','Messages']].map(([key,name])=>'<button type="button" data-ask="'+esc(name)+'"><b>'+(c[key]!=null?num(c[key]):'—')+'</b>'+name+'</button>').join('')+'</div></div>';
-    pictures(true);
-  }
   function pictures(force=false) {
-    if (intro.hidden || !$('desk-strip')) return;
+    const strip = $('desk-strip');
+    if (intro.hidden || !strip) return;
     const rows=[];
     for (const r of allItems) {
-      if (!r.purged && ['image','video'].includes(r.kind)) rows.push(r);
+      if (!r.purged && !DashPure.isKeyphonePreview(r)) rows.push(r);
       if (rows.length===5) break;
     }
     if (!force && rows.length===recent.length && rows.every((r,i)=>recent[i]===r)) return;
     recent=rows;
-    $('desk-strip').innerHTML=rows.map((r,i)=>'<button type="button" data-recent="'+i+'" title="'+esc(r.chat||r.filename)+'"><img src="/api/thumbnail/'+encodeURIComponent(r.id)+'" alt="'+esc(r.caption||r.filename||r.kind)+'"><span>'+esc(date(r.ts))+'</span></button>').join('') || '<p>Pictures appear here after your first import.</p>'+(!rows.length?btn('import','Import data','download'):'');
+    strip.innerHTML=rows.map((r,i)=>{
+      const title=esc(r.caption || libraryTitle(r) || r.filename || r.kind);
+      const visual=['image','video'].includes(r.kind);
+      const image=visual ? '<img src="/api/thumbnail/'+encodeURIComponent(r.id)+'" alt="">' : '';
+      const mark=visual?'photo':['audio','voice'].includes(r.kind)?'voice':'layers';
+      return '<button type="button" data-recent="'+i+'" title="'+title+'"><span class="recent-art">'+icon(mark)+image+'</span><strong>'+title+'</strong><small>'+esc(r.chat || date(r.ts))+'</small></button>';
+    }).join('');
+    strip.closest('section').hidden=!rows.length;
+    const empty=$('desk-empty');
+    if (empty) empty.hidden=rows.length>0;
   }
+  intro.addEventListener('error',e=>{ if (e.target.matches('#desk-strip img')) e.target.remove(); },true);
   intro.addEventListener('click',e=>{
     const d=e.target.closest('button')?.dataset;
     if (d?.recent!=null && recent[d.recent]) openLightbox(recent[d.recent]);
-    if (d?.desk==='import') settings('history');
-    if (d?.desk==='library') setView('media');
-    if (d?.desk==='storage') settings('storage');
+    if (d?.desk==='sources') settings('connection');
+    if (d?.desk==='conversations') setView('convo');
+    if (d?.desk==='library') Workspace.openLibraryFilters({});
+    if (d?.browse) Workspace.openLibraryFilters({exact:d.browse});
   });
-  function start(info) { reset(); intro.hidden=false; model=info; drawIntro(); }
+  function start(info) {
+    reset();
+    intro.hidden=false;
+    const empty=info?.counts && Object.keys(info.counts).length && !Object.values(info.counts).some(Boolean);
+    const browse=[['image','photo','Photos'],['document','layers','Documents'],['voice','voice','Voice notes']];
+    intro.innerHTML=(empty?'<div id="desk-empty">'+icon('layers')+'<h3>Add your first messages or files</h3>'+btn('sources','Choose a source','go')+'</div>':'')
+      +'<div class="browse-types">'+browse.map(([kind,key,label])=>'<button type="button" data-browse="'+kind+'">'+icon(key)+label+'</button>').join('')+'</div>'
+      +'<section class="desk-recent"><header><h3>Recently saved</h3>'+btn('library','Open Library','go')+'</header><div id="desk-strip"></div></section>';
+    pictures(true);
+  }
   function clearImage() {
     job?.abort(); job=null;
     if (blobUrl) URL.revokeObjectURL(blobUrl);
@@ -269,7 +289,7 @@ window.ArchiveDesk = (() => {
       +'<div class="desk-origin"><img src="'+thumb(it.id)+'" alt=""><div><bdi>'+esc(it.source?.chat||it.record.chat||it.record.source||'Library')+'</bdi><small>'+esc(time(it.source?.ts||it.record.ts))+'</small></div></div>'
       +(msg?.snippet?'<blockquote dir="auto">'+esc(msg.snippet.replace(/\[\[|\]\]/g,''))+'</blockquote>':'')
       +'<p>'+esc(it.indexed===false?'Unindexed attachment':it.evidence||'Saved attachment')+'</p>'
-      +(it.source?.chatId?btn('message','Open original message','open'):btn('view','Open original file','open'))+'</section>';
+      +(it.source?.chatId?btn('message','Show original message','open'):btn('view','Open original file','open'))+'</section>';
   }
   function voice(s) {
     const hit=s.groups.audio?.[0];
@@ -310,7 +330,7 @@ window.ArchiveDesk = (() => {
     const cards=[];
     if (hero) {
       cards.push(context(hit,s));
-      cards.push('<section class="desk-panel">'+heading('backup','Backup activity')+copies()+btn('storage','Storage & copies','open')+'</section>');
+      cards.push('<details class="desk-panel"><summary>Backup activity</summary>'+copies()+btn('storage','Storage & copies','open')+'</details>');
       cards.push(voice(s));
     }
     cards.push(coverage(s));
@@ -321,7 +341,7 @@ window.ArchiveDesk = (() => {
       const button=e.target.closest('button');
       if (!button || button.disabled) return;
       const d=button.dataset;
-      if (d.service) return settings(d.service);
+      if (d.service) return settings(d.service, d.provider);
       switch (d.desk) {
         case 'action': return runAction(button);
         case 'storage': return settings('storage');

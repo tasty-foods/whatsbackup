@@ -2,11 +2,11 @@
 :root {
   color-scheme: dark;
   --paper: #080f0e;
-  --panel: #101c1b;
+  --panel: #101c19;
   --ink: #f3f7f6;
   --body: #c4d6d2;
   --muted: #aac2bd;
-  --teal: #5ee7c4;
+  --teal: #65e0b5;
   --hover: #9df6dd;
   --line: #263b37;
   --control: #698b82;
@@ -31,7 +31,20 @@ a:hover { color: var(--hover); text-decoration-thickness: 2px; }
 .skip:focus { top: 8px; }
 header { border-bottom: 1px solid var(--line); }
 .topbar, .foot-row { display: flex; align-items: center; justify-content: space-between; gap: 2rem; }
-.topbar { min-height: 76px; }
+.topbar { min-height: 72px; width: min(1400px, 100% - 72px); }
+.topbar nav { gap: 28px; }
+.topbar nav a { font-size: 14px; font-weight: 400; }
+.topbar nav .nav-cta { font-weight: 700; min-height: 44px; border-radius: 7px; }
+@media(max-width: 800px) {
+  .topbar { width: calc(100% - 32px); }
+  .topbar nav { gap: 15px; }
+  .topbar nav a[href="/#why"] { display:none; }
+}
+@media(max-width: 480px) {
+  .topbar nav .nav-cta { min-height: 38px; }
+  .topbar .brand img { width: 29px; height: 29px; }
+}
+@media(max-width: 360px) { .topbar nav a[href="/faq.html"] { display: none; } }
 .brand { display: inline-flex; align-items: center; gap: .6rem; color: var(--ink); text-decoration: none; font-size: 1.4rem; font-weight: 720; letter-spacing: -.035em; line-height: 1; }
 .brand img { flex: none; }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem clamp(1rem, 2.7vw, 2.5rem); }

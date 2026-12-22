@@ -12,8 +12,13 @@ window.ArchiveTools=(()=>{
   const files=document.createElement('section');files.id='document-file-tools';files.className='archive-tool-card hidden';files.setAttribute('aria-label','Document tools');
   files.innerHTML='<label>File type <select class="txt" id="document-type"><option value="">All files</option><option value="pdf">PDF</option><option value="sheets">Spreadsheets</option><option value="text">Text &amp; documents</option><option value="audio">Audio</option><option value="other">Other files</option></select></label><button class="btn small" id="documents-capture">Capture settings</button>';
   document.getElementById('media-toolbar').after(files);
-  $('document-type').onchange=event=>{F.fileType=event.target.value;render(allItems);};$('documents-capture').onclick=()=>openSettingsTab('capture');
-  const gmailLink=document.createElement('button');gmailLink.className='btn small';gmailLink.textContent='Gmail attachments';gmailLink.onclick=()=>{openSettingsTab('connection');requestAnimationFrame(()=>$('gmail-sec')?.scrollIntoView({block:'start'}));};files.append(gmailLink);
+  $('document-type').onchange = event => {
+    F.fileType = event.target.value;
+    if (incompatibleFileFilters()) F.exact = $('f-exact').value = '';
+    render(allItems);
+  };
+  $('documents-capture').onclick=()=>openSettingsTab('capture');
+  const gmailLink=document.createElement('button');gmailLink.className='btn small';gmailLink.textContent='Gmail attachments';gmailLink.onclick=()=>{openSettingsTab('connection');window.Connections?.jumpTo('Gmail');};files.append(gmailLink);
 
   const cloud = document.createElement('section');
   cloud.className = 'sec';
@@ -34,7 +39,7 @@ window.ArchiveTools=(()=>{
     <p id="cloud-organize-preview-result" class="muted small" role="status"></p>
     <div id="cloud-path-examples"></div>
     <p id="cloud-organize-status" class="muted small" role="status"></p>`;
-  document.querySelector('[data-pane="storage"]').prepend(cloud);
+  $('set-cloudRoot').closest('.sec').after(cloud);
   const layout = $('cloud-layout'), previewButton = $('cloud-organize-preview');
   const applyButton = $('cloud-organize-start'), resultText = $('cloud-organize-preview-result');
   let plan = null, preparing = false, acting = false, running = false;

@@ -65,16 +65,14 @@ function computeNextRun(slot, from) {
     return next + jitter;
   }
   const [hh, mm] = String(slot.at || '09:00').split(':').map((n) => parseInt(n, 10) || 0);
-  const next = new Date(base);
-  next.setHours(hh, mm, 0, 0);
-  if (slot.kind === 'weekly') {
-    const target = slot.weekday == null ? 1 : slot.weekday;
-    while (next.getDay() !== target || next.getTime() <= from) next.setTime(next.getTime() + 86400000);
-    next.setHours(hh, mm, 0, 0);
-  } else if (next.getTime() <= from) {
-    next.setTime(next.getTime() + 86400000);
-  }
-  return next.getTime() + jitter;
+  // Use local calendar dates. A fixed 24-hour step can stay on the same
+  // Sunday in autumn, or skip a late Sunday slot in spring. Construct the
+  // target date and wall time together before checking whether it has passed.
+  const weekly = slot.kind === 'weekly';
+  const offset = weekly ? ((slot.weekday ?? 1) - base.getDay() + 7) % 7 : 0;
+  const at = days => new Date(base.getFullYear(), base.getMonth(), base.getDate() + days, hh, mm).getTime();
+  const next = at(offset);
+  return (next > from ? next : at(offset + (weekly ? 7 : 1))) + jitter;
 }
 
 function inQuietHours(now) {

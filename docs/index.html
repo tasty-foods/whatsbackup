@@ -3,173 +3,87 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WhatsBackUp · Search your WhatsApp and phone archive on Windows</title>
-  <meta name="description" content="Keep WhatsApp chats, photos and texts on Windows. Search by voice, picture or words, check your backups and get private alerts in the Windows tray.">
+  <title>WhatsBackUp · You saved it. Now find it.</title>
+  <meta name="description" content="Try WhatsBackUp in your browser. Explore a sample archive, find a message, read a voice note and open your files. Free for Windows 10 and 11.">
   <link rel="canonical" href="https://whatsbackup.cc/">
   <meta name="theme-color" content="#080f0e">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="WhatsBackUp">
-  <meta property="og:title" content="Ask your archive · WhatsBackUp for Windows">
-  <meta property="og:description" content="Save WhatsApp chats, phone photos and SMS on Windows. Search your archive and send texts through a compatible Bluetooth phone.">
+  <meta property="og:title" content="You saved it. Now find it. · WhatsBackUp">
+  <meta property="og:description" content="Your messages, photos and files, together on your PC. Click through a sample WhatsBackUp archive before you download.">
   <meta property="og:url" content="https://whatsbackup.cc/">
-  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=211">
+  <meta property="og:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=214">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="A WhatsBackUp search showing the original attachment and its source.">
+  <meta property="og:image:alt" content="WhatsBackUp. Find that photo from the chat. Three photos in a yellow folder.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=211">
+  <meta name="twitter:image" content="https://whatsbackup.cc/assets/archive-social.jpg?v=214">
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" href="assets/wb-monogram.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/support.css?v=211">
-  <link rel="stylesheet" href="assets/archive.css?v=211">
-  <script src="assets/preview.js" defer></script>
+  <link rel="stylesheet" href="assets/demo.css?v=214">
+  <script src="assets/demo.js?v=214" defer></script>
+  <script src="assets/orbit.js?v=214" defer></script>
   <script src="assets/site.js" defer></script>
   <script src="assets/analytics.js" defer></script>
-  <script type="application/ld+json">
-    {"@context":"https://schema.org","@type":"SoftwareApplication","name":"WhatsBackUp","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10 or 11, 64-bit","url":"https://whatsbackup.cc/","installUrl":"https://whatsbackup.cc/download.html","releaseNotes":"https://github.com/tasty-foods/whatsbackup/releases/latest","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Archive WhatsApp messages, phone photos and supported Bluetooth texts on Windows. Search inside documents and keep a copy in a cloud folder."}
-  </script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"WhatsBackUp","applicationCategory":"UtilitiesApplication","operatingSystem":"Windows 10 or 11, 64-bit","url":"https://whatsbackup.cc/","installUrl":"https://whatsbackup.cc/download.html","releaseNotes":"https://github.com/tasty-foods/whatsbackup/releases/latest","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"description":"Archive WhatsApp messages, phone photos and supported Bluetooth texts on Windows. Search inside documents and keep a copy in a cloud folder."}</script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header>
-    <div class="wrap topbar">
-      <a class="brand" href="./" aria-label="WhatsBackUp home"><img src="assets/wb-monogram.svg" width="36" height="36" alt="">WhatsBackUp</a>
-      <nav aria-label="Main navigation">
-        <a href="#solutions">Features</a><a href="#conversations">Conversations</a><a href="faq.html">Help</a>
-        <a href="download.html" class="nav-cta">Download <span aria-hidden="true">↗</span></a>
-      </nav>
-    </div>
-  </header>
+  <header class="site-header"><div class="wrap topbar">
+    <a class="brand" href="./" aria-label="WhatsBackUp home"><img src="assets/wb-monogram.svg" alt="" width="34" height="34">WhatsBackUp</a>
+    <nav aria-label="Main navigation"><a href="#solutions">Try the app</a><a href="#why">Why WhatsBackUp</a><a href="faq.html">Help</a><a href="download.html" class="button">Get it for Windows</a></nav>
+  </div></header>
   <main id="main">
-    <section class="hero wrap" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <h1 id="hero-title">Ask your<br> <em>archive.</em></h1>
-        <p class="intro">Find a photo, pull a logo out of a chat or check your last backup. Search your saved WhatsApp messages, files and voice notes in one place on your PC.</p>
-        <div class="hero-actions"><a href="download.html" class="button"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 3.3 8.3 2.4v6.7H2zm7.8-1.1L18 1v8.1H9.8zM2 10.6h6.3v7L2 16.7zm7.8 0H18V19l-8.2-1.2z" fill="currentColor"/></svg>Download for Windows</a><a class="underlink" href="#solutions">Explore features <span aria-hidden="true">↓</span></a></div>
-        <p class="fineprint">Free · Windows 10 &amp; 11 (64-bit) · Version <span data-version>2.11.0</span></p>
-      </div>
-      <figure class="hero-art">
-        <a id="full-size" href="assets/desktop-search.webp" aria-label="Open the full-size example archive">
-          <img id="preview" src="assets/desktop-search.webp" alt="An example search finds the WhatsBackUp logo, shows the message it came from and checks Google Photos and pCloud." width="1440" height="900" fetchpriority="high">
-        </a>
-        <figcaption>
-          <span id="preview-label" aria-live="polite">Sample archive</span>
-          <div id="palettes" role="group" aria-label="Preview a colour mode" hidden>
-            <button data-colour="emerald" aria-pressed="true">Emerald</button>
-            <button data-colour="cobalt" aria-pressed="false">Cobalt</button>
-            <button data-colour="amethyst" aria-pressed="false">Amethyst</button>
-            <button data-colour="copper" aria-pressed="false">Copper</button>
-            <button data-colour="light" aria-pressed="false">Light</button>
+    <section class="wrap" aria-labelledby="hero-title">
+      <div class="intro"><h1 id="hero-title">You saved it. Now find it.</h1><p>Back up WhatsApp on Windows.<br>Search your chats, photos and files.</p></div>
+      <span class="legacy-anchor" id="features"></span><span class="legacy-anchor" id="tools"></span><span class="legacy-anchor" id="solutions"></span><span class="legacy-anchor" id="conversations"></span>
+      <div class="fallback" id="demo-fallback"><h2>A little archive to explore.</h2><p>Enable JavaScript to click through the sample app. You can search fictional messages, browse files and try the colour settings. No sign-in needed.</p><a href="assets/desktop-search.webp">See a full-size screenshot</a> or <a href="download.html">get the Windows app</a>.</div>
+      <div class="demo" id="product-demo" data-theme="emerald" hidden aria-label="Interactive WhatsBackUp demonstration">
+        <aside class="sidebar" id="demo-navigation"><div class="demo-brand"><img src="assets/wb-monogram.svg" alt="" width="27" height="27"><span>WhatsBackUp</span></div><nav aria-label="Sample app navigation">
+          <button type="button" data-page="search" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Search</button>
+          <button type="button" data-page="home"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Home</button>
+          <button type="button" data-page="library"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 16 6-6 6 6 3-3 3 3M7 7h.01"/></svg>Library</button>
+          <button type="button" data-page="conversations"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 9 0 0 1-13 8l-5 2 1-5A9 9 0 1 1 21 11ZM8 9h8M8 13h5"/></svg>Conversations</button>
+          <button type="button" data-page="contacts"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 3a4 4 0 0 1 0 8M19 15a5 5 0 0 1 3 5"/></svg>Contacts</button>
+          <button type="button" data-page="phone"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M9 5h6v7H9zM9 16h.01M12 16h.01M15 16h.01M9 19h.01M12 19h.01M15 19h.01"/></svg>Phone</button>
+          <button type="button" data-page="favourites"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></svg>Favourites</button>
+          <details><summary>More tools</summary><nav aria-label="More sample tools">
+            <button type="button" data-page="topics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5-9 5ZM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>Topics</button>
+            <button type="button" data-page="finals"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.4 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9Z"/></svg>Finals</button>
+            <button type="button" data-page="status"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Status Studio</button>
+            <button type="button" data-page="cleanup"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 3 6 6-9 9-6-6ZM6 12l-3 7 2 2 7-3M3 21h18"/></svg>Clean up</button>
+            <button type="button" data-page="news"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h4v4H7zM14 7h3M14 11h3M7 15h10M7 18h10"/></svg>What’s new</button>
+          </nav></details>
+        </nav><div class="sidebar-bottom"><nav aria-label="Sample connections and settings">
+          <button type="button" data-page="sources"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h7v7H3zM14 13h7v7h-7zM7 11v6h7M14 7h3v6"/></svg>Sources & imports</button>
+          <button type="button" data-page="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18H6a4 4 0 0 1-1-8 7 7 0 0 1 13-1 4.5 4.5 0 0 1 0 9h-1M12 21V11m-3 3 3-3 3 3"/></svg>Storage & copies</button>
+          <button type="button" data-page="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 3 3 1 2 5-2 3-1 4-5 2-3-2-4-1-2-5 2-3 1-4 3-1ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/></svg>Settings</button>
+
+        </nav></div></aside>
+        <div class="work-area">
+          <div class="app-bar">
+            <button type="button" id="demo-menu" aria-controls="demo-navigation" aria-expanded="false">Menu</button>
+            <button type="button" data-action="back" aria-label="Back" id="demo-back" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+            <strong id="demo-title" tabindex="-1">Search</strong>
+            <div class="app-bar-controls"><span class="sample-state">Fictional messages and files</span><button type="button" data-action="reset">Reset demo</button></div>
           </div>
-        </figcaption>
-      </figure>
-    </section>
-    <aside class="sources" aria-label="Optional import sources">
-      <div class="wrap sources-inner">
-        <p>Also bring in</p>
-        <a href="faq.html#phone-backup"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>Phone</a>
-        <a href="faq.html#gmail"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6v13h18V6l-9 7zM3 6l9 7 9-7"/></svg>Gmail</a>
-        <a href="faq.html#google-photos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12H3a4.5 4.5 0 0 1 9 0Zm0 0V3a4.5 4.5 0 0 1 0 9Zm0 0h9a4.5 4.5 0 0 1-9 0Zm0 0v9a4.5 4.5 0 0 1 0-9Z"/></svg>Google Photos</a>
-        <a href="faq.html#ai-images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8.6 5v10L12 22l-8.6-5V7z"/><path d="m12 7 4.4 2.5v5L12 17l-4.4-2.5v-5zM12 2v5m8.6 0-4.2 2.5m4.2 7.5-4.2-2.5M12 22v-5m-8.6 0 4.2-2.5M3.4 7l4.2 2.5"/></svg>ChatGPT</a>
-        <a href="faq.html#ai-images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c1.1 6.1 3.9 8.9 10 10-6.1 1.1-8.9 3.9-10 10-1.1-6.1-3.9-8.9-10-10 6.1-1.1 8.9-3.9 10-10Z"/></svg>Gemini</a>
-      </div>
-    </aside>
-    <section class="solutions wrap" id="solutions" aria-labelledby="solutions-title">
-      <span class="legacy-anchor" id="features"></span><span class="legacy-anchor" id="tools"></span>
-      <h2 id="solutions-title">One search bar for everyday questions</h2>
-      <div class="stories">
-        <article>
-          <h3>“Find just the logo.”</h3>
-          <p>Search a chat, upload a reference picture or ask your AI provider to check images, including attachments waiting to be indexed.</p>
-          <details><summary>Can I save the logo?</summary><p>Check the preview, adjust the crop and copy or download a PNG. Trace simple artwork as an SVG. Results depend on the original. <a href="faq.html#ask-ai">How visual search works</a></p></details>
-        </article>
-        <article>
-          <h3>“Is pCloud connected?”</h3>
-          <p>Check Google Photos and pCloud from the search bar. See the last backup separately so you know when your data was copied.</p>
-          <details><summary>What stays on my PC?</summary><p>Search saved text and browse cached thumbnails offline. Optional AI checks can send excerpts and up to eight picture previews at a time to your provider. <a href="privacy.html#ai-data">Review AI privacy</a></p></details>
-        </article>
-        <article>
-          <h3>“Save a view for invoices.”</h3>
-          <p>Create a shortcut to matching files or ask to change a setting. Review the proposed change before you save it.</p>
-          <details><summary>Can I ask in my language?</summary><p>Type in the language you use in your chats. Speech and AI language support depend on your providers. <a href="faq.html#ask-ai">Get started with Ask AI</a></p></details>
-        </article>
-      </div>
-    </section>
-    <section class="phone-story" id="conversations" aria-labelledby="conversation-title">
-      <div class="wrap conversation-inner">
-        <div class="conversation-copy">
-          <h2 id="conversation-title">One person.<br>One conversation.</h2>
-          <p>When the numbers match, texts and WhatsApp messages appear together in time order. Try switching sources in the sample.</p>
-          <dl class="routes">
-            <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5.1A9 9 0 1 1 21 11.5Z"/><path d="M8.5 11.5h.01m3.5 0h.01m3.5 0h.01"/></svg>WhatsApp</dt><dd>Read saved chats</dd></div>
-            <div><dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/></svg>SMS</dt><dd>Reply via your phone’s SIM</dd></div>
-          </dl>
-          <p class="receipt-legend"><span><svg viewBox="0 0 22 16" aria-hidden="true"><circle cx="11" cy="8" r="6.5"/><path d="M11 4v4l3 1"/></svg>Submitted</span><span><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m4 8 4 4 9-9"/></svg>Sent</span><span><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m1 8 4 4 9-9m-4 8 1 1 9-9"/></svg>Delivered*</span></p>
-          <p class="receipt-limit">*Only when your phone reports delivery.</p>
-          <a href="faq.html#sms" class="underlink">Check Bluetooth support <span aria-hidden="true">→</span></a>
+          <canvas id="desk-orbit" hidden aria-hidden="true"></canvas>
+          <section id="demo-workspace" class="workspace" aria-label="Sample workspace"></section>
         </div>
-        <div class="sample-thread" role="group" aria-label="Sample conversation with Nina">
-          <div class="sample-head">
-            <strong>Nina</strong>
-            <span>Sample conversation</span>
-          </div>
-          <div class="switch-source" role="group" aria-label="Filter the sample by source">
-            <label><input type="radio" name="source" value="all" checked>All</label>
-            <label><input type="radio" name="source" value="wa">WhatsApp</label>
-            <label><input type="radio" name="source" value="sms">SMS</label>
-          </div>
-          <ol class="sample-messages">
-            <li class="wa">Here’s the ferry timetable.
-              <span class="sample-file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4"/></svg>Lake ferry.pdf</span>
-              <small>WhatsApp · 09:14</small>
-            </li>
-            <li class="sms outgoing">Where should we meet?<small>SMS · 09:17 <span role="img" aria-label="Delivered" title="Delivered"><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m1 8 4 4 9-9m-4 8 1 1 9-9"/></svg></span></small></li>
-            <li class="wa">At the pier by the café.<small>WhatsApp · 09:18</small></li>
-            <li class="sms outgoing">See you there at ten!<small>SMS · 09:19 <span role="img" aria-label="Sent" title="Sent"><svg viewBox="0 0 22 16" aria-hidden="true"><path d="m4 8 4 4 9-9"/></svg></span></small></li>
-          </ol>
-        </div>
+        <div class="demo-toast" id="demo-toast" role="status" aria-live="polite" hidden></div>
       </div>
+      <div class="below-demo"><p>This demo uses sample data. No accounts connected.</p><p class="version">Free for Windows 10 & 11 · <span data-version>2.12.0</span></p></div>
     </section>
-    <section class="updates" id="new" aria-labelledby="updates-title">
-      <div class="wrap updates-inner">
-        <div>
-          <h2 id="updates-title">Keep up with new messages and backups.</h2>
-          <p class="version-line">Windows download · <a href="download.html">Version <span data-version>2.11.0</span></a></p>
-          <a class="underlink" href="https://github.com/tasty-foods/whatsbackup/releases/latest">Release notes <span aria-hidden="true">↗</span></a>
-        </div>
-        <div class="short-list">
-          <details open><summary>Get Windows alerts while the window is closed</summary><p>Leave WhatsBackUp running in the tray to hear about saved messages, files, imports, backups and problems. Your contacts’ names, filenames and message text stay out of alerts. <a href="faq.html#notifications">Choose your alerts</a></p></details>
-          <details><summary>Keep WhatsApp chats on your PC</summary><p>Link WhatsApp to save new messages and media while the app runs. Import available chat history, then choose a second folder for media and daily archive backups. <a href="faq.html#cloud">Check cloud uploads</a></p></details>
-          <details><summary>Choose a colour mode</summary><p>Use the palette button to pick Emerald, Cobalt, Amethyst, Copper or Light. You can also follow the light or dark setting in Windows. <a href="faq.html#themes">Personalise the app</a></p></details>
-          <details><summary>Find a person across all your contacts</summary><p>Search your phone, WhatsApp and multiple Google accounts in one list. Open a name to see where each number or email came from. You choose what to copy. <a href="faq.html#contacts">Set up Contacts</a></p></details>
-          <details><summary>Ask ChatGPT about your archive</summary><p>“Where did Nina say to meet?” Connect ChatGPT through a private OpenAI tunnel to search saved messages, documents and transcripts. You can also approve a full-resolution photo or close-up on your PC. <a href="faq.html#chatgpt">How access works</a></p></details>
-          <details><summary>Back up a phone without WhatsApp</summary><p>Pair a compatible phone to save texts over Bluetooth, or use USB for files and photos. Turn on photo import to add existing and new pictures to your Library. <a href="faq.html#phone-backup">Connect your phone</a></p></details>
-          <details><summary>Find a quote in a voice note</summary><p>Transcribe one recording or turn on automatic transcription. You can route Yiddish recordings to Yiddish Tools with a separate account and credits. <a href="privacy.html#ai-data">What goes to your provider</a></p></details>
-          <details><summary>Keep originals in pCloud</summary><p>Search and browse saved previews offline. Review older PC copies and let WhatsBackUp check each one against pCloud before moving it to the Recycle Bin. <a href="faq.html#save-space">How to save PC space</a></p></details>
-          <details><summary>Share a file or a pCloud link</summary><p>Paste a file into an email or send a link to a backed-up copy. Choose a pCloud preview page with an optional password or a temporary download link. <a href="faq.html#pcloud">How to share</a></p></details>
-          <details><summary>Keep the final version and tidy up copies</summary><p>Save your final file in its own folder. WhatsBackUp finds identical copies automatically. Review the extras on Home, then set them aside in one step. <a href="faq.html#duplicates">What stays safe?</a></p></details>
-        </div>
-      </div>
-    </section>
-    <section class="setup" id="setup" aria-labelledby="setup-title">
-      <span class="legacy-anchor" id="how"></span><span class="legacy-anchor" id="start"></span>
-      <div class="wrap setup-inner">
-        <div><h2 id="setup-title">Start with one chat.</h2>
-          <a class="button light-button" href="download.html">Get WhatsBackUp for Windows <span aria-hidden="true">↗</span></a>
-        </div>
-        <ol class="steps"><li>Install the app and choose a folder.</li><li>Link WhatsApp or <a href="faq.html#phone-backup">pair a phone over Bluetooth</a>.</li><li>Open Conversations to see saved messages.</li></ol>
-      </div>
-    </section>
+    <section class="wrap reason" id="why" aria-labelledby="why-title"><h2 id="why-title">Good things shouldn’t<br>get lost in a chat.</h2><div><p>Remember the photo but forgot who sent it? Open the picture, then jump straight to the message it came from.</p><div class="reason-links"><a href="compare.html">Archive or phone backup?</a><a href="privacy.html">See what stays private</a></div></div></section>
+    <section class="stories-section" id="stories"><div class="wrap"><div class="stories-header"><h2>The moments it’s made for.</h2><p>Illustrative experiences, not customer reviews. Stars are decorative.</p></div><div class="story-grid">
+      <article class="story"><div class="stars" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg></div><blockquote>“I remember the photo. I just don’t remember who sent it.”</blockquote><p>Illustrative use case · finding a saved photo</p></article>
+      <article class="story"><div class="stars" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg></div><blockquote>“The details were in a voice note. Now I can read them.”</blockquote><p>Illustrative use case · a saved transcript</p></article>
+      <article class="story"><div class="stars" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1Z"/></svg></div><blockquote>“I want my files together. And a copy I can keep.”</blockquote><p>Illustrative use case · a personal archive</p></article>
+    </div><a class="review-link" href="contact.html#review">Already using WhatsBackUp? Share your experience.</a></div></section>
+    <section class="get-started" id="setup" aria-labelledby="setup-title"><span id="how"></span><span id="start"></span><div class="wrap"><div><h2 id="setup-title">Keep a copy on your PC.</h2><p>Free for Windows 10 and 11.</p></div><a class="button" href="download.html">Download WhatsBackUp</a></div></section>
   </main>
-  <footer id="faq">
-    <div class="wrap">
-      <div class="foot-row"><a class="brand" href="./"><img src="assets/wb-monogram.svg" width="32" height="32" alt="">WhatsBackUp</a>
-        <nav aria-label="Footer navigation"><a href="faq.html">Help</a><a href="compare.html">Compare backups</a><a href="privacy.html">Privacy</a><a href="contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">GitHub ↗</a></nav>
-      </div>
-      <p class="foot-note">Independent software by Tasty Foods. Keep your WhatsApp phone backup for restoring chats to a phone.</p>
-    </div>
-  </footer>
+  <footer class="site-footer" id="faq"><span id="new"></span><div class="wrap"><div class="footer-row"><a class="brand" href="./"><img src="assets/wb-monogram.svg" alt="" width="27" height="27">WhatsBackUp</a><nav aria-label="Footer navigation"><a href="faq.html">Help</a><a href="compare.html">Compare backups</a><a href="privacy.html">Privacy</a><a href="contact.html">Contact</a><a href="https://github.com/tasty-foods/whatsbackup">Source code</a></nav></div><p>Independent software by Tasty Foods. Keep your WhatsApp phone backup for restoring chats to a phone. Optional AI depends on your provider and may cost extra.</p></div></footer>
 </body>
 </html>

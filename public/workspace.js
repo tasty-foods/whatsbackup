@@ -11,7 +11,7 @@ window.Workspace = (() => {
   let preferences = { ...defaults }, library = { favorites:[], views:[] }, favoriteIds = new Set(), selected = new Set();
   let selecting = false, toastTimer, dialogOpener = null, ready = false;
   const node = id => document.getElementById(id);
-  const title = { overview:'Home', media:'Library', convo:'Conversations', keyphone:'Phone', search:'Ask anything', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
+  const title = { overview:'Home', media:'Library', convo:'Conversations', keyphone:'Phone', search:'Search', contacts:'Contacts', favourites:'Favourites', topics:'Topics', finals:'Finals', status:'Status Studio', cleanup:'Clean up', news:'What’s new' };
   function toast(message) {
     const box = node('workspace-toast'); box.textContent = message; box.classList.remove('hidden');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => box.classList.add('hidden'), 5500);
@@ -56,12 +56,7 @@ window.Workspace = (() => {
       const row=document.createElement('div');row.className='saved-view-row';
       const open=document.createElement('button');open.type='button';open.textContent=view.name;open.title=view.name;
       open.addEventListener('click',()=>{
-        clearAll(); Object.assign(F,{sort:'new'},view.filters); els.search.value=F.q || '';
-        if (F.exact === 'ptt') F.exact = 'voice';
-        if(node('content-scope'))node('content-scope').value=['all','content','names'].includes(F.contentScope)?F.contentScope:'all';
-        const ids={fileType:'document-type',exact:'f-exact',dir:'f-dir',album:'f-album',project:'f-project',tag:'f-tag',backup:'f-backup',final:'f-final',from:'f-from',to:'f-to',sort:'f-sort'};
-        Object.entries(ids).forEach(([key,id])=>{if(node(id))node(id).value=F[key]||'';});
-        syncKindUi();renderSourceBar();setView('media');if(window.ContentSearch && F.q)window.ContentSearch.query(F.q);else render(allItems);
+        openLibraryFilters(view.filters);
       });
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Remove saved view '+view.name);
       remove.addEventListener('click',async()=>{
@@ -70,9 +65,57 @@ window.Workspace = (() => {
       });row.append(open,remove);box.append(row);
     });
   }
+  function openLibraryFilters(filters) {
+    clearAll(); Object.assign(F,{sort:'new'},filters); els.search.value=F.q || '';
+    if (F.exact === 'ptt') F.exact = 'voice';
+    if(node('content-scope'))node('content-scope').value=['all','content','names'].includes(F.contentScope)?F.contentScope:'all';
+    const ids={fileType:'document-type',exact:'f-exact',dir:'f-dir',album:'f-album',project:'f-project',tag:'f-tag',backup:'f-backup',final:'f-final',from:'f-from',to:'f-to',sort:'f-sort'};
+    Object.entries(ids).forEach(([key,id])=>{if(node(id))node(id).value=F[key]||'';});
+    syncKindUi();renderSourceBar();
+    setView('media');
+    if(window.ContentSearch && F.q)window.ContentSearch.query(F.q);else render(allItems);
+  }
+  const trail = createWorkspaceTrail();
+  const back = node('workspace-back');
+  function updateLocation() {
+    const contacts = currentView === 'keyphone' && node('open-contact-list').getAttribute('aria-current') === 'page';
+    const key = contacts ? 'contacts' : currentView === 'media' && F.favorite ? 'favourites' : currentView;
+    const heading = title[key] || title.overview;
+    if (node('workspace-title').textContent !== heading) node('workspace-title').textContent = heading;
+    trail.visit(key, currentView === 'media' ? F : null);
+    const previous = trail.previous();
+    back.disabled = !previous;
+    back.title = previous ? 'Back to ' + title[previous.key] + ' (Alt + Left)' : 'Back';
+    back.setAttribute('aria-label', previous ? 'Back to ' + title[previous.key] : 'Back');
+  }
+  function goBack() {
+    const entry = trail.back();
+    if (!entry) return;
+    // Reuse the gallery and its scroll anchor when only the page changed.
+    if (entry.filters && Object.keys({...entry.filters, ...F}).every(k => entry.filters[k] === F[k])) setView('media');
+    else if (entry.filters) openLibraryFilters(entry.filters);
+    else if (entry.key === 'contacts') node('open-contact-list').click();
+    else setView(entry.key);
+    node('workspace-title').focus({ preventScroll:true });
+  }
+  back.addEventListener('click',goBack);
+  document.addEventListener('keydown',event=>{
+    if (!event.altKey || event.key !== 'ArrowLeft' || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+    if (document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden), :popover-open') || event.target.closest('input,textarea,select,[contenteditable]')) return;
+    event.preventDefault();
+    goBack();
+  });
+  // Some controls update filters or open a Phone subpage in the same event.
+  // Record the finished destination, without a phantom intermediate page.
+  let scheduled = false;
+  function scheduleLocation() {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => { scheduled = false; updateLocation(); });
+  }
   function onView(view) {
     const inFavourites = view === 'media' && F.favorite;
-    node('workspace-title').textContent = inFavourites ? 'Favourites' : title[view] || 'Home';
+    scheduleLocation();
     node('document-file-tools')?.classList.toggle('hidden', view !== 'media' || F.kind !== 'files');
     const mediaNav = document.querySelector('#viewtoggle [data-v="media"]');
     for (const [button, active] of [[mediaNav, view === 'media' && !inFavourites], [node('nav-favorites'), inFavourites]]) {
@@ -81,17 +124,26 @@ window.Workspace = (() => {
       else button.removeAttribute('aria-current');
     }
   }
+  let selectedOutsideView = 0;
   function updateSelection() {
     document.body.classList.toggle('selecting',selecting);
     node('selection-bar').classList.toggle('hidden',!selecting);
-    node('selection-count').textContent=selected.size+' selected';
+    if (!selected.size) selectedOutsideView = 0;
+    node('selection-count').textContent = selected.size + ' selected' +
+      (selectedOutsideView ? ' (' + selectedOutsideView + ' outside this view)' : '');
+    node('selection-reset').hidden = !selected.size;
+    node('selection-location').disabled = !selected.size;
     node('select-mode').setAttribute('aria-pressed',String(selecting));
     node('select-mode').textContent=selecting?'Selecting files':'Select files';
     node('selection-export').disabled=!selected.size;node('selection-favorite').disabled=!selected.size;
     document.querySelectorAll('[data-file-action]').forEach(button=>{button.disabled=button.dataset.fileBusy==='1'||(button.dataset.fileAction==='folder'?selected.size!==1:!selected.size);});
     document.querySelectorAll('.tile[data-id]').forEach(tile=>{
       const active=selected.has(tile.dataset.id);tile.classList.toggle('selected',active);
-      const checkbox=tile.querySelector('.tile-select input');if(checkbox)checkbox.checked=active;
+      const checkbox=tile.querySelector('.tile-select input');
+      if(checkbox) {
+        checkbox.checked=active;
+        tile.querySelector('.tile-open').inert=selecting;
+      }
     });
   }
   function onRender() {
@@ -109,6 +161,14 @@ window.Workspace = (() => {
     node('select-mode').disabled=!canSelect && !selecting;
     node('select-all').disabled=!canSelect;
     const records=new Map(allItems.map(item=>[item.id,item]));
+    // Filters can hide selected files. Count them when the view changes, not
+    // on each click. Only visible files can be added or unchecked individually.
+    if (selected.size) {
+      for (const id of selected) if (!records.has(id)) selected.delete(id);
+      selectedOutsideView = selected.size;
+      for (const item of filteredCache) if (selected.has(item.id)) selectedOutsideView--;
+    }
+    node('reels-open').disabled = !filteredCache.some(item => item.kind === 'video');
     document.querySelectorAll('.tile[data-id]').forEach(el=>{const item=records.get(el.dataset.id);if(item)decorateTile(el,item);});
     updateSelection();onView(currentView);
   }
@@ -166,7 +226,8 @@ window.Workspace = (() => {
     star.textContent=active?'★':'☆';star.setAttribute('aria-pressed',String(active));star.setAttribute('aria-label',(active?'Remove from':'Add to')+' favourites');
     el.classList.toggle('selected',selected.has(item.id));
     el.querySelector('.tile-select input').checked=selected.has(item.id);
-    el.querySelector('.tile-backup-state').hidden=!(typeof Backup!=='undefined' && Backup.configured() && Backup.onlyHere().has(item.id));
+    el.querySelector('.tile-open').inert=selecting;
+    el.querySelector('.tile-backup-state').hidden=!(typeof Backup!=='undefined' && Backup.canFilter() && Backup.onlyHere().has(item.id));
   }
   function viewer(item) {
     const button=document.createElement('button');button.type='button';button.className='lb-favorite';
@@ -190,10 +251,22 @@ window.Workspace = (() => {
     }catch(error){toast('Could not export: '+error.message);}
     finally{button.textContent=original;button.disabled=false;}
   }
-  function openSaveView() {
-    setView('media');dialogOpener=document.activeElement;node('save-view-dialog').classList.remove('hidden');node('save-view-name').value='';node('save-view-error').textContent='';node('save-view-name').focus();
+  function openSaveView(event) {
+    dialogOpener = event.currentTarget.id === 'save-view' ? node('library-view') : event.currentTarget;
+    setView('media');
+    node('save-view-dialog').classList.remove('hidden');
+    node('save-view-name').value='';
+    node('save-view-error').textContent='';
+    node('save-view-name').focus();
   }
-  function closeSaveView(){node('save-view-dialog').classList.add('hidden');requestAnimationFrame(()=>{if(dialogOpener?.isConnected && document.activeElement===document.body)dialogOpener.focus();});}
+  function closeSaveView() {
+    const dialog = node('save-view-dialog'), opener = dialogOpener;
+    dialogOpener = null;
+    dialog.classList.add('hidden');
+    requestAnimationFrame(() => {
+      if (opener?.isConnected && (document.activeElement === document.body || dialog.contains(document.activeElement))) opener.focus();
+    });
+  }
   node('save-view').addEventListener('click',openSaveView);node('save-view-shortcut').addEventListener('click',openSaveView);
   node('save-view-cancel').addEventListener('click',closeSaveView);
   node('save-view-dialog').addEventListener('click',event=>{if(event.target===node('save-view-dialog'))closeSaveView();});
@@ -211,7 +284,19 @@ window.Workspace = (() => {
     }
   });
   node('select-mode').addEventListener('click',()=>{selecting=!selecting;if(!selecting)selected.clear();updateSelection();});
-  node('selection-clear').addEventListener('click',()=>{selecting=false;selected.clear();updateSelection();});
+  node('selection-reset').addEventListener('click',()=>{
+    selected.clear();
+    updateSelection();
+    node(node('select-all').disabled ? 'selection-clear' : 'select-all').focus();
+  });
+  node('selection-clear').addEventListener('click',()=>{
+    selecting=false;
+    selected.clear();
+    updateSelection();
+    const button=node('select-mode');
+    button.disabled=node('select-all').disabled;
+    (button.disabled ? node('library-view') : button).focus();
+  });
   node('select-all').addEventListener('click',()=>{
     if (filteredCache.some(DashPure.isKeyphonePreview)) toast('Import local Phone previews to include them in the selection.');
     filteredCache.forEach(item=>{ if (!DashPure.isKeyphonePreview(item)) selected.add(item.id); });
@@ -242,12 +327,19 @@ window.Workspace = (() => {
   // move between tabs. Whichever code opens a tab marks it 'active'; this
   // follows that mark instead of opening tabs itself.
   const settabs=node('settabs');
+  const settingsTitle = node('settings-title');
+  function showSettingsTitle() {
+    const current = settabs.querySelector('button.active');
+    if (current) settingsTitle.textContent = 'Settings / ' + current.textContent.trim();
+  }
+  settabs.addEventListener('click', () => queueMicrotask(showSettingsTitle));
+  showSettingsTitle();
   if(settabs){
     const tabs=()=>[...settabs.querySelectorAll('button[data-t]')];
     const syncTabs=()=>tabs().forEach(tab=>{const on=tab.classList.contains('active');tab.setAttribute('aria-selected',String(on));tab.tabIndex=on?0:-1;});
     new MutationObserver(syncTabs).observe(settabs,{subtree:true,attributes:true,attributeFilter:['class']});syncTabs();
     settabs.addEventListener('keydown',event=>{
-      const list=tabs(),at=list.indexOf(document.activeElement);if(at<0)return;
+      const list=tabs().filter(tab=>!tab.hidden && !tab.disabled),at=list.indexOf(document.activeElement);if(at<0)return;
       const next={ArrowDown:at+1,ArrowRight:at+1,ArrowUp:at-1,ArrowLeft:at-1,Home:0,End:list.length-1}[event.key];
       if(next===undefined)return;
       event.preventDefault();const tab=list[(next+list.length)%list.length];tab.focus();tab.click();
@@ -307,5 +399,5 @@ window.Workspace = (() => {
     }catch(error){toast('Some workspace preferences could not load: '+error.message);}
   }
   const whenReady = init();
-  return {toast,setLibrary,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
+  return {toast,setLibrary,scheduleLocation,openLibraryFilters,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
 })();

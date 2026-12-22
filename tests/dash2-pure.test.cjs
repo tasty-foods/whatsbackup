@@ -17,6 +17,19 @@ function loadPure() {
 }
 const P = loadPure();
 
+test('empty conversations offer only the next available action', () => {
+  for (const channel of ['all', 'whatsapp']) {
+    for (const status of [null, 'starting', 'authenticated', 'disconnected']) {
+      assert.equal(P.conversationStart(channel, status).action, 'connection');
+    }
+    assert.equal(P.conversationStart(channel, 'qr').action, 'link');
+    assert.equal(P.conversationStart(channel, 'ready').action, 'history');
+  }
+  for (const status of [null, 'qr', 'ready']) {
+    assert.equal(P.conversationStart('sms', status).action, 'keyphone');
+  }
+});
+
 test('snippetToHtml escapes markup and turns the markers into <mark>', () => {
   assert.equal(P.snippetToHtml('send the [[invoice]] <b>now</b>'), 'send the <mark>invoice</mark> &lt;b&gt;now&lt;/b&gt;');
   assert.equal(P.snippetToHtml('[[<img src=x>]]'), '<mark>&lt;img src=x&gt;</mark>');

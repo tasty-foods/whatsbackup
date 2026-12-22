@@ -141,7 +141,15 @@ const Dash2Pure = (() => {
     return m || 'Could not sync this chat.';
   }
 
-  return { snippetToHtml, indexForScroll, parseMoney, syncRefusal };
+  // Older WhatsApp chats can only be imported after the phone is linked.
+  function conversationStart(channel, status) {
+    if (channel === 'sms') return { title: 'No texts to display', hint: 'Check your Bluetooth backup in Phone.', action: 'keyphone', text: 'Open Phone' };
+    if (status === 'ready') return { title: 'No saved chats yet', hint: 'Bring in your older WhatsApp messages.', action: 'history', text: 'Import older chats' };
+    if (status === 'qr') return { title: 'Link WhatsApp', hint: 'On your phone, open Linked devices.', action: 'link', text: 'Show QR code' };
+    return { title: 'No saved chats yet', hint: 'Check your WhatsApp connection to start saving messages.', action: 'connection', text: 'WhatsApp settings' };
+  }
+
+  return { snippetToHtml, indexForScroll, parseMoney, syncRefusal, conversationStart };
 })();
 /* dash2-pure:end */
 
@@ -309,12 +317,20 @@ function tile(r) {
     const name = libraryTitle(r);
     const l = lbl && lbl.label;
     const title = l && (l.summary || (l.title && l.title !== name)) ? `<div class="filetitle">${escapeHtml((l.title && l.title !== name ? l.title : '') || String(l.summary || '').slice(0, 90))}</div>` : '';
-    el.innerHTML = `<div class="filetile"><div class="fileicon">${KIND_ICON[r.kind] || '📎'}</div>
+    el.innerHTML = `<div class="filetile"><div class="fileicon">${homeIcon(FILE_KINDS.has(r.kind) ? r.kind : 'document')}</div>
         <div class="filename">${escapeHtml(name)}</div>
         <div class="filekind">${escapeHtml(KIND_LABEL[r.kind] || r.kind)}${l && l.doc_type && l.doc_type !== 'other' ? ' · ' + escapeHtml(l.doc_type) : ''}</div>${title}</div>${fin}${badge}`;
     FilePreviews.decorateCard(el, r, l);
   }
-  el.addEventListener('click', (event) => { if (event.target.closest('.tile-favorite,.tile-select')) return; event.preventDefault(); openLightbox(r); });
+  el.addEventListener('click', (event) => {
+    if (event.target.closest('.tile-favorite,.tile-select')) return;
+    event.preventDefault();
+    // In selection mode the whole tile toggles its checkbox. Read-only
+    // Phone previews have no checkbox and can still be opened.
+    const check = document.body.classList.contains('selecting') && el.querySelector('.tile-select input');
+    if (check) check.click();
+    else openLightbox(r);
+  });
   if (window.Workspace) window.Workspace.decorateTile(el, r);
   if (window.ContentSearch) window.ContentSearch.decorate(el, r);
   if (r.kind === 'video') wireVideoPreview(el);
@@ -417,6 +433,56 @@ function fillViewport() {
     appendChunk();
   }
 }
+function libraryEmptyState() {
+  const search = window.ContentSearch?.state(F.q);
+  if (search === 'searching') return '';
+  if (search === 'failed') {
+    return emptyStateHtml('Search incomplete', '', [
+      { text: 'Retry local search', attrs: 'data-library-action="retry"' },
+      { text: 'Clear search', attrs: 'data-library-action="clear-query"' },
+    ]);
+  }
+  if (F.backup && !Backup.canFilter()) {
+    return emptyStateHtml('Can’t filter by backup yet', Backup.describe()?.text || 'Checking your cloud folder…', [
+      { text: 'Clear backup filter', attrs: 'data-library-action="clear-backup"' },
+      { text: 'Storage & copies', attrs: 'data-source-action="storage"' },
+    ]);
+  }
+  if (!allItems.length && !F.source) {
+    const linked = lastStateSeen?.status === 'ready';
+    return emptyStateHtml('No files yet', 'Your saved photos, videos, documents and recordings will appear here.',
+      [linked ? { text: 'Import WhatsApp history', attrs: 'data-source-action="history"' }
+        : { text: 'Connect a source', attrs: 'data-source-action="connection"' }]);
+  }
+  if (F.favorite && !allItems.some(item => window.Workspace?.isFavorite(item.id))) {
+    return emptyStateHtml('No favourites yet', 'Select the star on a file to keep it here.',
+      [{ text: 'Browse the Library', attrs: 'data-library-action="browse"' }]);
+  }
+  if (F.source && !allItems.some(r => srcOf(r) === F.source)) {
+    const phone = F.source === 'keyphone';
+    const label = SOURCES.find(s => s.id === F.source)?.label || 'this source';
+    return emptyStateHtml(phone ? 'No Phone photos yet' : 'No files from ' + label + ' yet',
+      phone ? 'Import photos from your phone backups over USB or Bluetooth.' : '', [
+        phone ? { text: 'Open Phone', attrs: 'data-source-action="keyphone"' }
+          : { text: label + ' settings', attrs: 'data-source-action="connection" data-source-name="' + escapeHtml(label) + '"' },
+        { text: 'All sources', attrs: 'data-library-action="all-sources"' },
+      ]);
+  }
+  return emptyStateHtml('No matching files', '', [{ text: 'Clear filters', attrs: 'data-library-action="clear"' }]);
+}
+els.empty.addEventListener('click', event => {
+  const action = event.target.closest('[data-library-action]')?.dataset.libraryAction;
+  if (!action) return;
+  if (action === 'retry') window.ContentSearch.query(els.search.value);
+  else if (action === 'clear-query') clearOne('q');
+  else if (action === 'clear-backup') clearOne('backup');
+  else if (action === 'all-sources') clearOne('source');
+  else if (action === 'browse') clearAll();
+  else clearOne('*');
+  if (action === 'retry' || action === 'clear-query') els.search.focus();
+  else if (action === 'all-sources') fEl('library-source').focus();
+  else els.tabs.querySelector('.active').focus();
+});
 function render(all) {
   if (all !== undefined) allItems = all;
   // Every render rebuilds the gallery, so a place remembered in it no longer holds.
@@ -436,17 +502,7 @@ function render(all) {
   // the loading line (or the could-not-load box) stays instead.
   const none = filteredCache.length === 0 && listLoaded;
   if (listLoaded) els.empty.classList.toggle('hidden', !none);
-  if (none && F.source === 'keyphone' && !allItems.some(r => srcOf(r) === 'keyphone')) {
-    els.empty.innerHTML = emptyStateHtml('No Phone photos yet',
-      'Import photos from your phone backups over USB or Bluetooth.',
-      [{ text: 'Open Phone', attrs: 'data-source-action="keyphone"' }]);
-  } else if (none) {
-    els.empty.innerHTML = allItems.length
-      ? emptyStateHtml('Nothing matches', 'No saved file fits these filters.', [{ text: 'Clear all filters', attrs: 'id="empty-clear"' }])
-      : emptyStateHtml('Your library is empty', 'Photos, videos and files appear here as soon as a source saves them.',
-        [{ text: 'Connect a source', attrs: 'data-source-action="connection"' }, { text: 'Import WhatsApp history', attrs: 'data-source-action="history"' }]);
-    const ec = document.getElementById('empty-clear'); if (ec) ec.addEventListener('click', clearAll);
-  }
+  if (none) els.empty.innerHTML = libraryEmptyState();
   if (io) io.disconnect();
   io = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting) && renderedCount < filteredCache.length) appendChunk();
@@ -502,7 +558,7 @@ function refreshRender(all) { renderKeepingPlace(all); }
 function prependNew(items) {
   if (F.sort !== 'new') { renderKeepingPlace(allItems); return true; }
   // Replace the setup prompt even if an active search hides the first import.
-  if (!filteredCache.length && F.source === 'keyphone' && items.some(r => r.source === 'keyphone')) {
+  if (!filteredCache.length && (allItems.length === items.length || (F.source && items.some(r => srcOf(r) === F.source)))) {
     renderKeepingPlace(allItems);
     return true;
   }
@@ -591,7 +647,7 @@ function showCurrent(resumePage) {
       <a href="${r.serve}" download="${escapeHtml(r.filename)}">Download a copy</a>`;
     return;
   }
-  const cloudTag = typeof Backup !== 'undefined' && Backup.configured()
+  const cloudTag = !r.sample && typeof Backup !== 'undefined' && Backup.canFilter()
     ? (Backup.onlyHere().has(r.id) ? ' · <span class="tag warn">⚠ On this PC only</span>' : ' · <span class="tag ok">☁ In cloud folder</span>')
     : '';
   const aiBlock = l ? `<span class="m-ai">${escapeHtml(l.title && l.title !== (r.docName || '') ? l.title + ' — ' : '')}${escapeHtml(String(l.summary || l.caption || '').slice(0, 400))}
@@ -705,6 +761,8 @@ document.addEventListener('keydown', (e) => {
 /* ---------- Controls ---------- */
 function syncKindUi() {
   if (!els.tabs) return;
+  // A shortcut such as Documents should highlight Files & audio, never All.
+  if (F.exact) F.kind = categoryForType(F.exact);
   for (const button of els.tabs.querySelectorAll('button[data-kind]')) {
     const active = button.dataset.kind === F.kind;
     button.classList.toggle('active', active);
@@ -718,9 +776,21 @@ function syncKindUi() {
 if (els.tabs) els.tabs.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-kind]'); if (!b) return;
   F.kind = b.dataset.kind || '';
+  // A category click replaces a narrower shortcut, including one from Search.
+  // “Files & audio” after Voice notes should show all files again.
+  if (F.exact) F.exact = fEl('f-exact').value = '';
+  if (F.fileType) F.fileType = fEl('document-type').value = '';
   syncKindUi();
   render(allItems);
 });
+function categoryForType(type) {
+  if (type === 'image' || type === 'sticker') return 'photos';
+  if (type === 'video') return 'videos';
+  return FILE_KINDS.has(type) ? 'files' : '';
+}
+function incompatibleFileFilters() {
+  return F.fileType && F.fileType !== 'audio' && (F.exact === 'audio' || F.exact === 'voice');
+}
 let searchT;
 els.search.addEventListener('input', () => {
   clearTimeout(searchT);
@@ -749,11 +819,8 @@ const CaptureBanner = (() => {
     return box;
   }
   function act(what) {
-    if (what === 'qr') {
-      setView('media');
-      els.link.classList.remove('hidden');
-      els.link.scrollIntoView({ block: 'center' });
-    } else openSettingsTab(what === 'app' ? 'app' : 'connection');
+    if (what === 'qr') openLinkPanel();
+    else openSettingsTab(what === 'app' ? 'app' : 'connection');
   }
   // Whether this archive was ever linked: a QR screen then means the link was lost.
   function linkedBefore(s) {
@@ -805,6 +872,9 @@ async function readState() {
       : '<span class="dot bad"></span>Cannot reach the archive. Try opening the app again.';
     els.sub.title = '';
     SourceOverview.noteState(null);
+    S.conn.textContent = els.sub.textContent;
+    S.health.hidden = true;
+    syncLinkPanel(restarting ? { status:'starting' } : null);
     if (!restarting) CaptureBanner.note(null);
     return null;
   }
@@ -843,21 +913,19 @@ async function readState() {
       if (labelsRevision === null) labelsRevision = revision;
       else if (labelsRevision !== revision && Date.now() - lastLabelRefresh >= 20000) refreshArchiveLabels(revision);
     }
+    syncLinkPanel(s);
     if (status === 'ready') {
-      els.link.classList.add('hidden');
       const synced = typeof syncLine === 'function' ? syncLine(s) : '';
       const catching = s.sync && s.sync.running ? ` · <span class="warn-text">catching up ${s.sync.done}/${s.sync.chats} chats</span>` : '';
       els.sub.innerHTML = `<span class="dot ok"></span>Linked${s.me ? ' as ' + escapeHtml(s.me) : ''} · ${s.counts.images} photos · ${s.counts.videos} videos${synced}${catching}`;
+    } else if (s.link?.disabled) {
+      els.sub.textContent = 'WhatsApp linking is off in this session.';
     } else if (status === 'qr') {
-      els.link.classList.remove('hidden');
-      els.linkTitle.textContent = 'Link your WhatsApp';
-      els.qrwrap.innerHTML = s.qr ? `<img src="${s.qr}" alt="QR code" />` : '<div class="spinner"></div>';
-      els.sub.innerHTML = `<span class="dot warn"></span>Waiting for you to scan the QR code`;
+      els.sub.innerHTML = '<span class="dot warn"></span>WhatsApp isn’t linked';
     } else if (status === 'authenticated' || status === 'starting') {
       els.sub.innerHTML = `<span class="dot warn"></span>${status === 'authenticated' ? 'WhatsApp signed in · waiting for sync' : 'Connecting to WhatsApp'} · saved files are available`;
-      if (status === 'authenticated') els.link.classList.add('hidden');
     } else if (s.needsRelink) {
-      els.sub.innerHTML = '<span class="dot bad"></span>WhatsApp is no longer linked - new messages are not being saved. A new QR code to scan appears on this screen.';
+      els.sub.innerHTML = '<span class="dot bad"></span>WhatsApp is no longer linked. Open Sources to reconnect.';
     } else {
       const message = status === 'disconnected' ? 'WhatsApp is disconnected - new messages are not being saved' : 'WhatsApp is not connected - new messages are not being saved';
       els.sub.innerHTML = '<span class="dot bad"></span>' + message;
@@ -1400,7 +1468,19 @@ function writeField(key, type, value) {
 }
 
 let settingsOpener = null;
-function openSettings() { if (!S.modal.classList.contains('hidden')) return; settingsOpener = document.activeElement; S.modal.classList.remove('hidden'); S.close.focus(); loadSettings(); if (S.tabs.querySelector('[data-t="connection"].active')) startSourceCards(); }
+function resetSettingsScroll() {
+  S.modal.querySelector('.modal-body').scrollTop = 0;
+  S.tabs.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function openSettings() {
+  if (!S.modal.classList.contains('hidden')) return;
+  settingsOpener = document.activeElement;
+  S.modal.classList.remove('hidden');
+  resetSettingsScroll();
+  S.close.focus();
+  loadSettings();
+  if (S.tabs.querySelector('[data-t="connection"].active')) startSourceCards();
+}
 function startSourceCards() { SourceCards.forEach(c => c.start()); fillSourceWhere(); }
 // Typed boxes and picked folders wait for Save. This remembers which of them
 // hold something that has not been saved, so that closing the dialog (the X,
@@ -1539,9 +1619,10 @@ S.modal.addEventListener('click', (e) => { if (e.target === S.modal) closeSettin
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !S.modal.classList.contains('hidden')) closeSettings(); });
 
 S.tabs.addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b) return;
+  const b = e.target.closest('button'); if (!b || b.hidden || b.disabled) return;
   [...S.tabs.children].forEach((c) => c.classList.toggle('active', c === b));
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.t));
+  resetSettingsScroll();
   // Appearance saves by itself, so its Save button is hidden - unless a typed
   // change from another tab is still waiting.
   const onAppearance = b.dataset.t === 'appearance', dirty = settingsDirty.size > 0;
@@ -1918,9 +1999,13 @@ function storageLine(h) {
 function setHealthText(text) { const el = $('health-text'); if (el.textContent !== text) el.textContent = text; }
 function updateConn(s) {
   if (S.conn) {
-    if (s.status === 'ready') S.conn.innerHTML = `<span class="ok-text">● Linked${s.me ? ' as ' + escapeHtml(s.me) : ''}</span> · ${s.counts.images} images · ${s.counts.videos} videos saved`;
-    else if (s.status === 'qr') S.conn.innerHTML = '<span class="bad-text">● Not linked</span> — scan the QR code on the main screen';
-    else if (s.needsRelink) S.conn.innerHTML = '<span class="bad-text">● Unlinked from your phone</span> — scan the new QR code on the main screen';
+    const disabled = !!s.link?.disabled;
+    $('btn-reconnect').hidden = disabled || (s.status === 'qr' && !!s.qr);
+    $('btn-unlink').hidden = $('unlink-note').hidden = disabled || s.status === 'qr';
+    if (disabled) S.conn.textContent = 'WhatsApp linking is off in this session.';
+    else if (s.status === 'ready') S.conn.innerHTML = `<span class="ok-text">● Linked${s.me ? ' as ' + escapeHtml(s.me) : ''}</span> · ${s.counts.images} images · ${s.counts.videos} videos saved`;
+    else if (s.status === 'qr') S.conn.textContent = s.qr ? 'Ready to link your phone.' : 'Waiting for a QR code…';
+    else if (s.needsRelink) S.conn.textContent = 'Your phone was unlinked. Reconnect to get a new code.';
     else S.conn.textContent = s.status === 'starting' ? 'Connecting to WhatsApp…'
       : s.status === 'authenticated' ? 'Signed in, waiting for sync…'
       : s.status === 'disconnected' ? 'Disconnected, reconnecting by itself'
@@ -1929,6 +2014,7 @@ function updateConn(s) {
   const h = s.health;
   const storageFailing = !!(h && h.storageOk === false);
   if (S.health && h) {
+    S.health.hidden = !!s.link?.disabled && h.ok && !storageFailing;
     S.health.innerHTML = storageFailing ? `<span class="bad-text">${escapeHtml(storageLine(h))}</span>`
       : h.ok && s.status === 'ready'
       ? `Downloads working${h.lastCaptureAt ? ' · last saved ' + new Date(h.lastCaptureAt).toLocaleString() : ''}`
@@ -1955,28 +2041,112 @@ function updateConn(s) {
   }
 }
 
+/* ---------- WhatsApp linking ----------
+   Only show a code on request. Polls may replace it but never undo Link later.
+   Remove the previous code when capture restarts or stops answering. */
+let linkMode = 'idle';
+function canLink(s) {
+  return !s?.link?.disabled && !['ready', 'authenticated'].includes(s?.status);
+}
+function syncLinkPanel(s) {
+  const pending = canLink(s) && s?.status === 'qr';
+  const hasCode = pending && !!s.qr;
+  $('btn-show-qr').hidden = !hasCode;
+  $('status-qr').hidden = !hasCode;
+  if (s && WZ.current === 'startup') WZ.showFinish(s);
+  if (!canLink(s)) linkMode = 'idle';
+  else if (pending && linkMode === 'idle') linkMode = 'later';
+  const visible = linkMode !== 'idle';
+  const expanded = linkMode === 'expanded';
+  const focus = document.activeElement;
+  const hadFocus = els.link.contains(focus);
+  els.link.classList.toggle('hidden', !visible);
+  const showCode = hasCode && expanded;
+  els.qrwrap.hidden = $('link-guide').hidden = !showCode;
+  if (!showCode) {
+    if (els.qrwrap.firstChild) els.qrwrap.replaceChildren();
+  } else if (els.qrwrap.firstChild?.getAttribute('src') !== s.qr) {
+    const img = document.createElement('img');
+    img.src = s.qr;
+    img.alt = 'Scan this QR code with WhatsApp on your phone';
+    els.qrwrap.replaceChildren(img);
+  }
+  if (!visible) {
+    if (hadFocus) $('workspace-content').focus({ preventScroll: true });
+    return;
+  }
+  els.link.classList.toggle('collapsed', !expanded);
+  const toggle = $('link-toggle');
+  toggle.setAttribute('aria-expanded', String(expanded));
+  const label = expanded ? 'Link later' : hasCode ? 'Show QR code' : 'Link WhatsApp';
+  if (toggle.textContent !== label) toggle.textContent = label;
+  $('link-settings').hidden = !expanded || showCode;
+  const title = expanded ? 'Link WhatsApp' : s ? 'WhatsApp isn’t linked' : 'Connection unavailable';
+  if (els.linkTitle.textContent !== title) els.linkTitle.textContent = title;
+  const status = $('link-status');
+  const message = !expanded ? '' : showCode ? 'Keep WhatsBackUp open to save new items.'
+    : pending || s?.status === 'starting' ? 'Waiting for a QR code…'
+    : 'No QR code available. Check the connection or link later.';
+  if (status.textContent !== message) status.textContent = message;
+  if (focus === $('link-settings') && showCode) toggle.focus();
+}
+function openLinkPanel({ restarting = false } = {}) {
+  if (!closeSettings()) return;
+  setView('media');
+  linkMode = 'expanded';
+  syncLinkPanel(restarting ? { status: 'starting' } : stateFails ? null : lastStateSeen);
+  requestAnimationFrame(() => {
+    if (els.link.classList.contains('hidden')) return;
+    els.link.scrollIntoView({ block: 'center' });
+    els.linkTitle.focus({ preventScroll: true });
+  });
+}
+function linkLater() {
+  linkMode = 'later';
+  syncLinkPanel(stateFails ? null : lastStateSeen);
+}
+$('btn-show-qr').addEventListener('click', () => openLinkPanel());
+$('status-qr').addEventListener('click', () => openLinkPanel());
+$('link-toggle').addEventListener('click', () => linkMode === 'expanded' ? linkLater() : openLinkPanel());
+$('link-settings').addEventListener('click', () => openSettingsTab('connection'));
+
 /* ---------- First run ---------- */
 const WZ = {
   root: $('wizard'),
   history: [],
   current: null,
   step: (name) => document.querySelector(`.wz-step[data-step="${name}"]`),
+  showFinish(s) {
+    const link = canLink(s);
+    $('wz-finish').textContent = link ? 'Link WhatsApp' : 'Open archive';
+    $('wz-later').hidden = !link;
+    $('wz-next').textContent = link ? 'Scan a code with your phone now, or link later from Library.'
+      : s?.link?.disabled ? 'WhatsApp linking is off in this session. Add other sources in Settings.'
+      : 'WhatsApp is signed in. You can change these options in Settings.';
+  },
   show(name, push = true) {
     if (push && WZ.current && WZ.current !== name) WZ.history.push(WZ.current);
     WZ.current = name;
+    const heading = WZ.step(name).querySelector('h1');
+    for (const step of WZ.root.querySelectorAll('.wz-progress li')) {
+      if (step.id === heading.getAttribute('aria-describedby')) step.setAttribute('aria-current', 'step');
+      else step.removeAttribute('aria-current');
+    }
+    if (name === 'startup') WZ.showFinish(lastStateSeen);
     document.querySelectorAll('.wz-step').forEach(step => step.classList.toggle('hidden', step.dataset.step !== name));
     document.querySelectorAll('.wz-back').forEach(button => button.classList.toggle('hidden', !WZ.history.length));
     $('wizard-error').textContent = '';
+    heading.before($('wizard-error'));
     WZ.root.classList.remove('hidden');
     WZ.root.scrollTop = 0;
-    WZ.step(name).querySelector('h1').focus({ preventScroll: true });
+    heading.focus({ preventScroll: true });
   },
-  done() { WZ.root.classList.add('hidden'); },
+  done() { WZ.current = null; WZ.root.classList.add('hidden'); },
 };
 
 async function maybeRunWizard() {
-  let settings;
-  try { ({ settings } = await requestJson('/api/settings')); } catch (_) { return; }
+  let settings, effectiveMediaRoot;
+  try { ({ settings, effectiveMediaRoot } = await requestJson('/api/settings')); } catch (_) { return; }
   if (settings.setupComplete) return;
 
   const mediaInput = $('wz-media-root');
@@ -1985,6 +2155,7 @@ async function maybeRunWizard() {
   const mirror = $('wz-mirror');
   // A person can close setup after saving a step. Keep their previous choices.
   mediaInput.value = settings.mediaRoot || '';
+  if (!settings.mediaRoot && effectiveMediaRoot) $('wz-default-path').textContent = effectiveMediaRoot;
   custom.checked = Boolean(settings.mediaRoot);
   WZ.root.querySelector('[name="wz-loc"][value="default"]').checked = !custom.checked;
   $('wz-custom-row').hidden = !custom.checked;
@@ -1999,23 +2170,41 @@ async function maybeRunWizard() {
   const post = (url, body) => requestJson(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  // Serialize navigation, especially while an older archive is being copied.
+  // Keep the folder being checked and the folder being saved identical.
+  // Serialize navigation, especially while an earlier archive is being copied.
   function action(id, work) {
     $(id).addEventListener('click', async () => {
       if (WZ.root.getAttribute('aria-busy') === 'true') return;
-      const buttons = WZ.step(WZ.current).querySelectorAll('button:enabled');
-      buttons.forEach(button => { button.disabled = true; });
+      const current = WZ.current;
+      const controls = WZ.step(current).querySelectorAll('button:enabled, input:enabled');
+      controls.forEach(control => { control.disabled = true; });
+      if (id === 'wz-storage-next') $(id).textContent = 'Checking…';
       WZ.root.setAttribute('aria-busy', 'true');
       $('wizard-error').textContent = '';
+      WZ.step(current).prepend($('wizard-error'));
+      let invalid, focusAfter;
       try {
-        await work();
+        focusAfter = await work();
       } catch (error) {
         $('wizard-error').textContent = error.message || 'This step could not finish. Try again.';
+        invalid = error.field;
         WZ.root.scrollTop = 0;
       } finally {
-        buttons.forEach(button => { button.disabled = false; });
+        controls.forEach(control => { control.disabled = false; });
+        if (id === 'wz-storage-next') $(id).textContent = 'Continue';
+        mirror.disabled = !cloudInput.value.trim();
         $('wz-consent-next').disabled = !$('wz-consent').checked;
         WZ.root.removeAttribute('aria-busy');
+        if (current === WZ.current) {
+          if (invalid) {
+            invalid.closest('.row').after($('wizard-error'));
+            invalid.setAttribute('aria-invalid', 'true');
+            invalid.setAttribute('aria-describedby', 'wizard-error');
+            invalid.focus();
+            $('wizard-error').scrollIntoView({ block:'nearest' });
+          }
+          else (focusAfter || $(id)).focus({ preventScroll: true });
+        }
       }
     });
   }
@@ -2024,10 +2213,11 @@ async function maybeRunWizard() {
   });
   WZ.root.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;
-    const focusable = [...WZ.step(WZ.current).querySelectorAll('button:enabled, input:enabled, summary')]
+    const focusable = [...WZ.step(WZ.current).querySelectorAll('button:enabled, input:enabled:not([type=radio]), input[type=radio]:checked:enabled, summary')]
       .filter(item => item.getClientRects().length);
     const first = focusable[0], last = focusable.at(-1);
-    if (first && event.shiftKey && (document.activeElement === first || document.activeElement.tagName === 'H1')) {
+    if (!first) { event.preventDefault(); return; }
+    if (event.shiftKey && (document.activeElement === first || document.activeElement.tagName === 'H1')) {
       event.preventDefault(); last.focus();
     } else if (last && !event.shiftKey && document.activeElement === last) {
       event.preventDefault(); first.focus();
@@ -2048,12 +2238,28 @@ async function maybeRunWizard() {
       ${old.hasSession ? '· <span class="ok-text">WhatsApp link found</span>' : ''}`;
     WZ.show('import');
   });
-  $('wz-import-skip').addEventListener('click', () => WZ.show('storage'));
   let archiveCopied = false;
-  let replaceConfirmed = false;   // the owner was shown both archives and chose to replace
+  let replaceOffered = false;
+  function importChoice(confirm) {
+    replaceOffered = confirm;
+    const copy = $('wz-import-go'), skip = $('wz-import-skip');
+    copy.textContent = confirm ? 'Replace current archive' : 'Copy earlier archive';
+    skip.textContent = confirm ? 'Keep current archive' : 'Skip import';
+    copy.classList.toggle('danger', confirm);
+    copy.classList.toggle('primary', !confirm);
+    skip.classList.toggle('primary', confirm);
+    // The action under the pointer must never turn into Replace.
+    if (confirm) skip.before(copy);
+    else { skip.after(copy); $('wz-import-status').textContent = ''; }
+  }
+  // Going back or skipping must never leave the next import pre-approved.
+  WZ.step('import').querySelector('.wz-back').addEventListener('click', () => importChoice(false));
+  $('wz-import-skip').addEventListener('click', () => { importChoice(false); WZ.show('storage'); });
   action('wz-import-go', async () => {
     const status = $('wz-import-status');
     if (!archiveCopied) {
+      const replaceConfirmed = replaceOffered;
+      importChoice(false);
       status.textContent = 'Copying your archive. Keep the app open.';
       const unsubscribe = bridge.onMigrateProgress?.(message => { status.textContent = `Copying ${message.step}…`; });
       try {
@@ -2063,20 +2269,21 @@ async function maybeRunWizard() {
           // This PC already holds an archive. Show both sizes and make replacing
           // it a second, deliberate click; Skip is the safe way on.
           const ex = result.existing || {}, inc = result.incoming || {};
-          const bigger = (ex.records || 0) >= (inc.records || 0) || (ex.messages || 0) >= (inc.messages || 0);
-          status.innerHTML = `<span class="warn-text">This PC already has an archive: ${Number(ex.records || 0).toLocaleString()} gallery entries and ${Number(ex.messages || 0).toLocaleString()} messages. `
-            + `The previous installation has ${Number(inc.records || 0).toLocaleString()} gallery entries and ${Number(inc.messages || 0).toLocaleString()} messages. `
-            + `Importing replaces the archive on this PC (a copy of it is kept first).${bigger ? ' The archive on this PC is the larger one - Skip keeps it.' : ''}</span>`;
-          replaceConfirmed = true;
-          $('wz-import-go').textContent = 'Replace it anyway';
-          setTimeout(() => $('wz-import-skip').focus(), 0);   // once the step's buttons are enabled again
-          return;
+          const counts = data => `${Number(data.records || 0).toLocaleString()} entries · ${Number(data.messages || 0).toLocaleString()} messages`;
+          status.innerHTML = `<b>This PC</b> · ${counts(ex)}<br><b>Earlier archive</b> · ${counts(inc)}<br>`
+            + '<span class="warn-text">Importing replaces the archive on this PC. We’ll keep a copy of its data first.</span>';
+          importChoice(true);
+          return $('wz-import-skip');
         }
         if (!result.ok) throw new Error(result.message);
         archiveCopied = true;
         $('wz-import-skip').hidden = true;
         WZ.step('import').querySelector('.wz-back').hidden = true;
         $('wz-import-go').textContent = 'Open archive';
+        if (result.complete === false) {
+          status.textContent = result.message || 'Some items did not copy. Keep your earlier archive.';
+          return;
+        }
       } finally {
         unsubscribe?.();
       }
@@ -2096,16 +2303,28 @@ async function maybeRunWizard() {
 
   WZ.root.querySelectorAll('[name="wz-loc"]').forEach(radio => radio.addEventListener('change', () => {
     $('wz-custom-row').hidden = !custom.checked;
-    if (custom.checked) mediaInput.focus();
+    clearPathError();
   }));
-  cloudInput.addEventListener('input', () => { mirror.disabled = !cloudInput.value.trim(); });
+  function clearPathError() {
+    $('wizard-error').textContent = '';
+    for (const field of [mediaInput, cloudInput]) {
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-describedby');
+    }
+  }
+  mediaInput.addEventListener('input', clearPathError);
+  cloudInput.addEventListener('input', clearPathError);
+  cloudInput.addEventListener('input', () => {
+    mirror.disabled = !cloudInput.value.trim();
+    if (mirror.disabled) mirror.checked = false;
+  });
   action('wz-browse-media', async () => {
     const dir = await bridge.pickFolder({ title: 'Choose your media folder' });
-    if (dir) mediaInput.value = dir;
+    if (dir) { mediaInput.value = dir; clearPathError(); }
   });
   action('wz-browse-cloud', async () => {
     const dir = await bridge.pickFolder({ title: 'Choose your cloud folder' });
-    if (dir) { cloudInput.value = dir; mirror.disabled = false; }
+    if (dir) { cloudInput.value = dir; clearPathError(); }
   });
   async function checkFolder(input, label, sub) {
     try {
@@ -2113,22 +2332,21 @@ async function maybeRunWizard() {
       if (!result.writable) throw new Error(result.message);
     } catch (error) {
       if (input === cloudInput) $('wz-cloud-options').open = true;
-      input.focus();
-      throw new Error(`Check the ${label} folder. ${error.message}`);
+      throw Object.assign(new Error(`Check the ${label} folder. ${error.message}`), { field: input });
     }
   }
   action('wz-storage-next', async () => {
     const mediaRoot = custom.checked ? mediaInput.value.trim() : '';
     const cloudRoot = cloudInput.value.trim();
     if (custom.checked) {
-      if (!mediaRoot) { mediaInput.focus(); throw new Error('Choose a media folder or select the app’s folder.'); }
+      if (!mediaRoot) throw Object.assign(new Error('Choose a media folder or use the WhatsBackUp folder.'), { field: mediaInput });
       await checkFolder(mediaInput, 'media', 'images');
     }
     if (cloudRoot) await checkFolder(cloudInput, 'cloud', 'Videos');
     await post('/api/settings', { mediaRoot, cloudRoot, mirrorImages: Boolean(cloudRoot) && mirror.checked });
     WZ.show('startup');
   });
-  action('wz-finish', async () => {
+  async function finish(link) {
     let startup = $('wz-startup').checked;
     if (bridge) {
       // Keep what Windows answered, so Settings shows the truth without a reload.
@@ -2141,16 +2359,14 @@ async function maybeRunWizard() {
     });
     if (bridge) { restartingUntil = Date.now() + 30000; await bridge.restart(); } // The capture engine applies new folders on startup.
     WZ.done();
-    if (lastStateSeen?.status !== 'ready') {
-      setView('media');
-      if (bridge) els.qrwrap.textContent = 'Getting your linking code…';
-      els.link.classList.remove('hidden');
-      els.link.scrollIntoView({ block: 'center' });
-      requestAnimationFrame(() => els.linkTitle.focus({ preventScroll: true }));
-    } else {
+    if (link && canLink(lastStateSeen)) openLinkPanel({ restarting: !!bridge });
+    else {
+      if (canLink(lastStateSeen)) linkLater();
       requestAnimationFrame(() => $('workspace-content').focus());
     }
-  });
+  }
+  action('wz-finish', () => finish(!$('wz-later').hidden));
+  action('wz-later', () => finish(false));
   WZ.show('welcome');
 }
 
@@ -2475,19 +2691,24 @@ const Convo = (function () {
     renderChats(lastChats);
   }
 
+  function renderStart(status) {
+    const start = Dash2Pure.conversationStart(channel, status);
+    const current = chatsEl.querySelector('[data-source-action]');
+    if (current?.dataset.sourceAction === start.action) return;
+    const focused = current === document.activeElement;
+    chatsEl.innerHTML = emptyStateHtml(start.title, start.hint,
+      [{ text: start.text, attrs: 'data-source-action="' + start.action + '"' }], { extra: 'convo-empty' });
+    if (focused) chatsEl.querySelector('button').focus({ preventScroll: true });
+  }
+  function noteState(wa) {
+    // Connection changes can arrive before the next chat refresh. Only
+    // replace a setup prompt, never search results, errors or loaded chats.
+    if (chatsEl.querySelector('.convo-empty [data-source-action]')) renderStart(wa?.status);
+  }
   function renderChats(chats) {
     lastChats = chats;
     renderProjectChips();
-    if (!chats.length && channel === 'sms') {
-      chatsEl.innerHTML = emptyStateHtml('No saved texts yet', 'Back up SMS over Bluetooth to read them here.', [{ text: 'Open Phone' }], { extra: 'convo-empty' });
-      chatsEl.querySelector('button').onclick = () => setView('keyphone');
-      return;
-    }
-    if (!chats.length) {
-      chatsEl.innerHTML = emptyStateHtml('No chats saved yet', 'Conversations appear here once WhatsApp is linked, or after importing your history.', [{ text: 'Open import settings' }], { extra: 'convo-empty' });
-      chatsEl.querySelector('button').onclick = () => openSettingsTab('history');
-      return;
-    }
+    if (!chats.length) return renderStart(stateFails ? null : lastStateSeen?.status);
     chatsEl.innerHTML = '';
     let list = chats.slice();
     if (project) list = list.filter((c) => { const p = projectOf(c.chatId); return p && p.groupId === project; });
@@ -2706,8 +2927,10 @@ const Convo = (function () {
     if (!drawThread(rows, !!before && before.length >= 200)) return;
     pinned = false;
     const bubbles = [...bodyEl.querySelectorAll('.bubble')];
-    const target = (hitId && bubbles.find((b) => b.dataset.messageId === hitId))
-      || bubbles.find((b) => parseInt(b.dataset.ts, 10) >= ts) || bodyEl.querySelector('.bubble:last-child');
+    const target = hitId
+      ? bubbles.find((b) => b.dataset.messageId === hitId)
+      : bubbles.find((b) => parseInt(b.dataset.ts, 10) >= ts) || bodyEl.querySelector('.bubble:last-child');
+    if (hitId && !target) window.Workspace?.toast('That message is unavailable in this view.');
     if (target) { target.classList.add('hl'); if (hitId) target.classList.add('search-hit'); target.scrollIntoView({ block: 'center' }); setTimeout(() => target.classList.remove('hl'), 4000); }
   }
 
@@ -2962,7 +3185,7 @@ const Convo = (function () {
     const message = !atBottom || activeChat.focused ? [...bodyEl.querySelectorAll('[data-ts]')].find(el => el.getBoundingClientRect().bottom > offset) : null;
     return { chatId: activeChat.chatId, chatName: activeChat.chatName, timestamp: Number(message?.dataset.ts) || null };
   }
-  return { enter, leave, showSms: () => changeChannel('sms'), showWhatsApp: () => changeChannel('whatsapp'), pollActive, refreshChats, refreshTranscripts, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
+  return { enter, leave, noteState, showSms: () => changeChannel('sms'), showWhatsApp: () => changeChannel('whatsapp'), pollActive, refreshChats, refreshTranscripts, setProject, openChat, openAt, snapshot, hasSearch: () => !!searchEl.value.trim() };
 })();
 
 
@@ -3984,10 +4207,8 @@ function filtersActive() {
 // Everything the gallery can be narrowed by, one line each, so the bar above
 // the gallery can say exactly what is in force and take any one of them off.
 const ACTIVE_LABELS = {
-  favorite: () => 'Favourites',
   q: (v) => '“' + v + '”',
-  source: (v) => (SOURCES.find((s) => s.id === v) || { label: v }).label,
-  kind: (v) => ({ photos: 'Photos', videos: 'Videos', files: 'Files' })[v] || v,
+  contentScope: (v) => v === 'names' ? 'Names & captions' : 'Contents only',
   fileType: (v) => ({ pdf: 'PDF', sheets: 'Spreadsheets', text: 'Text & documents', audio: 'Audio', other: 'Other files' })[v] || v,
   exact: (v) => ({ image: 'Photos only', video: 'Videos only', sticker: 'Stickers', voice: 'Voice notes', audio: 'Audio', document: 'Documents' })[v] || v,
   dir: (v) => v === 'in' ? 'Received' : 'Sent',
@@ -3995,7 +4216,7 @@ const ACTIVE_LABELS = {
   project: (v) => 'Project: ' + (((typeof AI !== 'undefined' && AI.chatGroups()) || []).find((g) => g.id === v) || { name: v }).name,
   tag: (v) => '#' + v,
   backup: (v) => v === 'local' ? 'On this PC only' : 'In cloud folder',
-  final: (v) => v === 'kept' ? '★ Kept as final' : '✦ Has versions',
+  final: (v) => v === 'kept' ? 'Kept as final' : 'Has versions',
   from: (v) => 'From ' + v,
   to: (v) => 'To ' + v,
 };
@@ -4003,13 +4224,15 @@ function renderActiveBar() {
   const bar = fEl('activebar');
   if (!bar) return;
   const chips = [];
+  // Category, source and Favourites stay visible in their own controls.
+  // Only filters that would otherwise be hidden need a removal button.
   for (const k of Object.keys(ACTIVE_LABELS)) {
-    if (!F[k]) continue;
-    chips.push('<button class="chip active" data-clear="' + k + '">' + escapeHtml(ACTIVE_LABELS[k](F[k])) + '<span class="x">×</span></button>');
+    if (!F[k] || (k === 'contentScope' && F[k] === 'all')) continue;
+    const label = escapeHtml(ACTIVE_LABELS[k](F[k]));
+    chips.push('<button class="chip active" data-clear="' + k + '" aria-label="Remove ' + label + '"><span>' + label + '</span><span class="x" aria-hidden="true">×</span></button>');
   }
-  if (!chips.length) { bar.innerHTML = ''; return; }
-  bar.innerHTML = chips.join('')
-    + '<button class="chip clear" data-clear="*">Clear filters</button>';
+  const html = chips.length ? chips.join('') + '<button class="chip clear" data-clear="*">Clear filters</button>' : '';
+  if (bar.innerHTML !== html) bar.innerHTML = html;
 }
 function clearAll() { resetLibraryFilters(''); }
 window.openKeyphoneLibrary = function () {
@@ -4017,23 +4240,26 @@ window.openKeyphoneLibrary = function () {
   setView('media');
   return window.refreshKeyphoneLibrary();
 };
-function resetLibraryFilters(source) {
-  Object.assign(F, { q: '', contentScope: 'all', source, kind: '', fileType:'', exact: '', dir: '', album: '', project: '', tag: '', backup: '', from: '', to: '', favorite: false });
+function resetLibraryFilters(source, favorite = false) {
+  Object.assign(F, { q: '', contentScope: 'all', source, kind: '', fileType:'', exact: '', dir: '', album: '', project: '', tag: '', backup: '', final: '', from: '', to: '', favorite });
   if(fEl('document-type'))fEl('document-type').value='';
   if (fEl('content-scope')) fEl('content-scope').value = 'all';
-  if (window.ContentSearch) window.ContentSearch.query('');
   if (els.search) els.search.value = '';
-  F.final = '';
   for (const id of ['f-exact', 'f-dir', 'f-album', 'f-project', 'f-tag', 'f-backup', 'f-final', 'f-from', 'f-to']) { const e = fEl(id); if (e) e.value = ''; }
   syncKindUi();
   if (typeof renderSourceBar === 'function') renderSourceBar();
   if (typeof AI !== 'undefined') { AI.renderAlbumBar(); AI.renderTagBar(); }
-  render(allItems);
+  if (window.ContentSearch) window.ContentSearch.query('');
+  else render(allItems);
 }
 function clearOne(k) {
-  if (k === '*') return clearAll();
+  if (k === '*') return resetLibraryFilters('', F.favorite);
+  if (k === 'contentScope') {
+    F.contentScope = fEl('content-scope').value = 'all';
+    return window.ContentSearch.query(els.search.value);
+  }
   F[k] = '';
-  if (k === 'q' && els.search) { els.search.value = ''; if (window.ContentSearch) window.ContentSearch.query(''); }
+  if (k === 'q' && els.search) { els.search.value = ''; if (window.ContentSearch) return window.ContentSearch.query(''); }
   const ids = { fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to' };
   if (ids[k]) { const e = fEl(ids[k]); if (e) e.value = ''; }
   if (k === 'kind') syncKindUi();
@@ -4044,7 +4270,11 @@ function clearOne(k) {
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('#activebar button[data-clear]');
-  if (b) clearOne(b.dataset.clear);
+  if (!b) return;
+  clearOne(b.dataset.clear);
+  const next = fEl('activebar').querySelector('button') || fEl('filters-open');
+  if (b.dataset.clear === 'contentScope') els.search.focus();
+  else next.focus({ preventScroll: true });
 });
 
 // Applied after the tab strip and the search box have had their say.
@@ -4055,9 +4285,10 @@ function matchesAdvanced(r) {
   if (F.kind === 'files' && !FILE_KINDS.has(r.kind)) return false;
   if(F.kind==='files'&&F.fileType&&window.ArchiveTools?.fileType(r)!==F.fileType)return false;
   if (F.exact && r.kind !== F.exact) return false;
-  if (F.backup && typeof Backup !== 'undefined' && Backup.configured()) {
-    // The cloud pill and both backup filters describe the writable archive.
-    if (DashPure.isKeyphonePreview(r)) return false;
+  if (F.backup) {
+    // Unchecked files must never be inferred to have a cloud copy merely
+    // because the app did not return them in the PC-only list.
+    if (!Backup.canFilter() || r.sample || DashPure.isKeyphonePreview(r)) return false;
     const local = Backup.onlyHere().has(r.id);
     if (F.backup === 'local' ? !local : local) return false;
   }
@@ -4130,17 +4361,40 @@ function refreshFilterOptions() {
 function bindFilters() {
   const open = fEl('filters-open'), bar = fEl('filterbar');
   if (!open || !bar) return;
-  open.addEventListener('click', () => {
-    bar.classList.toggle('hidden');
-    open.setAttribute('aria-expanded', String(!bar.classList.contains('hidden')));
-    if (!bar.classList.contains('hidden')) refreshFilterOptions();
+  const showFilters = visible => {
+    bar.classList.toggle('hidden', !visible);
+    open.setAttribute('aria-expanded', String(visible));
+    if (visible) {
+      refreshFilterOptions();
+      fEl('f-dir').focus({ preventScroll: true });
+    } else open.focus();
+  };
+  open.addEventListener('click', () => showFilters(bar.classList.contains('hidden')));
+  fEl('filters-done').addEventListener('click', () => showFilters(false));
+  bar.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    showFilters(false);
+  });
+  // Dismiss the view popover before a dialog remembers its opener.
+  const menu = fEl('library-menu');
+  menu.addEventListener('click', event => {
+    if (!event.target.closest('#save-view, #export-matching, #reels-open')) return;
+    menu.hidePopover();
+    fEl('library-view').focus({ preventScroll: true });
+  }, true);
+  fEl('f-exact').addEventListener('change', event => {
+    F.exact = event.target.value;
+    if (incompatibleFileFilters()) F.fileType = fEl('document-type').value = '';
+    syncKindUi();
+    render(allItems);
   });
   const wire = (id, key) => {
     const el = fEl(id);
     if (!el) return;
     el.addEventListener('change', () => { F[key] = el.value; render(allItems); });
   };
-  wire('f-exact', 'exact'); wire('f-backup', 'backup'); wire('f-dir', 'dir'); wire('f-album', 'album'); wire('f-final', 'final');
+  wire('f-backup', 'backup'); wire('f-dir', 'dir'); wire('f-final', 'final');
   wire('f-project', 'project'); wire('f-from', 'from'); wire('f-to', 'to');
   const albSel = fEl('f-album');
   if (albSel) albSel.addEventListener('change', () => { F.album = albSel.value; if (typeof AI !== 'undefined') AI.renderAlbumBar(); render(allItems); });
@@ -4159,7 +4413,11 @@ function bindFilters() {
 function updateFilterCount() {
   renderActiveBar();
   const open = fEl('filters-open');
-  if (open) open.classList.toggle('on', !!(F.exact || F.dir || F.album || F.project || F.tag || F.backup || F.final || F.from || F.to));
+  if (open) {
+    const count = Object.keys(ACTIVE_LABELS).filter(k => k !== 'q' && k !== 'fileType' && F[k] && !(k === 'contentScope' && F[k] === 'all')).length;
+    open.classList.toggle('on', count > 0);
+    open.querySelector('span').textContent = count ? 'Filters (' + count + ')' : 'Filters';
+  }
 }
 
 /* ---------- Last synced ---------- */
@@ -4906,24 +5164,26 @@ const Backup = (function () {
   let dismissed = false, wasUp = null;
   let reading = null;
   const configured = () => !!(st && st.configured);
+  const canFilter = () => configured() && st.available && !st.unknown && !statusError;
   const onlyHere = () => only;
   function refresh() { return reading ||= readBackup().finally(() => { reading = null; }); }
   async function readBackup() {
+    const before = canFilter(), previous = st, failed = statusError;
     try { st = await requestJson('/api/backup/status'); statusError = false; }
-    catch (e) { statusError = true; renderPill(); if (typeof Overview !== 'undefined') Overview.renderBackup(); return; }
-    const next = new Set(st.onlyHereIds || []);
-    const changed = next.size !== only.size || [...next].some(id => !only.has(id));
+    catch (e) { statusError = true; }
+    fEl('f-backup').disabled = !canFilter();
+    const next = new Set(st?.onlyHereIds || []);
+    const changed = before !== canFilter() || next.size !== only.size || [...next].some(id => !only.has(id));
+    const stateChanged = failed !== statusError || previous?.configured !== st?.configured || previous?.available !== st?.available;
     only = next;
     renderPill(); renderBanner();
     if (typeof Overview !== 'undefined') Overview.renderBackup();
-    if (currentView === 'media' && changed) {
-      if (F.backup) renderKeepingPlace(allItems);
-      else {
-        // One map for all the tiles: a search through the whole library per
-        // tile took close to two seconds on a large one.
-        const byId = new Map(allItems.map(item => [item.id, item]));
-        document.querySelectorAll('#gallery .tile').forEach(tile => { const rec = byId.get(tile.dataset.id); if(rec && window.Workspace) window.Workspace.decorateTile(tile, rec); });
-      }
+    if (F.backup && (changed || stateChanged)) renderKeepingPlace(allItems);
+    else if (currentView === 'media' && changed) {
+      // One map for all the tiles: a search through the whole library per
+      // tile took close to two seconds on a large one.
+      const byId = new Map(allItems.map(item => [item.id, item]));
+      document.querySelectorAll('#gallery .tile').forEach(tile => { const rec = byId.get(tile.dataset.id); if(rec && window.Workspace) window.Workspace.decorateTile(tile, rec); });
     }
   }
   function noteState(s) { lastStateSeen = s; renderPill(); renderBanner(); }
@@ -5016,7 +5276,7 @@ const Backup = (function () {
   const dis = fEl('cloud-dismiss'); if (dis) dis.addEventListener('click', () => { dismissed = true; renderBanner(); });
   const cs = fEl('cloud-settings'); if (cs) cs.addEventListener('click', () => { openSettings(); const tab = document.querySelector('#settabs [data-t="storage"]'); if (tab) tab.click(); });
   pollWhenVisible(refresh, 60000);
-  return { refresh, sweep, configured, onlyHere, describe, showOnlyHere, status: () => st, noteState };
+  return { refresh, sweep, configured, canFilter, onlyHere, describe, showOnlyHere, status: () => st, noteState };
 })();
 
 // Home uses the same line icons as the sidebar. Every icon has adjacent text
@@ -5128,7 +5388,7 @@ const Overview = (function () {
       '<progress aria-label="Files copied to the cloud folder" value="' + st.onCloud + '" max="' + st.total + '"></progress>' : '';
     const show = st.configured && st.onlyHere > 0 ?
       '<button class="home-link" id="ov-local">' + count(st.onlyHere) + ' only on PC' + homeIcon('next') + '</button>' : '';
-    const action = st.configured ? '<button class="btn small" id="ov-sweep">' + (offline ? 'Check now' : 'Back up now') + '</button>' :
+    const action = st.configured ? '<button class="btn small" id="ov-sweep">' + (offline ? 'Retry backup' : 'Back up now') + '</button>' :
       '<button class="btn small" id="ov-cloud-set">Choose folder</button>';
     backupEl.innerHTML =
       '<div class="home-place">' + homeIcon('pc') + '<span><b>This PC</b><small>' + number + '</small></span></div>' +
@@ -5409,7 +5669,7 @@ const Finals = (function () {
 
   function render() {
     if (!list) return;
-    if (sub && dirs) sub.innerHTML = `When several versions of one thing were sent — an advert, a quote, a retaken photo — the AI suggests which is the final. Keeping one copies it to <span class="kbd">${escapeHtml(dirs.local)}</span>${dirs.cloud ? ' and <span class="kbd">' + escapeHtml(dirs.cloud) + '</span>' : ''}; nothing is deleted.`;
+    if (sub && dirs) sub.innerHTML = `Keep a version to copy it to <span class="kbd">${escapeHtml(dirs.local)}</span>${dirs.cloud ? ' and <span class="kbd">' + escapeHtml(dirs.cloud) + '</span>' : ''}. Originals stay in the Library.`;
     if (tabs) [...tabs.querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b.dataset.status === tab));
     if (!loaded) { if (failed) showLoadError(list, 'your finals', enter); else showLoading(list, 'your finals'); return; }
     list.innerHTML = '';
@@ -5431,7 +5691,7 @@ const Finals = (function () {
     const want = tab === 'kept' ? sets.filter((s) => s.status === 'kept') : tab === 'dismissed' ? sets.filter((s) => s.status === 'dismissed') : sets.filter((s) => s.status === 'suggested' || s.status === 'pending');
     if (!want.length) {
       list.innerHTML = tab === 'suggested'
-        ? emptyStateHtml('No sets waiting', 'Sets appear after the AI has read your photos and documents. Run the sorting in Settings, or press Look for new sets.')
+        ? emptyStateHtml('No sets waiting', 'AI sorting can group similar photos and documents.', [{text:'AI settings', attrs:'data-finals-settings'}])
         : emptyStateHtml(tab === 'kept' ? 'Nothing decided yet' : 'Nothing set aside', '');
       return;
     }
@@ -5456,6 +5716,7 @@ const Finals = (function () {
 
   if (tabs) tabs.addEventListener('click', (e) => { const b = e.target.closest('button[data-status]'); if (!b) return; tab = b.dataset.status; render(); });
   if (list) list.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-finals-settings]')) return openSettingsTab('ai');
     const open = e.target.closest('[data-open]');
     if (open) { const r = allItems.find((x) => x.id === open.dataset.open); if (r) openLightbox(r); return; }
     const keep = e.target.closest('button[data-keep]');
@@ -5632,19 +5893,24 @@ const SourceOverview = (() => {
   const rendered = new WeakMap();
   function update(el, html) {
     if (rendered.get(el) === html) return;
-    const action = el.contains(document.activeElement) && document.activeElement.dataset.sourceAction;
+    const focused = el.contains(document.activeElement) && document.activeElement.dataset;
     el.innerHTML = html;
     rendered.set(el, html);
-    if (action) el.querySelector('[data-source-action="' + CSS.escape(action) + '"]')?.focus({ preventScroll: true });
+    // Several Home cards share an action. Restore the one the user chose.
+    const key = focused?.sourceName ? 'sourceName' : 'sourceAction';
+    if (focused?.[key]) [...el.querySelectorAll('[data-source-action]')]
+      .find(button => button.dataset[key] === focused[key])?.focus({ preventScroll: true });
   }
   function card(name, text, detail, action, state = '') {
-    return '<article class="source-card"><div class="source-heading"><h3>' + escapeHtml(name) + '</h3><span class="tag ' + state + '">' + escapeHtml(text) + '</span></div><p>' + escapeHtml(detail) + '</p><button class="btn small" data-source-action="' + action + '">' + (action === 'link' ? 'Link WhatsApp' : action === 'history' ? 'Import history' : 'Manage source') + '</button></article>';
+    const label = action === 'link' ? 'Show QR code' : action === 'app' ? 'App settings' :
+      action === 'keyphone' && window.desktop?.keyphone ? 'Open Phone' : 'Manage ' + name;
+    return '<article class="source-card"><div class="source-heading"><h3>' + escapeHtml(name) + '</h3><span class="tag ' + state + '">' + escapeHtml(text) + '</span></div><p>' + escapeHtml(detail) + '</p><button class="btn small" data-source-action="' + action + '" data-source-name="' + escapeHtml(name) + '">' + escapeHtml(label) + '</button></article>';
   }
   function source(name, s) {
     if (!s) return card(name, 'Unavailable', 'Could not read this source. Open Sources to retry.', 'connection', 'warn');
     let status = s.linked ? 'Connected' : 'Not connected';
     const noun = name === 'Google Photos' ? 'photos and videos' : 'images';
-    let detail = s.linked ? 'Import ' + noun + ' to keep a copy in your archive.' : 'Optional: sign in once to import your ' + noun + '.';
+    let detail = s.linked ? 'Import ' + noun + ' to your Library.' : 'Sign in to import ' + noun + '.';
     let tone = s.linked ? 'ok' : '';
     if (s.status === 'error') { status = 'Needs attention'; detail = s.lastError || 'Open Sources to retry.'; tone = 'bad'; }
     else if (s.busy) {
@@ -5714,17 +5980,21 @@ const SourceOverview = (() => {
     running = true;
     try {
       const urls = ['/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state', '/api/keyphone/import'];
-      const [wa, cg, gm, gp, mail, kp] = await Promise.all([stateReading || Promise.resolve(lastStateSeen), ...urls.map((url) => requestJson(url).catch(() => null))]);
+      const [wa, cg, gm, gp, mail, kp] = await Promise.all([stateReading || (stateFails ? null : lastStateSeen), ...urls.map((url) => requestJson(url).catch(() => null))]);
       const ready = wa && wa.status === 'ready';
       const broken = wa && wa.health && !wa.health.ok;
       update(root, card('WhatsApp', !wa ? 'Unavailable' : broken ? 'Needs attention' : ready ? 'Capturing' : wa.status === 'qr' ? 'Scan QR code' : 'Not connected',
-        !wa ? 'The capture engine is unavailable. Check the app or try again.' : broken ? 'Downloads are failing. Open Sources to check the connection.' : ready ? 'New messages and selected media are saved while this app runs.' : 'Link your phone to start saving WhatsApp messages and media.', !wa ? 'app' : ready || broken ? 'connection' : 'link', ready && !broken ? 'ok' : 'warn') + source('ChatGPT', cg) + source('Gemini', gm) + (gp ? card('Google Photos',gp.busy?'Importing':'Export import','Import a Google Takeout folder with original photos and videos. Browser connection remains experimental.','connection',gp.busy?'warn':'') : source('Google Photos', null))
+        !wa ? 'Check the app and try again.' : broken ? 'Downloads are failing. Check your connection.' : ready ? 'Saves new messages and selected media while the app runs.' : 'Link your phone to start saving messages.',
+        !wa ? 'app' : wa.status === 'qr' && !broken ? 'link' : 'connection', ready && !broken ? 'ok' : 'warn')
+        + source('ChatGPT', cg) + source('Gemini', gm)
+        + (gp ? card('Google Photos', gp.busy ? 'Importing' : 'Photo import', 'Choose photos or import a Google Takeout folder.', 'connection', gp.busy ? 'warn' : '') : source('Google Photos', null))
         // A source that did not answer is shown as unavailable, not as one still to set up.
-        + (mail ? card('Gmail',mail.linked?'Connected':mail.configured?'Connect account':'Setup needed',mail.busy?'Importing attachments. Saved files remain available.':'Save photos, videos, documents and other mail attachments. Uses read-only Google sign-in.','connection',mail.linked?'ok':'warn') : source('Gmail', null))
+        + (mail ? card('Gmail', mail.linked ? 'Connected' : mail.configured ? 'Connect account' : 'Setup needed', mail.busy ? 'Importing attachments.' : 'Save attachments with read-only Gmail access.', 'connection', mail.linked ? 'ok' : 'warn') : source('Gmail', null))
         + keyphoneCard(kp));
     } finally { running = false; }
   }
   function noteState(wa) {
+    if (currentView === 'convo') return Convo.noteState(wa);
     if (currentView !== 'overview') return;
     const state = { name: 'WhatsApp' };
     if (!wa) row(next, { ...state, status: 'Unavailable', tone: 'warn', icon: 'warn', detail: 'Restart capture in settings.', action: 'app', label: 'App settings' });
@@ -5747,18 +6017,16 @@ const SourceOverview = (() => {
     const action = button.dataset.sourceAction;
     if (action === 'whatsapp-chat') return Convo.showWhatsApp();
     if (action === 'keyphone-chat') return Convo.showSms();
-    if (action === 'keyphone') {
-      if (window.desktop?.keyphone) setView('keyphone');
-      else {
-        openSettingsTab('connection');
-        requestAnimationFrame(() => {
-          const section = $('kp-sec');
-          section?.querySelector('button:enabled:not([hidden])')?.focus({ preventScroll: true });
-          section?.scrollIntoView({ block: 'center' });
-        });
-      }
-    } else if (action === 'link' || action === 'gallery') { setView('media'); if (action === 'link') $('link').scrollIntoView({ block: 'center' }); }
-    else openSettingsTab(action);
+    if (action === 'keyphone' && window.desktop?.keyphone) return setView('keyphone');
+    if (action === 'gallery') return setView('media');
+    if (action === 'link') return openLinkPanel();
+    if (action === 'connection' || action === 'keyphone') {
+      openSettingsTab('connection');
+      const name = action === 'keyphone' ? 'Phone' : button.dataset.sourceName;
+      if (name) window.Connections?.jumpTo(name);
+      return;
+    }
+    openSettingsTab(action);
   });
   connections.addEventListener('toggle', refresh);
   pollWhenVisible(refresh, 10000);

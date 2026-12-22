@@ -1676,7 +1676,23 @@ function createApp() {
   app.get('/api/media/:id/where', async (req, res) => {
     const rec = store.get(String(req.params.id || ''));
     if (!rec) return res.status(404).json({ error: 'not found' });
-    try { res.json(await require('./media-locations').locate(rec)); }
+    res.set('Cache-Control', 'no-store');
+    try {
+      const location = await require('./media-locations').locate(rec);
+      // Only a preview needs the originating chat. Bulk file actions skip
+      // this lookup. Imported files can have the same name as a WhatsApp file.
+      if (req.query.origin === '1' && (!rec.source || rec.source === 'whatsapp')) {
+        try {
+          const msg = messages.getById(rec.id);
+          if (msg && !msg.revoked && msg.id === rec.id && msg.mediaId === rec.id &&
+              msg.chatId && msg.chatId !== 'unknown' && msg.ts > 0) {
+            const { id, chatId, chatName, ts } = msg;
+            location.origin = { id, chatId, chatName, ts };
+          }
+        } catch (_) { /* A missing message index must not block local file actions. */ }
+      }
+      res.json(location);
+    }
     catch (_) { res.status(503).json({ error: 'Could not check file locations. Check that the storage drive is connected and try again.' }); }
   });
 

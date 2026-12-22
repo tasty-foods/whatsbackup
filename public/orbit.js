@@ -7,7 +7,7 @@
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const root = document.documentElement;
+  const root = canvas.closest('[data-theme]') || document.documentElement;
   const tau = Math.PI * 2;
   const { sin, cos } = Math;
   const radius = 111;

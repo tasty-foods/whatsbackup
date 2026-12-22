@@ -282,7 +282,7 @@ const KeyphonePhotos = (() => {
       root.querySelector('.kp-toolbar').hidden = standalone;
       root.querySelector('.kp-bottom').hidden = standalone;
       root.setAttribute('aria-labelledby', standalone ? 'book-title' : 'kp-title');
-      if (active) document.getElementById('workspace-title').textContent = standalone ? 'Contacts' : 'Phone';
+      if (active) window.Workspace?.scheduleLocation();
     }
     const privatePage = page !== 'overview';
     byId('results').replaceChildren();

@@ -130,8 +130,43 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Home separates message sources, m
     cloud = { ...cloud, configured: false, root: null };
     await page.evaluate(() => Backup.refresh());
     await page.waitForSelector('#ov-cloud-set');
+
+    // One click on a source goes to that source, even towards the bottom of Settings.
+    await page.click('#home-connections > summary');
+    const gmail = '#ov-connections [data-source-name="Gmail"]';
+    await page.waitForSelector(gmail, { visible: true });
+    await page.click(gmail);
+    const settingsScroll = () => page.$eval('#settings .modal-body', el => el.scrollTop);
+    assert.equal(await page.evaluate(() => document.activeElement.closest('.sec')?.id), 'gmail-sec');
+    assert.ok(await settingsScroll() > 0);
+    await page.click('#settings-close');
+    await page.evaluate(() => openSettings());
+    assert.equal(await settingsScroll(), 0, 'reopening starts at the top');
+    await page.click('.source-shortcuts [data-source-name="Cloud folder"]');
+    assert.equal(await page.evaluate(() => document.activeElement.closest('.sec')?.id), 'cloud-sec');
+    await page.evaluate(() => {
+      document.getElementById('settab-capture').hidden = true;
+      document.getElementById('settab-connection').focus();
+    });
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'settab-storage');
+    assert.equal(await settingsScroll(), 0, 'switching sections starts at the top');
+    await page.evaluate(() => { document.getElementById('settab-capture').hidden = false; });
+    await page.click('#settings-close');
     await page.click('#ov-next [data-source-action=whatsapp-chat]');
     await page.waitForSelector('[data-channel=whatsapp][aria-pressed=true]');
+    await page.waitForSelector('#chats [data-source-action=history]', { visible: true });
+    await page.focus('#chats [data-source-action=history]');
+    wa.status = 'qr';
+    await page.evaluate(() => loadState());
+    await page.waitForSelector('#chats [data-source-action=link]', { visible: true });
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.sourceAction), 'link');
+    wa.status = 'ready';
+    await page.evaluate(() => loadState());
+    await page.waitForSelector('#chats [data-source-action=history]', { visible: true });
+    await page.click('#chats [data-source-action=history]');
+    await page.waitForSelector('#setpane-history', { visible: true });
+    await page.click('#settings-close');
     await page.click('[data-v=overview]');
     await page.click('#ov-phone [data-source-action=keyphone-chat]');
     await page.waitForSelector('[data-channel=sms][aria-pressed=true]');

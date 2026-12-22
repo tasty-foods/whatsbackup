@@ -1,0 +1,89 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+// Exercise the actual dashboard functions with synthetic records. No archive,
+// account, filesystem actions or settings writes are needed.
+function part(file, from, to) {
+  const source = fs.readFileSync(path.join(__dirname, '../public', file), 'utf8');
+  const start = source.indexOf(from), end = source.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return source.slice(start, end);
+}
+const app = (from, to) => part('app.js', from, to);
+
+test('empty Library offers the next available action for each source, search or favourite', () => {
+  const context = { F: {}, lastStateSeen: {}, allItems: [], window: { Workspace: { isFavorite: () => false } } };
+  const empty = vm.runInNewContext([
+    app('const SOURCES = [', 'let allItems ='),
+    app('function escapeHtml(', 'function showLoadError('),
+    app('function libraryEmptyState()', 'els.empty.addEventListener('),
+    'libraryEmptyState',
+  ].join('\n'), context);
+  assert.match(empty(), /Connect a source/);
+  assert.doesNotMatch(empty(), /Import WhatsApp/);
+  context.lastStateSeen.status = 'ready';
+  assert.match(empty(), /Import WhatsApp/);
+  context.allItems.push({ id: 'one' });
+  context.F.source = 'keyphone';
+  assert.match(empty(), /Open Phone/);
+  context.F.source = 'gmail';
+  assert.match(empty(), /data-source-name="Gmail"/);
+  context.F = { favorite: true };
+  assert.match(empty(), /Browse the Library/);
+  context.F = { q: 'letter' };
+  assert.match(empty(), /Clear filters/);
+  context.window.ContentSearch = { state: () => 'failed' };
+  assert.match(empty(), /Retry local search/);
+  assert.doesNotMatch(empty(), /No matching/);
+});
+
+test('clearing a filtered favourite stays in Favourites and removes the hidden filters', () => {
+  const F = { favorite: true, source: 'gmail', kind: 'files', exact: 'document', contentScope: 'names', q: '<a>"', sort: 'old' };
+  const bar = {}, els = { search: {} };
+  const api = vm.runInNewContext([
+    app('function escapeHtml(', 'function showLoadError('),
+    app('const ACTIVE_LABELS =', 'document.addEventListener('),
+    '({ renderActiveBar, clearOne, clearAll })',
+  ].join('\n'), { F, allItems: [], fEl: id => id === 'activebar' ? bar : {}, els, window: {}, syncKindUi() {}, render() {} });
+  api.renderActiveBar();
+  assert.match(bar.innerHTML, /&lt;a&gt;&quot;/);
+  assert.match(bar.innerHTML, /Names &amp; captions/);
+  assert.doesNotMatch(bar.innerHTML, /data-clear="(favorite|source|kind)"/);
+  api.clearOne('*');
+  api.renderActiveBar();
+  assert.equal(F.favorite, true);
+  assert.equal(F.contentScope, 'all');
+  assert.equal(F.sort, 'old');
+  assert.equal(F.source + F.kind + F.exact + els.search.value + bar.innerHTML, '');
+  api.clearAll();
+  assert.equal(F.favorite, false);
+});
+
+test('the selection count includes files hidden by a filter and drops vanished records', () => {
+  const nodes = {};
+  const node = id => nodes[id] ||= { classList: { toggle() {} }, firstChild: {}, setAttribute() {} };
+  const selected = new Set(['photo', 'voice', 'removed']);
+  const photo = { id: 'photo', kind: 'image' }, voice = { id: 'voice', kind: 'voice' };
+  const context = {
+    node, selected, selecting: true, allItems: [photo, voice], filteredCache: [photo],
+    document: { body: node('body'), querySelectorAll: () => [] }, window: {},
+    currentView: 'media', favoriteIds: new Set(), F: {}, filtersActive: () => true,
+    DashPure: { isKeyphonePreview: () => false }, onView() {},
+  };
+  const api = vm.runInNewContext(part('workspace.js', 'let selectedOutsideView', 'async function favorite(')
+    + '\n({ onRender, updateSelection })', context);
+  api.onRender();
+  assert.equal(selected.has('removed'), false);
+  assert.equal(node('selection-count').textContent, '2 selected (1 outside this view)');
+  context.filteredCache = context.allItems;
+  api.onRender();
+  assert.equal(node('selection-count').textContent, '2 selected');
+  selected.clear();
+  api.updateSelection();
+  assert.equal(node('selection-reset').hidden, true);
+  assert.equal(node('selection-export').disabled, true);
+});
