@@ -1192,3 +1192,9 @@ test('a list of saved files that is damaged or cannot be read is said on the das
   dismiss();
   assert.equal(say(restored, failing), false);
 });
+
+test('the button that installs a waiting update is shown on every page and at every width', () => {
+  const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'public', 'archive-desk.css'), 'utf8');
+  const hides = css.lastIndexOf('.update-btn {display:none;}'), shows = css.indexOf('.workspace-top-actions #update-btn.ready {display:inline-flex;');
+  assert.ok(shows > hides && hides > 0, 'after the rules that hide it, and by its id');
+});

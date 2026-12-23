@@ -538,7 +538,7 @@
         ? '<p class="find-small">Showing the first ' + num(all.length) + ' of ' + num(total) + '. Add a word, a name or a date to narrow it down.</p>'
         : '<button class="btn small" type="button" data-expand="' + t.type + '">Show all ' + num(total) + '</button>';
     }
-    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(t.name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + about + (list.length || !pick ? body : '<p class="find-note is-plain">None of these pictures.</p>') + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
+    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(t.name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + about + (list.length || !pick ? body : s.picking === pick || !s.done ? '' : '<p class="find-note is-plain">None of these pictures.</p>') + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
   }
   function unreadText() {
     const u = (info && info.unread) || {};

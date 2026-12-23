@@ -1,6 +1,6 @@
 # WhatsBackUp
 
-**Version 2.13.0** · Search for a picture and choose real photos or AI images in one click. After your PC has been off, WhatsBackUp reads each WhatsApp chat back to where it stopped and shows what it could not fetch. The first search answers sooner, and an interrupted pCloud copy never passes for a whole file.
+**Version 2.13.1** · Search for a picture and choose real photos or AI images in one click. After your PC has been off, WhatsBackUp reads each WhatsApp chat back to where it stopped and shows what it could not fetch. The first search answers sooner, and an interrupted pCloud copy never passes for a whole file.
 
 Choose an archive folder, then link WhatsApp now or later. Search opens with recent files. In Library, use **Files & audio** for documents and recordings. **Show original message** opens a matching saved WhatsApp message. **Back** (Alt + Left) returns to your last view. The website lets visitors try these paths with fictional data.
 
