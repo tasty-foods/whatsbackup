@@ -2,7 +2,7 @@
 window.ContentSearch = (() => {
   const $ = id => document.getElementById(id);
   let term = '', hits = new Map(), sequence = 0, searching = false, lastRunning = false, statusBusy = false;
-  let failed = false;
+  let failed = false, interpreted = false, looks = 0;
   let indexingRecording = null;
   const panel = document.createElement('details');
   panel.className = 'library-search-options';
@@ -29,7 +29,7 @@ window.ContentSearch = (() => {
     // space before the next word and threw the caret to the end. Callers that
     // want different text in the box set it themselves.
     term = value.trim().toLowerCase(); F.q = term; F.contentScope = $('content-scope').value;
-    hits = new Map(); searching = !!term; failed = false;
+    hits = new Map(); searching = !!term; failed = interpreted = false;
     if (!term) { searching = false; $('content-understand').disabled = true; feedback.textContent = ''; render(allItems); return; }
     $('content-result-status').textContent = understand ? 'Interpreting your description…' : 'Searching your saved index…';
     if (listLoaded && !filteredCache.length) els.empty.classList.add('hidden');
@@ -38,6 +38,7 @@ window.ContentSearch = (() => {
       const result = await request('/api/content/search', { query: term, understand, scope: $('content-scope').value });
       if (ticket !== sequence) return;
       hits = new Map(result.matches.map(hit => [hit.id, hit]));
+      interpreted = !!result.understood;
       feedback.textContent = [result.understood ? 'AI searched for ' + result.concepts.join(', ') + '.' : '', result.notice || ''].filter(Boolean).join(' ');
     } catch (error) {
       if (ticket === sequence) {
@@ -46,6 +47,21 @@ window.ContentSearch = (() => {
       }
     }
     finally { if (ticket === sequence) { searching = false; $('content-understand').disabled = false; render(allItems); } }
+  }
+  // More files have been read: look again behind what is on screen, which stays
+  // until the answer is here. A search the AI interpreted is left as it is: a
+  // plain one would throw its answer away, and asking again costs money.
+  async function lookAgain() {
+    if (searching || interpreted) return;
+    const ticket = sequence, look = ++looks;
+    try {
+      const result = await request('/api/content/search', { query: term, understand: false, scope: $('content-scope').value });
+      if (ticket !== sequence || look !== looks) return;
+      hits = new Map(result.matches.map(hit => [hit.id, hit]));
+      failed = false;
+      feedback.textContent = result.notice || '';
+      renderKeepingPlace(allItems);
+    } catch (_) { /* the next change looks again */ }
   }
   $('content-understand').onclick = () => query($('search').value, true);
   $('search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); clearTimeout(searchT); setView('media'); query($('search').value); } });
@@ -91,7 +107,7 @@ window.ContentSearch = (() => {
       els.lbMeta.querySelector('.content-viewer')?.remove();
       viewer(open);
     }
-    if (term && currentView === 'media') query(term);
+    if (term && currentView === 'media') lookAgain();
   }
   async function index(ids, asYiddish = false) {
     try {

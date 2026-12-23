@@ -7,10 +7,13 @@ const RETRY_INTERVAL = 15 * 60 * 1000;
 // A downloaded update is announced once, then again once a day: the app lives
 // in the tray, and one toast shown while nobody is looking is easily missed.
 const REMIND_INTERVAL = 24 * 60 * 60 * 1000;
+// electron-updater's own limit listens for an event that Electron's requests do
+// not have, so a server that never answers would be waited for until a restart.
+const CHECK_LIMIT = 2 * 60 * 1000;
 
 // onChange(status)  called when the status or the version changes, so the tray can follow
 // blocked()         returns a sentence while installing would be unsafe, otherwise nothing
-function createUpdates({ getUpdater, packaged, current, notify = () => {}, onInstallError = () => {}, onChange = () => {}, blocked = () => null, logger = console, now = Date.now }) {
+function createUpdates({ getUpdater, packaged, current, notify = () => {}, onInstallError = () => {}, onChange = () => {}, blocked = () => null, logger = console, now = Date.now, checkLimit = CHECK_LIMIT }) {
   let updater;
   let checking;
   let auto = null;      // the background schedule, kept so a failed download can bring the next try forward
@@ -30,6 +33,16 @@ function createUpdates({ getUpdater, packaged, current, notify = () => {}, onIns
     if (wasInstalling) onInstallError();
     else retrySoon();
   };
+  // A check that was given up on can still fail, long after the next one brought
+  // an update. check() hears of its own failure from its promise, so a failed
+  // check that is only announced is not news, and neither is anything that goes
+  // wrong while a downloaded update waits.
+  const trouble = (error, message) => {
+    if (state.status !== 'ready' && !/^Cannot check for updates/.test(message)) return fail(error);
+    logger.error('[update] ' + String(error && error.message || error).slice(0, 2000));
+  };
+  // Such a check can also be answered after all. It must not hide that update.
+  const settled = () => ['ready', 'installing'].includes(state.status);
   // Installing replaces the whole program folder. While something of the
   // user's is inside it, the update must not install itself when the app quits.
   const applyHold = () => { if (updater) updater.autoInstallOnAppQuit = !blockedReason(); };
@@ -45,23 +58,27 @@ function createUpdates({ getUpdater, packaged, current, notify = () => {}, onIns
     candidate.allowDowngrade = false;
     candidate.allowPrerelease = false;
     candidate.disableWebInstaller = true;
-    candidate.on('checking-for-update', () => change({ status: 'checking', error: null }));
+    candidate.on('checking-for-update', () => { if (!settled()) change({ status: 'checking', error: null }); });
     candidate.on('update-available', info => {
+      if (settled()) return;
       change({ status: 'downloading', version: info.version, latestVersion: info.version, percent: 0, error: null });
     });
     candidate.on('update-not-available', info => {
+      if (settled()) return;
       change({ status: 'current', version: null, latestVersion: info && info.version || current, percent: 0, error: null, checkedAt: now() });
     });
     candidate.on('download-progress', progress => {
+      if (settled()) return;
       change({ status: 'downloading', percent: Math.max(0, Math.min(100, Math.round(Number(progress.percent) || 0))) });
     });
     candidate.on('update-downloaded', info => {
+      if (state.status === 'installing') return;
       const alreadyReady = state.status === 'ready' && state.version === info.version;
       change({ status: 'ready', version: info.version, latestVersion: info.version, percent: 100, error: null, checkedAt: now() });
       applyHold();
       if (!alreadyReady) announce();
     });
-    candidate.on('error', fail);
+    candidate.on('error', trouble);
     updater = candidate;
     return updater;
   }
@@ -75,14 +92,26 @@ function createUpdates({ getUpdater, packaged, current, notify = () => {}, onIns
     applyHold();
     if (['downloading', 'ready', 'installing'].includes(state.status)) return Promise.resolve(status());
     change({ status: 'checking', error: null, version: null, percent: 0, attemptedAt: now() });
-    checking = Promise.resolve().then(() => setup().checkForUpdates()).then(result => {
-      if (!result) throw new Error('The desktop updater is unavailable. Reinstall the latest Windows release.');
-      change({ checkedAt: now() });
+    let limit;
+    const late = new Promise((_, reject) => {
+      limit = setTimeout(() => {
+        // The updater hands out a pending check again and again: let go of it, or the next try waits for this one.
+        if (updater) updater.checkForUpdatesPromise = null;
+        reject(new Error('The update server did not answer. Check your internet connection and try again.'));
+      }, checkLimit);
+      limit.unref?.();
+    });
+    const answer = Promise.resolve().then(() => setup().checkForUpdates()).then(result => {
       // electron-updater emits an error for most download failures, but still
       // consume the promise so a rejection cannot become unhandled.
-      if (result.downloadPromise) result.downloadPromise.catch(fail);
+      if (result && result.downloadPromise) result.downloadPromise.catch(error => trouble(error));
+      return result;
+    });
+    checking = Promise.race([answer, late]).then(result => {
+      if (!result) throw new Error('The desktop updater is unavailable. Reinstall the latest Windows release.');
+      change({ checkedAt: now() });
       return status();
-    }).catch(error => { fail(error); return status(); }).finally(() => { checking = null; });
+    }).catch(error => { fail(error); return status(); }).finally(() => { clearTimeout(limit); checking = null; });
     return checking;
   }
 
@@ -129,4 +158,4 @@ function createUpdates({ getUpdater, packaged, current, notify = () => {}, onIns
   return { check, status, install, startAutomatic, stopAutomatic, applyHold };
 }
 
-module.exports = { createUpdates, CHECK_INTERVAL, RETRY_INTERVAL, REMIND_INTERVAL };
+module.exports = { createUpdates, CHECK_INTERVAL, RETRY_INTERVAL, REMIND_INTERVAL, CHECK_LIMIT };

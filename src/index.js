@@ -53,10 +53,9 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   console.log('  Images:  ' + cfg.IMAGES_DIR);
   console.log('  Videos:  ' + cfg.VIDEO_DIR + (cfg.CLOUD_AVAILABLE ? '  (cloud folder)' : cfg.CLOUD_CONFIGURED ? '  (LOCAL — cloud drive not found)' : '  (local)'));
   console.log('====================================================');
-  startClient();
-  try { require('./maintenance').fixDocNamesOnce(); } catch (e) { console.warn('[files]', e.message); }
-
   // Tell the Electron shell we're up, so it can show the window on the right port.
+  // It is told before the archive is read, which takes a moment: the window opens
+  // meanwhile, and its first request is answered once everything below has run.
   if (process.parentPort) {
     try { process.parentPort.postMessage({ type: 'listening', port: cfg.PORT, home: cfg.APP_HOME }); } catch (_) {}
     // The shell holds the AI key: it decrypts it and hands it over in memory,
@@ -85,6 +84,9 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
       }
     });
   }
+
+  startClient();
+  try { require('./maintenance').fixDocNamesOnce(); } catch (e) { console.warn('[files]', e.message); }
 
   // New captures trickle through the labeller when the user asked for that.
   setInterval(() => { try { require('./ai').kick(); } catch (_) {} }, 60000);
@@ -166,8 +168,10 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
 // Single-instance guard: if the dashboard is already running, don't start a
 // second copy (which would fight over the WhatsApp session and the port).
 server.on('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.log('[startup] Port ' + cfg.PORT + ' is already in use — this copy will exit.');
+  // EACCES: Windows keeps ranges of ports for itself (Hyper-V, WSL). For the
+  // owner it comes to the same: this port cannot be had, another one can.
+  if (err.code === 'EADDRINUSE' || err.code === 'EACCES') {
+    console.log('[startup] Port ' + cfg.PORT + (err.code === 'EACCES' ? ' is reserved by Windows' : ' is already in use') + ' — this copy will exit.');
     if (process.parentPort) {
       try { process.parentPort.postMessage({ type: 'port-in-use', port: cfg.PORT }); } catch (_) {}
     }

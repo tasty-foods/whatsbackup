@@ -23,10 +23,12 @@ if (!thread.isMainThread && thread.workerData?.cleanupHashWorker) {
 } else {
 const fs = require('node:fs'), fsp = fs.promises, path = require('node:path'), crypto = require('node:crypto');
 const cfg = require('../config'), paths = require('../paths'), store = require('../store'), ai = require('../ai/store');
+const { labelReader, breather } = require('../content/label-data');
 const QUARANTINE_DIR = path.join(paths.APP_HOME, 'quarantine');
 const MANIFEST = path.join(QUARANTINE_DIR, 'manifest.ndjson');
 const HASH_CACHE = path.join(cfg.DATA_DIR || paths.DATA_DIR, 'cleanup-hashes.json');
 const TINY_BYTES = 8 * 1024, BURST_WINDOW_MS = 10 * 60 * 1000;
+const SCAN_AGAIN_MS = 6 * 3600 * 1000;   // files changed outside the app are noticed at the first arrival after this
 const canonical = value => process.platform === 'win32' ? value.toLowerCase() : value;
 const signature = stat => `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 const area = rec => rec.kind === 'video' ? 'videos' : ['image', 'sticker'].includes(rec.kind) ? 'images' : 'files';
@@ -35,13 +37,18 @@ let mutationBusy = false, scanController = null, scannedGroups = [], hashSequenc
 const hashes = new Map();
 let scan = { running: false, phase: 'idle', processed: 0, total: 0, bytesRead: 0, cached: 0, failed: 0, missing: 0, sharedRecords: 0, cancelled: false, groups: [], issues: [] };
 
+// Scans are hours apart: a reading thread without work is ended, not kept.
+const LANE_IDLE_MS = 60000;
 function hashLane() {
-  const queue = []; let worker = null, active = null;
+  const queue = []; let worker = null, active = null, idle = null;
+  function rest() { const old = worker; worker = null; old?.terminate().catch(() => {}); }
   function finish(error, hash) {
     if (!active) return;
     const job = active; active = null; clearTimeout(job.timeout); job.signal?.removeEventListener('abort', job.abort);
     if (error) job.reject(error); else job.resolve(hash);
-    worker?.unref(); next();
+    worker?.unref();
+    if (worker && !queue.length) { idle = setTimeout(rest, LANE_IDLE_MS); idle.unref?.(); }
+    next();
   }
   function touch() {
     clearTimeout(active?.timeout);
@@ -49,6 +56,7 @@ function hashLane() {
   }
   function next() {
     if (active || !queue.length) return;
+    clearTimeout(idle);
     active = queue.shift();
     if (active.signal?.aborted) { finish(new Error('Scan stopped.')); return; }
     if (!worker) {
@@ -88,9 +96,9 @@ async function hashAt(entry, { signal, force = false, progress } = {}) {
   if (signature(after) !== sig) throw new Error('File changed during reading. Retry the scan.');
   hashes.set(key, { sig, hash }); return hash;
 }
+const storageFolders = () => [path.join(paths.APP_HOME, 'media'), cfg.IMAGES_DIR, cfg.VIDEO_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, cfg.CLOUD_ROOT].filter(Boolean);
 async function roots() {
-  const values = [path.join(paths.APP_HOME, 'media'), cfg.IMAGES_DIR, cfg.VIDEO_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, cfg.CLOUD_ROOT].filter(Boolean);
-  return (await Promise.all(values.map(value => fsp.realpath(value).catch(() => null)))).filter(Boolean);
+  return (await Promise.all(storageFolders().map(value => fsp.realpath(value).catch(() => null)))).filter(Boolean);
 }
 function inside(root, file) { const relative = path.relative(canonical(root), canonical(file)); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 async function filePaths(rec, allowed, strict = false) {
@@ -118,13 +126,22 @@ async function filePaths(rec, allowed, strict = false) {
   return result;
 }
 function visible() { const hidden = store.hiddenIds(); return store.listRecords({}).filter(rec => !hidden.has(rec.id) && !rec.sample); }
+// How many listed files each id has: one saved twice under two names has two.
+let listedTimes = null, listedAt;
+function timesListed() {
+  const revision = store.catalogRevision?.();
+  if (listedTimes && revision && listedAt === revision) return listedTimes;
+  listedTimes = new Map(); listedAt = revision;
+  for (const rec of visible()) listedTimes.set(rec.id, (listedTimes.get(rec.id) || 0) + 1);
+  return listedTimes;
+}
 function item(rec, keep, extra = {}) {
   return { id: rec.id, ts: rec.ts, kind: rec.kind, chat: rec.chat || '', source: rec.source || 'whatsapp', serve: rec.serve, filename: rec.filename, bytes: rec.size || 0,
     keep: keep ? { id: keep.id, serve: keep.serve, filename: keep.filename } : null, ...extra };
 }
 function publicGroups(groups) {
   if (!groups.length) return [];
-  const active = new Set(visible().map(rec => rec.id));
+  const active = timesListed();
   return groups.map(group => {
     const units = group.units.filter(unit => unit.records.some(rec => active.has(rec.id)));
     if (units.length < 2) return null;
@@ -133,7 +150,7 @@ function publicGroups(groups) {
     // The same file in another chat or from another source belongs to that
     // conversation too: it is offered apart, never as a plain duplicate.
     const home = rec => (rec.source || 'whatsapp') + '\0' + (rec.chat || '');
-    const removable = units.filter(unit => unit !== keeper && unit.records.length === 1).map(unit => item(unit.records[0], keep, { bytes: unit.size, duplicateHash: group.hash, exact: true, ...(home(unit.records[0]) !== home(keep) ? { elsewhere: true } : {}) }));
+    const removable = units.filter(unit => unit !== keeper && unit.records.length === 1 && active.get(unit.records[0].id) === 1).map(unit => item(unit.records[0], keep, { bytes: unit.size, duplicateHash: group.hash, exact: true, ...(home(unit.records[0]) !== home(keep) ? { elsewhere: true } : {}) }));
     return removable.length ? { hash: group.hash, keeper: item(keep), items: removable, copies: units.length, count: removable.length, bytes: removable.reduce((sum, rec) => sum + rec.bytes, 0) } : null;
   }).filter(Boolean);
 }
@@ -212,6 +229,25 @@ function stopExact() {
   return { ok: true };
 }
 
+// A file whose size nothing else has cannot be a copy. When only such files
+// came in since a complete scan, what it found still holds, and there is no
+// reason to look every candidate up again on a cloud drive.
+function nothingToCompare() {
+  if (scan.phase !== 'complete' || scan.failed || scan.missing || scan.cloudOffline || lastCloud !== cfg.CLOUD_AVAILABLE || !(Date.now() - scan.startedAt < SCAN_AGAIN_MS)) return false;
+  const since = store.addedSince?.(lastRevision);
+  if (!since) return false;                // something was changed, set aside, restored or deleted
+  const records = visible(), sizes = new Map();
+  for (const rec of records) {
+    if (!Number.isSafeInteger(rec.size) || rec.size < 0) return false;
+    sizes.set(rec.size, (sizes.get(rec.size) || 0) + 1);
+  }
+  // A file saved under a name that is in a group took that file's place.
+  const names = new Set(scannedGroups.flatMap(group => group.units.flatMap(unit => unit.records.map(rec => canonical(rec.filename)))));
+  if (since.added.some(rec => !rec.sample && ((rec.size && sizes.get(rec.size) > 1) || names.has(canonical(rec.filename || ''))))) return false;
+  scan.records = records.length;
+  return true;
+}
+
 // A cancelled scan stays stopped until another library change, reconnect or
 // explicit scan. Wait for a quiet interval after bursts of captures/imports.
 function init({ delay = 25000, interval = 30000, busy = () => false } = {}) {
@@ -223,7 +259,9 @@ function init({ delay = 25000, interval = 30000, busy = () => false } = {}) {
       const changed = observed !== revision;
       observed = revision;
       if (!changed && !mutationBusy && !scan.running && (lastRevision !== revision || lastCloud !== cfg.CLOUD_AVAILABLE) &&
-          !cfg.CLOUD_ORGANIZING && !require('../backup').statusBusy?.() && !busy()) scanExact({ automatic: true });
+          !cfg.CLOUD_ORGANIZING && !require('../backup').statusBusy?.() && !busy()) {
+        if (nothingToCompare()) lastRevision = revision; else scanExact({ automatic: true });
+      }
     } catch (error) { console.warn('[cleanup] scan deferred:', error.message); }
     autoTimer = setTimeout(tick, interval);
     autoTimer.unref?.();
@@ -275,7 +313,7 @@ function readyPlan() {
   const pairs = new Map();
   if (running || mutationBusy || stale || cloudOffline || phase !== 'complete' || !scannedGroups.length) return { out, pairs };
   if (store.health?.().ok === false) throw Error('Archive index unavailable.');
-  const protectedItem = protectedRecords(), digest = crypto.createHash('sha256').update(scanNonce);
+  const times = timesListed(), protectedItem = protectedRecords(), digest = crypto.createHash('sha256').update(scanNonce);
   const describe = unit => {
     const rec = unit.records[0];
     return { id: rec.id, chat: rec.chat || '', source: rec.source || 'whatsapp', kind: rec.kind, ts: rec.ts, bytes: unit.size, filename: rec.filename };
@@ -285,7 +323,7 @@ function readyPlan() {
     const previous = pairs.size;
     for (const unit of units) {
       const rec = unit.records[0], key = scope(rec);
-      if (!key || unit.records.length !== 1 || !unit.size || store.isHidden(rec.id) || store.get(rec.id) !== rec ||
+      if (!key || unit.records.length !== 1 || !unit.size || store.isHidden(rec.id) || store.get(rec.id) !== rec || times.get(rec.id) > 1 ||
           unit.files.some(f => f.stat.nlink !== 1 || f.stat.size !== unit.size)) continue;
       if (!homes.has(key)) homes.set(key, []);
       homes.get(key).push({ unit, mask: copies(unit), keep: protectedItem(rec) });
@@ -366,15 +404,17 @@ async function suggest() {
   const prompts = new Map();
   for (const rec of all) if (rec.source === 'chatgpt' && rec.generated && norm(rec.caption)) { const key = (rec.chat || '') + '\0' + norm(rec.caption); const list = prompts.get(key) || []; list.push(rec); prompts.set(key, list); }
   for (const list of prompts.values()) { list.sort((a, b) => a.ts - b.ts); for (const rec of list.slice(0, -1)) put('iterations', rec, list.at(-1)); }
-  const descriptions = new Map();
+  const descriptions = new Map(), labelOf = labelReader(ai), breathe = breather();
   for (const rec of all) if (rec.kind === 'image') {
-    const label = ai.getLabel('image', rec.id)?.label;
+    await breathe();
+    const label = labelOf('image', rec.id);
     if (!label?.caption) continue;
     const key = (rec.chat || '') + '\0' + norm(label.caption) + '\0' + norm((label.subjects || []).join(' '));
     const list = descriptions.get(key) || []; list.push(rec); descriptions.set(key, list);
   }
   for (const list of descriptions.values()) { list.sort((a, b) => a.ts - b.ts); let keep = list[0]; for (const rec of list.slice(1)) { if (rec.ts - keep.ts <= BURST_WINDOW_MS) put('burst', rec, keep); else keep = rec; } }
   for (const rec of all) if (rec.kind === 'sticker') put('sticker', rec);
+  await breathe();
   const out = Object.keys(REASONS).filter(reason => groups[reason]?.length).map(reason => {
     const items = groups[reason].sort((a, b) => b.ts - a.ts); return { reason, ...REASONS[reason], items, count: items.length, bytes: items.reduce((sum, rec) => sum + rec.bytes, 0) };
   });
@@ -427,7 +467,24 @@ function readManifest() {
   try { for (const line of fs.readFileSync(MANIFEST, 'utf8').split('\n')) { try { const entry = JSON.parse(line); if (entry.op === 'in') rows.set(entry.id, entry); else if (['out', 'purge'].includes(entry.op)) rows.delete(entry.id); } catch (_) {} } } catch (_) {}
   return rows;
 }
-async function appendManifest(entry) { await fsp.mkdir(QUARANTINE_DIR, { recursive: true }); await fsp.appendFile(MANIFEST, JSON.stringify(entry) + '\n'); }
+// A line cut short (the PC went off, the disk was full) would swallow the entry
+// written after it, and that item could no longer be listed or restored.
+let manifestWhole = false;
+async function endsInHalfLine() {
+  let handle;
+  try { handle = await fsp.open(MANIFEST, 'r'); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  try {
+    const { size } = await handle.stat(), last = Buffer.alloc(1);
+    return size > 0 && (await handle.read(last, 0, 1, size - 1)).bytesRead === 1 && last[0] !== 10;
+  } finally { await handle.close(); }
+}
+async function appendManifest(entry) {
+  await fsp.mkdir(QUARANTINE_DIR, { recursive: true });
+  const lead = !manifestWhole && await endsInHalfLine() ? '\n' : '';
+  manifestWhole = false;
+  await fsp.appendFile(MANIFEST, lead + JSON.stringify(entry) + '\n');
+  manifestWhole = true;
+}
 function payloadFiles(entry) { return entry.files || [{ from: entry.from, storedName: entry.filename, bytes: entry.bytes, hash: entry.duplicateHash }]; }
 function payloadPath(name) { if (typeof name !== 'string' || path.basename(name) !== name) throw new Error('Invalid quarantine filename.'); return path.join(QUARANTINE_DIR, name); }
 async function destinationAllowed(file) {
@@ -475,7 +532,7 @@ async function quarantine(ids, reason, pairs = null) {
   // Build the alias index once. Checking every archived name for every
   // selected record makes even small batches slow in a large Library.
   const filenameKey = rec => area(rec) + '\0' + canonical(rec.filename || '');
-  const names = new Map();
+  const names = new Map(), times = timesListed();
   let expectedRevision = store.catalogRevision?.();
   // With the cloud drive away its copies cannot be found, so only the local
   // file would be set aside and the cloud copy would outlive "Delete forever".
@@ -504,6 +561,8 @@ async function quarantine(ids, reason, pairs = null) {
       const rec = store.get(id); let manifest = null, logged = false, moved = [];
       try {
         if (!rec || (store.isHidden ? store.isHidden(id) : store.hiddenIds().has(id))) throw new Error('This item is missing or already set aside.');
+        // Setting aside goes by id: it would hide both files and move only one of them.
+        if (times.get(id) > 1) throw new Error('Two files were saved for this item under different names. Setting it aside would leave one of them behind without an entry, so both were kept.');
         if (protectedIds.has(id)) throw new Error('This is the last verified active copy. Keep it, or restore another copy first.');
         if (cloudAway) throw new Error(CLOUD_OFFLINE);
         if (names.get(filenameKey(rec)) > 1) throw new Error('This physical file is shared by several archive entries and is protected.');
@@ -588,6 +647,35 @@ function list() {
   const rows = [...readManifest().values()].sort((a, b) => b.at - a.at);
   return { items: rows.map(entry => { const rec = store.get(entry.id); return { ...entry, chat: rec?.chat || '', serve: rec?.serve || null }; }), count: rows.length, bytes: rows.reduce((sum, entry) => sum + (entry.physicalBytes || entry.bytes || 0), 0) };
 }
+// A storage folder that Settings no longer names. It can only be told apart
+// from a drive that is away while every folder in use answers.
+async function formerStorage(file) {
+  const used = [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, cfg.CLOUD_ROOT].filter(Boolean);
+  try { await Promise.all(used.map(folder => fsp.realpath(folder))); } catch (_) { return false; }
+  return !(await roots()).some(root => inside(root, file));
+}
+// Whether the storage folder a file was in is there. The nearest one decides:
+// with "images" away, the media folder around it cannot say what was in it.
+async function storageAnswers(file) {
+  const folders = await Promise.all(storageFolders().map(async at => ({ at, real: await fsp.realpath(at).catch(() => null) })));
+  const around = folders.filter(folder => inside(folder.at, file) || (folder.real && inside(folder.real, file)));
+  return !!around.sort((a, b) => b.at.length - a.at.length)[0]?.real;
+}
+// Whether the original is still where it was: logged as set aside, but stopped
+// before the file had moved. Only its own folder, or the storage folder that
+// one was in, can say that it is gone.
+// `aside`: there is a set-aside file to delete.
+async function stillThere(file, aside) {
+  if (!file.from || (aside && !file.hash)) return false;   // logged by an old version, which had one file and moved it by name
+  let info;
+  try { info = await fsp.stat(file.from); }
+  catch (error) {
+    if (error.code === 'ENOENT' && (await storageAnswers(file.from) || await fsp.stat(path.dirname(file.from)).then(folder => folder.isDirectory(), () => false))) return false;
+    if (aside && await formerStorage(file.from)) return false;
+    throw new Error('The folder this file came from cannot be reached right now, so nothing was deleted. Reconnect the drive and try again.');
+  }
+  return info.isFile() && (!file.hash || await hashAt({ file: file.from }, { force: true }) === file.hash);
+}
 async function purge(ids) {
   if (mutationBusy || scan.running) return { ok: false, removed: 0, failed: [], error: 'Finish the current duplicate scan/cleanup action first.' };
   mutationBusy = true; const rows = readManifest(); let removed = 0; const failed = [], purged = [];
@@ -596,7 +684,7 @@ async function purge(ids) {
       const entry = rows.get(id);
       try {
         if (!entry) throw new Error('This item is not set aside.');
-        const files = payloadFiles(entry);
+        const files = payloadFiles(entry), aside = new Set();
         // A changed quarantined payload may now be unique. Check all copies
         // before permanently deleting any of them.
         for (const file of files) {
@@ -604,11 +692,16 @@ async function purge(ids) {
           try { info = await fsp.lstat(location); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
           if (!info.isFile() || info.isSymbolicLink()) throw new Error('A set-aside payload is not an ordinary file. Restore/review it before deleting.');
           if (file.hash && await hashAt({ file: location }, { force: true }) !== file.hash) throw new Error('A set-aside file changed. Restore/review it instead of deleting it.');
+          aside.add(file);
         }
+        for (const file of files) if (await stillThere(file, aside.has(file))) throw new Error('This file is still in its original folder. Restore this item and set it aside again.');
         if (entry.duplicateHash && !await activeCopy(entry.duplicateHash, new Set(), payloadFiles(entry)[0]?.bytes)) throw new Error('The kept copy is no longer available. Restore this copy instead of deleting it.');
         const rec = store.get(id);
         if (await leftInCloud(rec)) throw new Error('A cloud copy still exists. Restore this item and set it aside again.');
-        for (const file of files) await fsp.unlink(payloadPath(file.storedName)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        for (const file of files) {
+          await fsp.unlink(payloadPath(file.storedName)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+          hashes.delete(canonical(payloadPath(file.storedName)));
+        }
         await appendManifest({ op: 'purge', id, at: Date.now() }); removed++; purged.push(id);
         forgetEverywhere(rec, id);
       } catch (error) { failed.push({ id, error: error.message }); }

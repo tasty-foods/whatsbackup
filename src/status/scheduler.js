@@ -10,6 +10,10 @@
 //
 // An item is used up only once WhatsApp has taken it. A failed send, a dry run
 // or a preview leaves the queue, the folder and the rotation as they were.
+//
+// A post is written down before it is sent, and put right afterwards. Whatever
+// goes wrong in between (a full disk, the app being closed), the record says
+// "it may have gone out" and nothing sends it a second time by itself.
 const fs = require('fs');
 const path = require('path');
 const cfg = require('../config');
@@ -57,7 +61,7 @@ function computeNextRun(slot, from) {
   const jitter = Math.floor(Math.random() * 180000);
   if (slot.kind === 'interval') {
     const every = Math.max(1, slot.every_hours || slot.everyHours || 6) * 3600000;
-    const anchor = slot.last_run_at || from;
+    const anchor = slot.last_run_at && slot.last_run_at <= from ? slot.last_run_at : from;
     let next = anchor + every;
     // Overdue (the PC slept, Status was paused): step forward in whole
     // intervals, which keeps the rhythm and never answers with a past time.
@@ -73,6 +77,13 @@ function computeNextRun(slot, from) {
   const at = days => new Date(base.getFullYear(), base.getMonth(), base.getDate() + days, hh, mm).getTime();
   const next = at(offset);
   return (next > from ? next : at(offset + (weekly ? 7 : 1))) + jitter;
+}
+
+// Later than this slot could ever be planned from now: the time was set while
+// the PC's clock was wrong. The two hours are for jitter and clock changes.
+function tooFarAhead(slot, now) {
+  const hours = slot.kind === 'interval' ? Math.max(1, slot.every_hours || 6) : slot.kind === 'weekly' ? 168 : 24;
+  return slot.next_run_at - now > (hours + 2) * 3600000;
 }
 
 function inQuietHours(now) {
@@ -93,7 +104,8 @@ function dailyCapReached(now) {
 }
 function gapBlocked(now) {
   const gapMin = s().statusMinGapMin || 120;
-  const last = store.lastPostAt();
+  // A post dated further ahead than the gap itself comes from a wrong clock.
+  const last = store.lastPostAt(now + gapMin * 60000);
   return last && now - last < gapMin * 60000 ? `minimum gap (${gapMin} min) not yet passed` : null;
 }
 const capBlocked = (now) => dailyCapReached(now) || gapBlocked(now);
@@ -154,9 +166,10 @@ async function queuedFile(item) {
 
 // Composes the next post for a slot and changes nothing: no item is dequeued,
 // marked or spent from the rotation here. What it returns carries `commit`
-// (call it once the post really went out) and `setAside` (call it when the
-// item can never be posted). Previews simply call neither. (An AI preview
-// still makes the real call: showing invented text would defeat the preview.)
+// (call it once the post really went out), `setAside` (call it when the item
+// can never be posted) and `putBack` (undoes setAside). Previews simply call
+// none of them. (An AI preview still makes the real call: showing invented
+// text would defeat the preview.)
 async function compose(slot) {
   const conf = slot.config || {};
 
@@ -166,6 +179,7 @@ async function compose(slot) {
     const use = {
       commit: () => store.removeQueued(item.id),
       setAside: (reason) => store.failQueued(item.id, reason),
+      putBack: () => store.retryQueued(item.id),
       key: 'queue:' + item.id,
     };
     if (item.type === 'text') {
@@ -213,7 +227,7 @@ async function compose(slot) {
     return {
       type: pick.type, filePath: pick.full, caption: conf.caption || '', sourceRef: pick.full,
       describe: `${pick.type} from folder: ${path.basename(pick.full)}`,
-      commit: seen, setAside: seen, key: 'folder:' + pick.full,
+      commit: seen, setAside: seen, putBack: () => store.forgetFile(pick.full), key: 'folder:' + pick.full,
     };
   }
 
@@ -276,8 +290,17 @@ function historyCopy(filePath) {
 }
 
 /* ---------------- the post itself ---------------- */
+// Writes the outcome of a post that was already sent. If that fails, the
+// record made before sending stands, which never leads to a second post.
+function settle(fn) {
+  try { fn(); } catch (e) { console.error('[status] the outcome could not be saved:', e.message); }
+}
+
+// `meta.advance` moves the schedule on to its next time.
 async function postComposed(composed, meta) {
   const dry = !!s().statusDryRun;
+  // The log ends up in the problem report: no text, no file name, no chat.
+  const what = `${composed.type} (${meta.source})`;
   const hist = {
     slotId: meta.slotId || null, source: meta.source, sourceRef: composed.sourceRef || null,
     type: composed.type, body: composed.body || composed.filePath || composed.text || '',
@@ -288,42 +311,54 @@ async function postComposed(composed, meta) {
   if (dry) {
     // Nothing is used up: the item is still there for the real run.
     store.addHistory({ ...hist, ok: 1 });
-    console.log(`[status] DRY RUN — would post ${composed.describe}`);
+    if (meta.advance) meta.advance();
+    console.log(`[status] DRY RUN — would post ${what}`);
     return { ok: true, dry: true };
   }
+  let line;
+  try {
+    store.together(() => {
+      line = store.addHistory({ ...hist, ok: 0, error: store.UNCONFIRMED });
+      if (composed.setAside) composed.setAside(store.UNCONFIRMED);
+      if (meta.advance) meta.advance();
+    });
+  } catch (e) { throw new Error('Nothing was posted, because the archive could not be written: ' + e.message); }
   try {
     const r = await wa.sendStatus(composed);
     // It went out. Only now does the item leave its source.
-    try { if (composed.commit) composed.commit(); } catch (e) { console.error('[status] could not mark the item as posted:', e.message); }
+    if (composed.commit) settle(composed.commit);
     if (composed.key) sendFails.delete(composed.key);
-    store.addHistory({ ...hist, ok: 1, waMsgId: r.id });
+    settle(() => store.updateHistory(line, { ok: 1, waMsgId: r.id }));
     health.consecutiveFailures = 0; health.lastOkAt = Date.now(); health.lastError = null;
     reportStatus(r.id ? 'status' : 'issueStatus');
-    console.log(`[status] Posted ${composed.describe}`);
+    console.log(`[status] Posted ${what}`);
     return { ok: true, id: r.id };
   } catch (e) {
-    // No answer in time is not a "no": WhatsApp may still send it. Sending it
-    // again at the next slot could publish it twice, so the item is set aside
+    // An error is not a "no": it can come after WhatsApp already had the post.
+    // Unless sendStatus says it was never asked (`notSent`), sending it again
+    // at the next slot could publish it twice, so the item stays set aside
     // (still listed, for the user to retry or remove) instead of retried.
-    if (/^timeout:/i.test(String(e && e.message))) {
-      const why = 'WhatsApp did not confirm this post in time. It may have gone out - check your status before trying it again.';
+    let why = '';
+    if (!(e && e.notSent)) {
       if (composed.key) sendFails.delete(composed.key);
-      if (composed.setAside) { try { composed.setAside(why); } catch (_) {} }
-      e = new Error(why);
-    } else if (composed.key && composed.setAside && linkReady()) {
-      // The item stays where it is and goes out next time. If WhatsApp was
+      why = ` Reason: ${String((e && e.message) || e)}`;
+      e = new Error(store.UNCONFIRMED);
+    } else {
+      // The item goes back where it was and goes out next time. If WhatsApp was
       // linked and still would not take it three times in a row, it is set aside.
-      const n = (sendFails.get(composed.key) || 0) + 1;
-      if (n < 3) sendFails.set(composed.key, n);
-      else {
+      const n = composed.key && linkReady() ? (sendFails.get(composed.key) || 0) + 1 : 0;
+      if (n >= 3) {
         sendFails.delete(composed.key);
-        try { composed.setAside(`Could not be posted after ${n} tries: ${e.message}`); } catch (_) {}
+        settle(() => composed.setAside(`Could not be posted after ${n} tries: ${e.message}`));
+      } else {
+        if (n) sendFails.set(composed.key, n);
+        if (composed.putBack) settle(composed.putBack);
       }
+      settle(() => store.updateHistory(line, { ok: 0, error: e.message }));
     }
-    store.addHistory({ ...hist, ok: 0, error: e.message });
     health.consecutiveFailures++; health.lastError = e.message; health.lastErrorAt = Date.now();
     reportStatus('issueStatus');
-    console.error(`[status] Post failed: ${e.message} (${health.consecutiveFailures} in a row)`);
+    console.error(`[status] Post failed: ${(e.message + why).replace(/ '(?:[A-Za-z]:)?[\\/].*$/s, '')} (${health.consecutiveFailures} in a row)`);
     return { ok: false, error: e.message };
   }
 }
@@ -348,7 +383,11 @@ async function runSlot(slot, now) {
     || (!s().statusDryRun && !linkReady() ? 'WhatsApp was not connected' : null);
   if (hold) { waiting.set(slot.id, hold); return; }
   waiting.delete(slot.id);
+  // Changes nothing, and throws here if the database cannot be written: a post
+  // is refused then anyway, and no AI call should be paid for it every minute.
+  store.updateSlot(slot.id, {});
 
+  const advance = () => store.updateSlot(slot.id, { lastRunAt: now, nextRunAt: computeNextRun({ ...slot, last_run_at: now }, now) });
   let composed = null, err = null;
   try { composed = await compose(slot); }
   catch (e) { err = e; }
@@ -358,9 +397,10 @@ async function runSlot(slot, now) {
     // An empty source is quietly fine — an empty queue shouldn't cry wolf.
     console.log(`[status] Slot ${slot.id}: nothing to post (${slot.source} is empty)`);
   } else {
-    await postComposed(composed, { slotId: slot.id, source: slot.source });
+    await postComposed(composed, { slotId: slot.id, source: slot.source, advance });
+    return;
   }
-  store.updateSlot(slot.id, { lastRunAt: now, nextRunAt: computeNextRun({ ...slot, last_run_at: now }, now) });
+  advance();
 }
 
 /* ---------------- the loop ---------------- */
@@ -375,7 +415,7 @@ async function tick() {
     for (const slot of store.listSlots()) {
       try {
         if (!slot.enabled) { waiting.delete(slot.id); continue; }
-        if (!slot.next_run_at) { store.updateSlot(slot.id, { nextRunAt: computeNextRun(slot, now) }); continue; }
+        if (!slot.next_run_at || tooFarAhead(slot, now)) { store.updateSlot(slot.id, { nextRunAt: computeNextRun(slot, now) }); continue; }
         if (now < slot.next_run_at) continue;
         if (now - slot.next_run_at > catchup) {
           // Due while the PC was off, or held back until it was too late to
@@ -480,4 +520,4 @@ async function preview(input) {
   };
 }
 
-module.exports = { init, tick, summary, postNow, preview, computeNextRun, capBlocked, inQuietHours };
+module.exports = { init, tick, summary, postNow, preview, computeNextRun, tooFarAhead, capBlocked, inQuietHours };

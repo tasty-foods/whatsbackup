@@ -204,14 +204,15 @@ namespace Keyphone
             return items;
         }
 
-        // A message can disappear between listing and GET. Only that case returns null.
+        // A message can disappear between listing and GET, or the phone can fail to
+        // produce a single one. Only those cases return null.
         public async Task<byte[]> ReadAsync(string handle, CancellationToken token)
         {
             if (!ValidHandle(handle)) throw new ArgumentException("Invalid MAP message handle.", nameof(handle));
             // Attachment=off, Charset=UTF-8
             var reply = await GetAsync(Message, handle, new byte[] { 10,1,0, 20,1,1 }, false, token)
                 .ConfigureAwait(false);
-            if (reply.Code == NotFound) return null;
+            if (MissingText(reply.Code)) return null;
             if (reply.Body.Length == 0) throw InvalidPacket();
             return reply.Body.ToArray();
         }
@@ -223,6 +224,10 @@ namespace Keyphone
         {
             if (folder != "inbox" && folder != "sent") throw new ArgumentException("Choose inbox or sent.", nameof(folder));
         }
+
+        // Also Bad Request, Precondition Failed, Internal Server Error. An access
+        // denial or an unavailable service still ends the session.
+        private static bool MissingText(byte code) => code == NotFound || code == 0xc0 || code == 0xcc || code == 0xd0;
 
         // Bad Request, Not Acceptable, Not Implemented. Never retry access denials.
         private static bool UnsupportedMask(byte code) => code == 0xc0 || code == 0xc6 || code == 0xd1;
@@ -283,7 +288,7 @@ namespace Keyphone
             byte code = reader.ReadByte();
             int length = (reader.ReadByte() << 8) + reader.ReadByte() - 3;
             if (length < 0) throw InvalidPacket();
-            bool recoverable = (allowMissingMessage && code == NotFound) || (allowMaskFallback && UnsupportedMask(code))
+            bool recoverable = (allowMissingMessage && MissingText(code)) || (allowMaskFallback && UnsupportedMask(code))
                 || ((request[0] == 0x02 || request[0] == 0x82) && UploadRejected(code));
             if (code != 0xa0 && code != 0x90 && !recoverable)
                 throw new IOException("The phone rejected the message request (0x" + code.ToString("X2") + ").");

@@ -9,6 +9,7 @@
   const form = el('form'), id = el('id'), key = el('key');
   const visible = () => !document.hidden && !modal.classList.contains('hidden') && !pane.classList.contains('hidden');
   let saved, editing, timer, ticket = 0, busy = false;
+  let opened = false;   // the form was filled for this visit; hiding the window does not end it
   function notice(text) {
     el('error').textContent = text || '';
     el('error').hidden = !text;
@@ -72,18 +73,26 @@
       for (const control of form.elements) control.disabled = false;
       busy = false;
       if (visible()) timer = setTimeout(refresh, 1500);
+      else opened = false;   // the outcome was not drawn: start afresh on return
     }
   }
   form.onsubmit = event => { event.preventDefault(); if (editing) change('connect'); };
   el('edit').onclick = () => { notice(''); edit(!editing); if (editing) id.focus(); };
-  el('disconnect').onclick = () => change('disconnect');
+  el('disconnect').onclick = () => {
+    if (confirm('Disconnect ChatGPT access on this PC? The saved tunnel ID and key are removed. To connect again you would enter both again.')) change('disconnect');
+  };
   function visibility() {
     ticket++;
     clearTimeout(timer);
+    if (modal.classList.contains('hidden') || pane.classList.contains('hidden')) opened = false;
     if (visible()) {
-      tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      pane.parentElement.scrollTop = 0;
-      refresh(true);
+      const first = !opened;
+      opened = true;
+      if (first) {
+        tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        pane.parentElement.scrollTop = 0;
+      }
+      refresh(first);
     } else key.value = '';
   }
   const observer = new MutationObserver(visibility);

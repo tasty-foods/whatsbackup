@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.12.0
+- Version covered here: 2.13.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -30,7 +30,7 @@
 
 ## Find and reuse files
 
-- Search opens by default. Show original message in the file preview opens the exact saved WhatsApp message when available. Back returns to the previous screen. Typing searches filenames, captions, messages, saved descriptions, document text, voice transcripts, topics, chats, albums and people on the PC. Optional AI interprets multilingual requests and answers questions with numbered sources. Spoken requests need a speech provider.
+- Search opens by default. Picture results can be narrowed to Real photos or AI images; pictures made in ChatGPT or Gemini and most copies sent on in WhatsApp are recognised. Show original message in the file preview opens the exact saved WhatsApp message when available. Back returns to the previous screen. Typing searches filenames, captions, messages, saved descriptions, document text, voice transcripts, topics, chats, albums and people on the PC. Optional AI interprets multilingual requests and answers questions with numbered sources. Spoken requests need a speech provider.
 - Users can combine a search with a Google Photos or pCloud connection check. An available folder alone cannot confirm an upload. Users can also request a saved Library view or a supported settings change and confirm it before saving.
 - A pasted or chosen picture is compared locally. Text clues from nearby WhatsApp messages can also lead to unindexed attachments. With AI photo analysis enabled, visual search can send up to eight previews per batch, resized to fit within 512 × 512 pixels. Choose “Check more pictures” for another batch. Providers may charge for each request.
 - A logo can be cropped, isolated from a simple background, copied or saved as PNG. Trace SVG approximates flat colours. The original stays unchanged.

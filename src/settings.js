@@ -144,12 +144,17 @@ const DEFAULTS = {
 // install: that would show the first-run wizard on a configured machine, and
 // the next write() would merge the user's patch over defaults - wiping the
 // stored folders and the encrypted AI key.
-let lastGood = null;
+let lastGood = null, lastGoodAt = 0;   // and the date of the file it was read from
 // True while the file is there but neither it nor its backup can be read: the
 // values handed out are then defaults, not the owner's. Callers that would act
 // on them (the shell's login-item sync, the health report) ask unreadable().
 let unreadableNow = false;
 let reported = false;
+let restored = false;                  // a missing file was put back; said once in the log
+// What was restored but could not be written back (a full disk, say): answered
+// from memory, and written again only after a while.
+let unwritten = null, writeAgainAt = 0;
+const WRITE_AGAIN_MS = 15 * 1000;
 let setAside = false;
 // True when the last read failed because the file could not be opened (locked,
 // I/O error) rather than because it was damaged. Its contents may be perfectly
@@ -178,10 +183,86 @@ function parseFile(file) {
   } catch (_) { return null; }
 }
 
+const dateOf = (file) => { try { return fs.statSync(file).mtimeMs; } catch (_) { return 0; } };
+
+// The copies of this file and of the list of saved files (.bak) are asked for
+// when the file itself is lost. A copy that cannot be read then may only be in
+// use for a moment, so it is waited for and nothing is saved meanwhile. One
+// that still cannot be read after two minutes, or at a later start, is given
+// another name - never deleted - and things go on without it. A program that
+// holds it does not allow even that: then the waiting goes on.
+// The start of the waiting is noted beside the copy, because the shell and the
+// engine both read this file, and for the next start.
+const COPY_WAIT_MS = 2 * 60 * 1000, COPY_AGAIN_MS = 3000;
+const waiting = new Map();             // copy -> { since, again }
+const running = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+function setCopyAside(bak) {
+  const now = Date.now(), date = dateOf(bak);
+  let wait = waiting.get(bak);
+  if (!wait) {
+    let note = null;
+    try { note = JSON.parse(fs.readFileSync(bak + '.waiting', 'utf8')); } catch (_) {}
+    if (note && note.date === date && note.since > 0) wait = { since: note.pid !== process.pid && running(note.pid) ? note.since : 0 };
+    else {
+      wait = { since: now };
+      try { fs.writeFileSync(bak + '.waiting', JSON.stringify({ pid: process.pid, since: now, date })); } catch (_) {}
+      console.error('[backup copy] ' + bak + ' is needed and cannot be read right now - nothing is saved over it, and it is tried again');
+    }
+    waiting.set(bak, wait);
+  }
+  wait.again = now + COPY_AGAIN_MS;
+  if (wait.since > now) wait.since = now;                  // the clock was put back
+  if (now - wait.since < COPY_WAIT_MS) return '';
+  const aside = bak + '.unreadable-' + new Date(now).toISOString().replace(/[:.]/g, '-');
+  try { fs.renameSync(bak, aside); console.error('[backup copy] ' + bak + ' could not be read for a long time and was set aside as ' + aside); }
+  catch (e) { if (e.code !== 'ENOENT') return ''; }        // no longer there: the other process did it
+  copyDone(bak);
+  return aside;
+}
+function copyDone(bak) {
+  waiting.delete(bak);
+  try { fs.rmSync(bak + '.waiting', { force: true }); } catch (_) {}
+}
+// Whether the copy was refused a moment ago and still is: asked without the
+// patience of a real attempt, because captures and reads of the settings do.
+function copyRefused(bak) {
+  const left = (waiting.get(bak)?.again || 0) - Date.now();
+  if (left <= 0 || left > COPY_AGAIN_MS) return false;
+  try { fs.closeSync(fs.openSync(bak, 'r')); return false; } catch (e) { return e.code !== 'ENOENT'; }
+}
+// { value } of a copy, or { aside } once it has been set aside; an error while it is waited for.
+function readCopy(bak, readFile) {
+  if (copyRefused(bak)) throw new Error('The backup copy ' + bak + ' cannot be opened right now.');
+  try { const value = readFile(bak); copyDone(bak); return { value }; }
+  catch (e) { const aside = setCopyAside(bak); if (!aside) throw e; return { aside }; }
+}
+
+// Puts the settings back in place of a missing or damaged file. Those that
+// came from the copy may lack the last change, so they carry the time.
+function restore(held, fromCopy) {
+  if (!unwritten) unwritten = fromCopy ? { ...held, settingsRestoredAt: Date.now() } : held;
+  const values = unwritten;
+  if (Date.now() >= writeAgainAt) {
+    try { atomicWrite(values); unwritten = null; writeAgainAt = 0; }
+    catch (_) { writeAgainAt = Date.now() + WRITE_AGAIN_MS; }
+  }
+  return values;
+}
+
+// The settings cannot be told right now: what was read before is served, or
+// failing that, defaults that can't hijack a configured install into setup.
+// Nothing may be saved over what is there.
+function unopened() {
+  readFailed = true;
+  if (lastGood) return finish(lastGood, true);
+  unreadableNow = true;
+  return { ...DEFAULTS, setupComplete: true, consentAccepted: true };
+}
+
 function read() {
   let s = {};
   let existed = false;
-  let parsed;
+  let parsed, at = dateOf(FILE);       // asked for first: a file replaced meanwhile is newer than this
   try { parsed = parseFile(FILE); readFailed = false; }
   catch (_) {
     // Still locked after a few tries: serve the last good copy; failing that,
@@ -191,19 +272,39 @@ function read() {
     readFailed = true;
     return { ...DEFAULTS, setupComplete: true, consentAccepted: true };
   }
+  if (parsed) unwritten = null;
   if (parsed === undefined) {
-    // A genuinely missing file is a genuine first run.
+    // A missing file is a first run only when nothing was ever saved here. The
+    // copy beside it, or what this process read before, says otherwise.
+    let held = unwritten || lastGood, fromCopy = false;
+    // The other process may have saved changes since this one last read.
+    if (!unwritten && (!held || dateOf(BAK) > lastGoodAt)) {
+      let copy;
+      try { copy = readCopy(BAK, parseFile).value; } catch (_) { return unopened(); }
+      if (copy) { held = copy; fromCopy = true; }
+    }
     unreadableNow = false;
-    return { ...DEFAULTS };
+    if (!held) return { ...DEFAULTS };
+    // The other process may have put it back, or been replacing it, just now.
+    if (!unwritten) { pause(50); at = dateOf(FILE); try { parsed = parseFile(FILE); } catch (_) {} }
+    if (!parsed) {
+      if (!restored) console.error('[settings] settings.json was missing - using ' + (fromCopy ? 'the copy saved before the last change' : 'the settings read before'));
+      restored = true;
+      parsed = restore(held, fromCopy);
+      at = dateOf(unwritten ? BAK : FILE);
+    }
   }
   if (parsed === null) {
     // Damaged. The copy kept by the last good write takes its place.
     let backup = null;
-    try { backup = parseFile(BAK); } catch (_) {}
-    if (backup) {
-      console.error('[settings] settings.json could not be read - using the copy saved before the last change');
-      try { atomicWrite(backup); } catch (_) {}
-      parsed = backup;
+    if (!unwritten) {
+      try { backup = readCopy(BAK, parseFile).value; }
+      catch (_) { if (!lastGood || dateOf(BAK) > lastGoodAt) return unopened(); }
+    }
+    if (unwritten || backup) {
+      if (!unwritten) console.error('[settings] settings.json could not be read - using the copy saved before the last change');
+      parsed = restore(backup, true);
+      at = dateOf(unwritten ? BAK : FILE);
     } else {
       unreadableNow = true;
       if (!reported) { reported = true; console.error('[settings] settings.json could not be read and there is no usable backup - using defaults until settings are saved again'); }
@@ -214,6 +315,7 @@ function read() {
   s = parsed;
   existed = true;
   lastGood = s;
+  lastGoodAt = at;
   unreadableNow = false;
   return finish(s, existed);
 }
@@ -249,11 +351,12 @@ function atomicWrite(next) {
       fs.writeSync(fd, JSON.stringify(next, null, 2));
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
+    const date = dateOf(tmp);
     let current = null;
     try { current = parseFile(FILE); } catch (_) {}
     if (current) { try { fs.copyFileSync(FILE, BAK); } catch (_) {} }
     for (let attempt = 0; ; attempt++) {
-      try { fs.renameSync(tmp, FILE); break; }
+      try { fs.renameSync(tmp, FILE); return date; }
       catch (e) {
         // Windows refuses a rename while another process has the file open
         // for a moment (an antivirus scan, the other process reading it).
@@ -285,7 +388,8 @@ function write(patch) {
   if (Object.hasOwn(patch, 'cloudLayout')) next.cloudLayoutChosen = true;
   if (Object.hasOwn(patch, 'uiTheme')) next.uiThemeChosen = true;
   if (Object.hasOwn(patch, 'uiStartView')) next.uiStartViewChosen = true;
-  atomicWrite(next);
+  lastGoodAt = atomicWrite(next);
+  unwritten = null;
   lastGood = next;
   unreadableNow = false;
   return next;
@@ -293,4 +397,4 @@ function write(patch) {
 
 const unreadable = () => unreadableNow;
 
-module.exports = { read, write, unreadable, FILE, DEFAULTS };
+module.exports = { read, write, unreadable, readCopy, copyRefused, FILE, DEFAULTS };

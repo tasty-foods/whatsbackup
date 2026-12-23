@@ -18,7 +18,7 @@ function fixture(t) {
   function load() {
     const filename = path.resolve(__dirname, '../src/cleanup/index.js');
     const sandbox = { module: { exports: {} }, __filename: filename, __dirname: path.dirname(filename), process, console, Buffer, AbortController, setTimeout, clearTimeout, setImmediate,
-      require: name => name === '../config' ? cfg : name === '../paths' ? { APP_HOME: root, DATA_DIR: cfg.DATA_DIR } : name === '../store' ? store : name === '../ai/store' ? { getLabel: () => null, forget: (kind, id) => forgotten.push(kind + ':' + id) } : name === '../backup' ? { pathsFor: rec => [local(rec), cloud(rec)], cloudPathsFor: rec => [cloud(rec)] } : require(name) };
+      require: name => name === '../config' ? cfg : name === '../paths' ? { APP_HOME: root, DATA_DIR: cfg.DATA_DIR } : name === '../store' ? store : name === '../content/label-data' ? require('../src/content/label-data') : name === '../ai/store' ? { getLabel: () => null, forget: (kind, id) => forgotten.push(kind + ':' + id) } : name === '../backup' ? { pathsFor: rec => [local(rec), cloud(rec)], cloudPathsFor: rec => [cloud(rec)] } : require(name) };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox);
     return sandbox.module.exports;
   }

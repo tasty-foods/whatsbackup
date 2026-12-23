@@ -44,10 +44,13 @@ function compile(plan) {
     // A reference typed as "INV-4021" is also met, less surely, by its number
     // alone: the file may be called "Invoice 4021.pdf".
     const digits = exact ? words.flatMap((w) => w.split(' ').filter((part) => /^\d{4,}$/.test(part))).filter((d) => !words.includes(d)) : [];
-    if (digits.length) return { words, exact, whole: new RegExp('(?:^| )(?:' + alt(words) + ')(?= |$)'), prefix: new RegExp('(?:^| )(?:' + alt(digits) + ')(?= |$)') };
+    // Almost every passage has none of the words anywhere in it. Seeing that
+    // takes one plain look, before the slower tests for whole words.
+    const literal = [...words, ...digits].map(esc).join('|');
+    if (digits.length) return { words, exact, literal, anywhere: new RegExp(literal), whole: new RegExp('(?:^| )(?:' + alt(words) + ')(?= |$)'), prefix: new RegExp('(?:^| )(?:' + alt(digits) + ')(?= |$)') };
     const long = exact ? [] : words.filter(prefixable);
     return {
-      words, exact,
+      words, exact, literal, anywhere: new RegExp(literal),
       whole: new RegExp('(?:^| )(?:' + alt(words) + ')(?= |$)'),
       prefix: long.length ? new RegExp('(?:^| )(?:' + alt(long) + ')') : null,
     };
@@ -60,9 +63,10 @@ function compile(plan) {
   if (outShort.length) parts.push('(?:^| )(?:' + alt(outShort) + ')(?= |$)');
   // The single words of "price list", so each can be lit up in a snippet.
   const pieces = new Set(groups.flatMap((g) => g.words).filter((w) => w.includes(' ')).flatMap((w) => w.split(' ')).filter((w) => w.length >= 3));
-  return { groups, n: groups.length, exclude: parts.length ? new RegExp(parts.join('|')) : null, pieces, docType: groups.findIndex((g) => g.docType) };
+  return { groups, n: groups.length, anywhere: groups.length > 1 ? new RegExp(groups.map((g) => g.literal).join('|')) : null,
+    exclude: parts.length ? new RegExp(parts.join('|')) : null, pieces, docType: groups.findIndex((g) => g.docType) };
 }
-const strengthOf = (g, text) => (g.whole.test(text) ? 1 : g.prefix && g.prefix.test(text) ? 0.6 : 0);
+const strengthOf = (g, text) => (!g.anywhere.test(text) ? 0 : g.whole.test(text) ? 1 : g.prefix && g.prefix.test(text) ? 0.6 : 0);
 const lexScore = (coverage, together, strength, field = 1) => coverage * coverage * (0.5 + 0.3 * together * field + 0.2 * strength);
 
 // How well a set of passages answers the plan. `free` is a group that is
@@ -74,6 +78,7 @@ function scorePassages(passages, m, free = -1) {
   for (const p of passages) {
     const text = p.normalized;
     if (m.exclude && m.exclude.test(text)) return null;
+    if (m.anywhere && !m.anywhere.test(text)) continue;
     let hits = 0, sum = 0;
     for (let g = 0; g < m.n; g++) {
       const s = strengthOf(m.groups[g], text);
@@ -133,29 +138,22 @@ function snippet(text, m, { length = 240 } = {}) {
 }
 
 /* ---------------- people and chats ---------------- */
-// Everything about the chats and the AI's side tables that a search reads,
-// kept until either changes.
-let side = null;
-function sideTables() {
-  const ai = require('../ai/store'), messages = require('../messages');
-  let revision = '';
-  try { revision = String(ai.revision()); } catch (_) { revision = ''; }
-  const chats = messages.listChats();
-  if (side && side.revision === revision && side.chats === chats) return side;
-  const safe = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
-  const chatRows = chats.map((c) => ({ chatId: c.chatId, name: c.chatName || '', normalized: normalize(c.chatName), lastTs: c.lastTs, count: c.cnt }));
-  const byId = new Map(chatRows.map((c) => [c.chatId, c]));
+const safe = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
+function readSummaries(ai) {
   const summaries = new Map();
   for (const row of safe(() => ai.labelsOfKinds(['chat']), [])) {
     summaries.set(row.refId, { summary: String((row.label && row.label.summary) || ''), normalized: normalize(ai.labelText(row.label)) });
   }
-  const topics = safe(() => ai.allTopics(), []).map((t) => ({
-    topic: t,
-    passages: [
-      { text: t.title, normalized: normalize(t.title), evidence: 'Topic' },
-      { text: [t.summary, t.decisions.length ? 'Decided: ' + t.decisions.join('; ') : ''].filter(Boolean).join(' '), normalized: normalize([t.summary, t.decisions.join(' '), t.keywords.join(' '), t.people.join(' ')].join(' ')), evidence: 'Topic summary' },
-    ],
-  }));
+  return summaries;
+}
+const readTopics = (ai) => safe(() => ai.allTopics(), []).map((t) => ({
+  topic: t,
+  passages: [
+    { text: t.title, normalized: normalize(t.title), evidence: 'Topic' },
+    { text: [t.summary, t.decisions.length ? 'Decided: ' + t.decisions.join('; ') : ''].filter(Boolean).join(' '), normalized: normalize([t.summary, t.decisions.join(' '), t.keywords.join(' '), t.people.join(' ')].join(' ')), evidence: 'Topic summary' },
+  ],
+}));
+function readGroups(ai) {
   const groups = [];
   for (const [kind, label] of [['media', 'Album'], ['chat', 'Project'], ['topic', 'Theme']]) {
     for (const g of safe(() => ai.listGroups(kind), [])) {
@@ -165,12 +163,46 @@ function sideTables() {
         passages: [{ text: g.name, normalized: normalize(names.join(' ')), evidence: label }, { text: g.description || '', normalized: normalize(g.description), evidence: label }].filter((p) => p.normalized) });
     }
   }
+  return groups;
+}
+function readDocTypes(ai) {
   const docTypes = new Map();
   for (const [key, fields] of safe(() => ai.labelFields(['document'], ['doc_type']), new Map())) {
     if (fields && fields.doc_type) docTypes.set(String(key).slice(String(key).indexOf('\n') + 1), String(fields.doc_type));
   }
-  side = { revision, chats, chatRows, byId, summaries, topics, groups, docTypes, names: new Map() };
+  return docTypes;
+}
+
+// Everything about the chats and the AI's side tables that a search reads.
+// Each part is kept until what it was made from has changed.
+let side = null;
+function sideTables() {
+  const ai = require('../ai/store'), messages = require('../messages');
+  const old = side, chats = messages.listChats();          // the same list until messages were written
+  // The AI's counters know what this program wrote; SQLite tells when another one did.
+  const others = safe(() => messages.handle().prepare('PRAGMA data_version').get().data_version, 0);
+  const rev = (name, ...args) => others + '/' + safe(() => (typeof ai[name] === 'function' ? ai[name](...args) : ai.revision()), '');
+  // Topics of a chat that was emptied are taken out without the counters moving.
+  const revs = [rev('kindRevision', ['chat']), rev('topicsRevision') + '/' + safe(() => ai.topicCount(), 0), rev('groupsRevision'), rev('kindRevision', ['document'])];
+  const kept = (i) => !!old && old.revs[i] === revs[i];
+  if (old && old.chats === chats && revs.every((r, i) => kept(i))) return old;
+  const names = old ? old.names : new Map();
+  const chatRows = old && old.chats === chats ? old.chatRows
+    : chats.map((c) => ({ chatId: c.chatId, name: c.chatName || '', normalized: normalizedName(names, c.chatName), lastTs: c.lastTs, count: c.cnt }));
+  side = {
+    revs, chats, names, chatRows,
+    byId: old && old.chatRows === chatRows ? old.byId : new Map(chatRows.map((c) => [c.chatId, c])),
+    summaries: kept(0) ? old.summaries : readSummaries(ai),
+    topics: kept(1) ? old.topics : readTopics(ai),
+    groups: kept(2) ? old.groups : readGroups(ai),
+    docTypes: kept(3) ? old.docTypes : readDocTypes(ai),
+  };
   return side;
+}
+function normalizedName(names, name) {
+  let n = names.get(name);
+  if (n === undefined) { n = normalize(name); names.set(name, n); }
+  return n;
 }
 const forget = () => { side = null; };
 
@@ -182,7 +214,10 @@ function nameTest(person) {
   const tests = words.map((w) => new RegExp('(?:^| )' + (HEBREW.test(w) ? PARTICLE : '') + esc(w) + (w.length < 3 ? '(?= |$)' : '')));
   return (normalizedName) => tests.every((t) => t.test(normalizedName));
 }
-function isChat(name) {
+// `whole`: a chat called by this very word, first of its name: "jan" is
+// "Jan de Vries", and neither "Janssen" nor "Jan 2025 trip".
+function isChat(name, whole = false) {
+  if (whole) return sideTables().chatRows.some((c) => c.normalized.startsWith(name) && /^(?: \D|$)/.test(c.normalized.slice(name.length)));
   const test = nameTest(name);
   return !!test && sideTables().chatRows.some((c) => test(c.normalized));
 }
@@ -207,11 +242,7 @@ async function mediaHits(plan, m, ctx) {
   const tables = sideTables();
   const wantTypes = plan.kinds.length ? plan.kinds.filter((k) => MEDIA_TYPES.includes(k)) : MEDIA_TYPES;
   if (!wantTypes.length) return [];
-  const nameOf = (chat) => {
-    let n = tables.names.get(chat);
-    if (n === undefined) { n = normalize(chat); tables.names.set(chat, n); }
-    return n;
-  };
+  const nameOf = (chat) => normalizedName(tables.names, chat);
   const passes = (rec) => {
     if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id)) return false;
     if (plan.from && rec.ts < plan.from) return false;
@@ -557,7 +588,7 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
     ...(logo ? [] : [topicHits(effective, m, ctx), chatHits(effective, m, ctx), albumHits(effective, m), contactHits(effective, m, ctx)]),
   ];
   const byKey = new Map();
-  for (const hit of lists.flat()) byKey.set(hit.key, { sem: 0, ...hit });
+  for (const list of lists) for (const hit of list) { hit.sem = 0; byKey.set(hit.key, hit); }
   for (const hit of vectorHits(vectors, effective, ctx)) {
     const known = byKey.get(hit.key);
     if (known) known.sem = Math.max(known.sem, hit.sem);
@@ -579,7 +610,7 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
   }
   if (!logo && m.n >= 2 && strict.filter((h) => !h.aside).length < 6) {
     const more = messageHits(effective, m, ctx, { loose: true });
-    for (const hit of more) if (!byKey.has(hit.key)) { byKey.set(hit.key, { sem: 0, ...hit }); all.push(byKey.get(hit.key)); }
+    for (const hit of more) if (!byKey.has(hit.key)) { hit.sem = 0; byKey.set(hit.key, hit); all.push(hit); }
     const partial = all.filter((h) => !h.partial && !full(h) && h.coverage >= 0.5);
     if (partial.length) { loose = true; for (const h of partial) h.partial = true; strict = strict.concat(partial); }
   }
@@ -598,8 +629,8 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
     if (list.length < cap) list.push(h);
   }
   const unread = ctx.unread.reverse().flat();
-  return { groups, counts, ranked: strict.slice(0, 400), total: strict.length, loose, matcher: m, person: ctxPerson, plan: effective, tables: sideTables(),
+  return { groups, counts, images: strict.filter((h) => h.type === 'image'), ranked: strict.slice(0, 400), total: strict.length, loose, matcher: m, person: ctxPerson, plan: effective, tables: sideTables(),
     coverage: { ...ctx.coverage, remaining: unread.length, nextOffset: 0 }, unread };
 }
 
-module.exports = { run, compile, scorePassages, snippet, ftsExpression, resolvePerson, isChat, vectorHits, typeOfKind, forget, tables: sideTables, LIMITS, MEDIA_TYPES };
+module.exports = { run, compile, scorePassages, snippet, ftsExpression, resolvePerson, isChat, vectorHits, typeOfKind, forget, tables: sideTables, LIMITS, EXPANDED, MEDIA_TYPES };

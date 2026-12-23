@@ -12,7 +12,9 @@ test('aifeat-11 / perf-04: a label write re-reads one file, a repeated AI search
   const loadAi = () => { const c = { module: { exports: {} }, require: (n) => (n === 'crypto' ? require('node:crypto') : { handle: () => db }), console, Buffer, setTimeout }; vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/ai/store.js'), 'utf8'), c); return c.module.exports; };
   const real = loadAi();
   let reads = 0;
-  const ai = new Proxy(real, { get: (o, k) => (k === 'getLabel' ? (...a) => { reads++; return o.getLabel(...a); } : o[k]) });
+  const helpers = require('../src/content/label-data');
+  const labelReader = (ai) => { const read = helpers.labelReader(ai); return (...a) => { reads++; return read(...a); }; };
+  const ai = real;
   const records = [
     { id: 'a', kind: 'image', chat: 'Kitchen', filename: 'a.jpg' },
     { id: 'b', kind: 'image', chat: 'Kitchen', filename: 'b.jpg' },
@@ -23,6 +25,7 @@ test('aifeat-11 / perf-04: a label write re-reads one file, a repeated AI search
   const mods = {
     '../store': { listRecords: () => records, catalogRevision: () => 's:1' },
     '../ai/store': ai,
+    './label-data': { ...helpers, labelReader },
     '../../public/content-names': require('../public/content-names'),
     '../ai': { searchCompletion: async (req) => { calls++; return req.schemaName === 'search_concepts' ? { json: { groups: [['cupboard']], exclude: [] } } : { json: { matches: [{ id: 'a', reason: 'it is a cupboard' }] } }; } },
   };

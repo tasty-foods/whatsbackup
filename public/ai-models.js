@@ -195,6 +195,8 @@
     const wasProvider = candidate().provider; applyValues(saved);
     if (wasProvider !== saved.provider) $('set-aiProvider').dispatchEvent(new Event('change', { bubbles: true }));
     applyValues(saved); providerChanged(saved);
+    // These now show what is saved, so there is nothing left to save or discard.
+    root.clearDirty?.(['aiProvider', 'aiModel', 'aiOpenaiModelMode', 'aiBaseUrl', 'aiOpenaiApiMode', 'aiOpenaiReasoningEffort']);
   }
   function testStarted(value = candidate()) { const current = { ...candidate(), ...value }; validation.start(current); feedback = ''; feedbackState = ''; if (mount()) renderValidation(); return normalize(current); }
   function testFinished(value) {
@@ -229,6 +231,6 @@
     } catch (error) { if (ticket === routingSequence && error.name !== 'AbortError') { $('ai-model-auto-routes').replaceChildren(); $('ai-model-auto-status').textContent = 'Availability will be checked when work starts. The summary could not be loaded.'; } }
     finally { if (ticket === routingSequence) $('ai-model-auto-refresh').disabled = false; }
   }
-  root.AiModels = { mount, providerChanged, setSaved, candidate, canSave: () => validation.canSave(candidate()), testStarted, testFinished, invalidateTests, refresh, refreshAutoSummary, keepCurrent };
+  root.AiModels = { mount, providerChanged, setSaved, saved: validation.saved, candidate, canSave: () => validation.canSave(candidate()), testStarted, testFinished, invalidateTests, refresh, refreshAutoSummary, keepCurrent };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 })(typeof window !== 'undefined' ? window : null);

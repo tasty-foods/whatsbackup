@@ -7,7 +7,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const auth = require('./picker-auth');
 const lock = require('./lock');
-const { hashFile, mediaType } = require('./download');
+const { hashFile } = require('./download');
 const { idleDeadline } = require('../gmail/idle-deadline');
 const API = 'https://photospicker.googleapis.com/v1';
 const MAX_ITEMS = 2000, MAX_BYTES = 2 * 1024 * 1024 * 1024;

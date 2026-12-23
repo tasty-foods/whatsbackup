@@ -455,6 +455,8 @@ function libraryEmptyState() {
         : { text: 'Connect a source', attrs: 'data-source-action="connection"' }]);
   }
   if (F.favorite && !allItems.some(item => window.Workspace?.isFavorite(item.id))) {
+    if (window.Workspace?.loadFailed?.()) return emptyStateHtml('Could not load your favourites', 'The app did not answer. Try again in a moment.',
+      [{ text: 'Try again', attrs: 'data-library-action="favourites"' }], { error: true });
     return emptyStateHtml('No favourites yet', 'Select the star on a file to keep it here.',
       [{ text: 'Browse the Library', attrs: 'data-library-action="browse"' }]);
   }
@@ -473,6 +475,7 @@ function libraryEmptyState() {
 els.empty.addEventListener('click', event => {
   const action = event.target.closest('[data-library-action]')?.dataset.libraryAction;
   if (!action) return;
+  if (action === 'favourites') { event.target.disabled = true; window.Workspace.load(); return; }
   if (action === 'retry') window.ContentSearch.query(els.search.value);
   else if (action === 'clear-query') clearOne('q');
   else if (action === 'clear-backup') clearOne('backup');
@@ -634,6 +637,7 @@ function showCurrent(resumePage) {
       <div class="filename">${escapeHtml(libraryTitle(r))}</div>`;
   }
   el.onerror = () => {
+    if (!el.isConnected) return;   // the viewer has moved on
     els.lbStage.innerHTML = `<div class="lb-unavailable">⚠ This ${escapeHtml(r.kind)} can't be loaded right now.` +
       (r.kind === 'video' ? '<br><span>If it’s stored in a cloud folder, the drive may be offline.</span>' : '') + '</div>';
   };
@@ -1281,7 +1285,7 @@ const Cleanup = (function () {
             + "<input type=" + q("checkbox") + " " + (picked.has(it.id) ? "checked" : "") + ">"
             + thumb(it)
             + "<span class=" + q("cl-meta") + ">" + escapeHtml((it.chat || "").slice(0, 26)) + "<i>" + mb(it.bytes) + "</i></span>"
-            + (it.keep ? "<span class=" + q("cl-keep") + " title=" + q("the one that is kept") + ">keeping <img src=" + q(it.keep.serve || "") + " alt=" + q("") + "></span>" : "")
+            + (it.keep ? "<span class=" + q("cl-keep") + " title=" + q("the one that is kept") + ">keeping " + (['image','sticker'].includes(it.kind) ? "<img loading=" + q("lazy") + " decoding=" + q("async") + " src=" + q("/api/thumbnail/" + encodeURIComponent(it.keep.id)) + " alt=" + q("") + ">" : "<span aria-hidden=" + q("true") + ">&#9654;</span>") + "</span>" : "")
             + "</label>").join("")
         + "</div>";
       groupsEl.appendChild(sec);
@@ -1486,6 +1490,7 @@ function startSourceCards() { SourceCards.forEach(c => c.start()); fillSourceWhe
 // hold something that has not been saved, so that closing the dialog (the X,
 // a click outside, Esc, Ctrl+K) cannot drop it without a word.
 const settingsDirty = new Set();
+const settingsTouched = new Set();   // changed on screen since the settings were last asked for
 let closePrompt = false;       // the footer is asking: save, or discard?
 let startupLoaded = null;      // 'Start with Windows' as the form was last filled
 let restartWanted = false;     // something saved is waiting for capture to restart
@@ -1524,6 +1529,10 @@ function showDirty() {
   discardBtn.classList.toggle('hidden', !(dirty && closePrompt));
   clearTimeout(savedFlash);
   restStatus();
+}
+function markDirty(...keys) {
+  keys.forEach((k) => settingsDirty.add(k));
+  showDirty();
 }
 function clearDirty(keys) {
   if (!settingsDirty.size) return;
@@ -1582,11 +1591,14 @@ function flashSaved(text, failed = false) {
   if (!failed) savedFlash = setTimeout(restStatus, 3500);
 }
 const RESTART_TEXT = 'Saved. This is used after capture restarts.';
+// The menus that wait for Save, and what AiModels.saved() calls them.
+const AI_MENUS = { aiProvider: 'provider', aiOpenaiModelMode: 'modelMode', aiOpenaiApiMode: 'apiMode', aiOpenaiReasoningEffort: 'effort' };
 S.modal.addEventListener('input', (e) => {
   const el = e.target;
   if (!el || !el.id || !el.id.startsWith('set-') || el.tagName === 'SELECT') return;
   const key = el.id.slice(4);
   const type = FIELDS[key];
+  if (type) settingsTouched.add(key);
   if ((type === 'text' || type === 'lines' || type === 'int' || type === 'money') && !settingsDirty.has(key)) { settingsDirty.add(key); showDirty(); }
 });
 S.modal.addEventListener('change', async (e) => {
@@ -1597,7 +1609,14 @@ S.modal.addEventListener('change', async (e) => {
   const key = Object.keys(FIELD_IDS).find((k) => FIELD_IDS[k] === el.id) || (el.id.startsWith('set-') ? el.id.slice(4) : '');
   const type = FIELDS[key];
   if (!type) return;
-  if (type === 'text' || type === 'lines') return;
+  settingsTouched.add(key);
+  if (type === 'text' || type === 'lines') {
+    // A menu that waits for Save, such as the AI provider. AI strength saves itself.
+    if (el.tagName !== 'SELECT' || key === 'aiOpenaiStrength') return;
+    const saved = window.AiModels?.saved();
+    if (saved && saved[AI_MENUS[key]] === el.value) clearDirty([key]); else markDirty(key);
+    return;
+  }
   const v = readField(key, type);
   if (v === undefined) return;
   try {
@@ -1632,7 +1651,7 @@ S.tabs.addEventListener('click', (e) => {
   if (b.dataset.t === 'connection') startSourceCards();
   else SourceCards.forEach(c => c.stop());
   if (b.dataset.t === 'storage') loadStorage();
-  if (b.dataset.t === 'ai') { AI.loadSettingsTab(); if (typeof Chain !== 'undefined') Chain.refresh(); }
+  if (b.dataset.t === 'ai') { AI.loadSettingsTab(); if (typeof Chain !== 'undefined') Chain.refresh(true); }
 });
 
 const fmtBytes = (n) => {
@@ -1647,14 +1666,18 @@ const fmtBytes = (n) => {
 // exactly that: capture switched off and the folders blank.
 let settingsLoaded = false;
 async function loadSettings() {
+  settingsTouched.clear();
+  // What is changed while this loads stays: the answer may be older than the change.
+  const mine = (key) => settingsDirty.has(key) || settingsTouched.has(key);
   try {
     const d = await requestJson('/api/settings');
-    for (const [key, type] of Object.entries(FIELDS)) writeField(key, type, d.settings[key]);
+    for (const [key, type] of Object.entries(FIELDS)) if (!mine(key)) writeField(key, type, d.settings[key]);
     settingsLoaded = true;
     $('settings-load-error')?.remove();
     if (S.saveStatus.textContent === 'Could not load settings') S.saveStatus.textContent = '';
     window.AiModels?.setSaved({ provider: d.settings.aiProvider, model: d.settings.aiModel, modelMode: d.settings.aiOpenaiModelMode || 'manual', baseUrl: d.settings.aiBaseUrl, apiMode: d.settings.aiOpenaiApiMode || 'auto', effort: d.settings.aiOpenaiReasoningEffort || 'auto' });
-    if (window.Workspace) window.Workspace.applyPreferences(d.settings);
+    if (window.Workspace) window.Workspace.applyPreferences(Object.fromEntries(Object.entries(d.settings).filter(([key]) => !mine(key))));
+    noteSettingsRestored(d.settings.settingsRestoredAt);
     S.limit.value = d.settings.backfillLimit;
 
     // A folder saved but not yet in use: capture reads folders when it starts.
@@ -1687,16 +1710,17 @@ async function loadSettings() {
     if (bridge && typeof bridge.getStartup === 'function') {
       try { const r = await bridge.getStartup(); if (r && typeof r.enabled === 'boolean') startup = r.enabled; } catch (_) {}
     }
-    writeField('startWithWindows', 'bool', startup);
-    startupLoaded = startup;
-    if (appInfo) appInfo.startWithWindows = startup;
+    if (!mine('startWithWindows')) {
+      writeField('startWithWindows', 'bool', startup);
+      startupLoaded = startup;
+      if (appInfo) appInfo.startWithWindows = startup;
+    }
     if (bridge && !appInfo) appInfo = await bridge.info();
     if (appInfo) {
       S.version.textContent = `Version ${appInfo.version}${appInfo.packaged ? '' : ' (running from source)'}`;
     } else {
       S.version.textContent = 'Running in a browser — bridge features are in the app window.';
     }
-    settingsDirty.clear();
     showDirty();
   } catch (e) {
     S.saveStatus.textContent = 'Could not load settings';
@@ -1822,7 +1846,11 @@ $('btn-open-logs').addEventListener('click', async () => {
   bridge.openPath(info.paths.logs);
 });
 $('btn-copy-diag').addEventListener('click', async () => {
-  if (bridge) { await bridge.copyDiagnostics(); S.restartNote.textContent = 'Diagnostic report copied to the clipboard — paste it into an email.'; }
+  if (!bridge) return;
+  try {
+    await bridge.copyDiagnostics();
+    S.restartNote.textContent = 'Diagnostic report copied to the clipboard — paste it into an email.';
+  } catch (e) { S.restartNote.textContent = 'The diagnostic report could not be made. Open the logs folder instead.'; }
 });
 // Also offered beside Save when a saved change only applies after a restart.
 async function restartCapture() {
@@ -1983,11 +2011,26 @@ S.btnExport.addEventListener('click', async () => {
 const healthBanner = $('health-banner');
 let healthDismissed = false;    // 'Capture may be broken', until downloads work again
 let storageDismissed = false;   // 'New files cannot be saved', until saving works again
-let healthShowing = '';         // which of the two the banner holds
+let listDismissed = '';         // what was said about the list of saved files, until it is whole again
+let healthShowing = '';         // which of these the banner holds
 $('health-dismiss').addEventListener('click', () => {
-  if (healthShowing === 'storage') storageDismissed = true; else healthDismissed = true;
+  if (healthShowing === 'storage') storageDismissed = true;
+  else if (healthShowing === 'list') listDismissed = $('health-text').textContent;
+  else if (healthShowing === 'restored') {
+    restoredSeen = restoredAt;
+    try { localStorage.setItem(RESTORED_KEY, String(restoredAt)); } catch (_) {}
+  } else healthDismissed = true;
   healthBanner.classList.add('hidden');
 });
+// settings.json was unusable and its backup copy took over, which may miss the
+// last change. Said for a week, until it is dismissed.
+const RESTORED_KEY = 'wb-settings-restored-seen';
+let restoredAt = 0, restoredSeen = 0;
+try { restoredSeen = Number(localStorage.getItem(RESTORED_KEY)) || 0; } catch (_) {}
+function noteSettingsRestored(at) {
+  restoredAt = Number(at) || 0;
+  if (lastStateSeen) updateConn(lastStateSeen);
+}
 $('health-update').addEventListener('click', () => { if (bridge) bridge.checkUpdates(); });
 
 // The media folder is full, gone or refusing writes: new files are being lost.
@@ -2024,16 +2067,28 @@ function updateConn(s) {
   // Each problem re-arms its own Dismiss once it has gone away.
   if (!storageFailing) storageDismissed = false;
   if (h.ok) healthDismissed = false;
+  const list = s.listProblem;
+  if (!list) listDismissed = '';
   const update = $('health-update');
   if (storageFailing && !storageDismissed) {
     setHealthText(storageLine(h));
     if (update) update.classList.add('hidden');      // an update does not free disk space
     healthShowing = 'storage';
     healthBanner.classList.remove('hidden');
+  } else if (list && list.text !== listDismissed && (list.unreadable || h.ok || healthDismissed)) {
+    setHealthText(list.text);
+    if (update) update.classList.add('hidden');
+    healthShowing = 'list';
+    healthBanner.classList.remove('hidden');
   } else if (!h.ok && !storageFailing && !healthDismissed) {
     setHealthText(`Capture may be broken - ${h.consecutiveFailures} downloads failed in a row. WhatsApp may have changed something.`);
     if (update) update.classList.remove('hidden');
     healthShowing = 'downloads';
+    healthBanner.classList.remove('hidden');
+  } else if (restoredAt > restoredSeen && Date.now() - restoredAt < 7 * 86400000) {
+    setHealthText('Your settings were restored from the backup copy. Check the last thing you changed.');
+    if (update) update.classList.add('hidden');
+    healthShowing = 'restored';
     healthBanner.classList.remove('hidden');
   } else {
     healthBanner.classList.add('hidden');
@@ -2391,7 +2446,7 @@ function openSingleMedia(serve, kind) {
     el.innerHTML = `<div class="fileicon big">${KIND_ICON[kind] || '📎'}</div>
       <div class="filename">${escapeHtml(decodeURIComponent((serve || '').split('/').pop() || ''))}</div>`;
   }
-  el.onerror = () => { els.lbStage.innerHTML = '<div class="lb-unavailable">⚠ Media unavailable.</div>'; };
+  el.onerror = () => { if (el.isConnected) els.lbStage.innerHTML = '<div class="lb-unavailable">⚠ Media unavailable.</div>'; };
   els.lbStage.appendChild(el);
   els.lbMeta.innerHTML = `<a href="${serve}" download>⭳ Download</a>`;
   els.lbPrev.style.visibility = 'hidden';
@@ -2441,6 +2496,7 @@ function setView(v) {
   V.media.classList.toggle('hidden', v !== 'media');
   V.convo.classList.toggle('hidden', v !== 'convo');
   if (from === 'convo' && v !== 'convo') Convo.leave();
+  if (from === 'search' && v !== 'search') window.Find?.leave();
   if (v === 'keyphone' || from === 'keyphone') window.KeyphoneView?.setActive(v === 'keyphone');
   if (v === 'media') fillViewport();
   if (v === 'convo') Convo.enter();
@@ -2556,9 +2612,12 @@ const Convo = (function () {
     $('thread-topics').classList.add('hidden');
   }
   function leave(keepSms = false) {
+    phone.clear(keepSms);
+    // Only texts and names from a phone are released here. Without them the
+    // list and the search stay, also a search that is still under way.
+    if (!phone.hasData()) return;
     ++listRequest;
     clearTimeout(searchT2);
-    phone.clear(keepSms);
     if (!window.desktop?.keyphone || channel === 'whatsapp') return;
     if (activeChat?.sms) closeThread();
     lastChats = [];
@@ -2570,6 +2629,7 @@ const Convo = (function () {
   }
   function changeChannel(next) {
     const id = activeChat?.chatId;
+    clearTimeout(searchT2);
     leave(channel !== 'whatsapp' && next !== 'whatsapp');
     closeThread();
     chatsEl.replaceChildren();
@@ -2659,13 +2719,15 @@ const Convo = (function () {
   let lastChats = [];
   const projectOf = (id) => (typeof AI !== 'undefined' && AI.chatLabelFor(id)) || null;
 
+  let chipsDrawn = '';
   function renderProjectChips() {
     const row = document.getElementById('convo-projects');
     if (!row) return;
     const groups = (typeof AI !== 'undefined' && AI.chatGroups()) || [];
-    if (channel === 'sms' || !groups.length) { row.innerHTML = ''; return; }
+    if (channel === 'sms' || !groups.length) { row.innerHTML = chipsDrawn = ''; return; }
     const chip = (id, label) => '<button class="chip' + (project === id ? ' active' : '') + '" data-project="' + escapeHtml(id) + '">' + escapeHtml(label) + '</button>';
-    row.innerHTML = chip('', 'All') + groups.map((g) => chip(g.id, (g.emoji ? g.emoji + ' ' : '') + g.name)).join('');
+    const html = chip('', 'All') + groups.map((g) => chip(g.id, (g.emoji ? g.emoji + ' ' : '') + g.name)).join('');
+    if (html !== chipsDrawn) row.innerHTML = chipsDrawn = html;
   }
   const chipsRow = document.getElementById('convo-projects');
   if (chipsRow) chipsRow.addEventListener('click', (e) => {
@@ -2709,7 +2771,6 @@ const Convo = (function () {
     lastChats = chats;
     renderProjectChips();
     if (!chats.length) return renderStart(stateFails ? null : lastStateSeen?.status);
-    chatsEl.innerHTML = '';
     let list = chats.slice();
     if (project) list = list.filter((c) => { const p = projectOf(c.chatId); return p && p.groupId === project; });
     const hasProjects = list.some((c) => projectOf(c.chatId) && projectOf(c.chatId).groupName);
@@ -2727,6 +2788,7 @@ const Convo = (function () {
     }
     if (!list.length) { chatsEl.innerHTML = emptyStateHtml('No conversations in this project yet', 'Choose All to see every chat.', [], { extra: 'convo-empty' }); return; }
     let lastProject = null;
+    const rows = [];
     for (const c of list) {
       if (grouped) {
         const p = projectOf(c.chatId);
@@ -2736,7 +2798,7 @@ const Convo = (function () {
           const h = document.createElement('div');
           h.className = 'projecthead';
           h.textContent = ((p && p.groupEmoji) ? p.groupEmoji + ' ' : '') + name;
-          chatsEl.appendChild(h);
+          rows.push(h);
         }
       }
       const el = document.createElement('div');
@@ -2750,8 +2812,16 @@ const Convo = (function () {
       el.addEventListener('click', () => openChat(c));
       el.tabIndex = 0; el.setAttribute('role', 'button');
       el.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); el.click(); } });
-      chatsEl.appendChild(el);
+      rows.push(el);
     }
+    // The list is read again every few seconds. Rows that would look the same
+    // stay, so the keyboard focus and the place in the list are not lost.
+    const old = [...chatsEl.children];
+    if (old.length === rows.length && rows.every((row, i) => row.className === old[i].className && row.dataset.chat === old[i].dataset.chat && row.innerHTML === old[i].innerHTML)) return;
+    const focused = chatsEl.contains(document.activeElement) && document.activeElement.dataset.chat, top = chatsEl.scrollTop;
+    chatsEl.replaceChildren(...rows);
+    chatsEl.scrollTop = top;
+    if (focused) rows.find(row => row.dataset.chat === focused)?.focus({ preventScroll: true });
   }
 
   // null when the app could not answer, so a failure is not shown as an empty chat.
@@ -3009,14 +3079,16 @@ const Convo = (function () {
       if (m.sms) b.dataset.delivery = m.delivery || '';
       let media = '';
       const mediaId = m.mediaId || m.id;
-      if (m.mediaServe && m.mediaKind === 'image') media = `<div class="b-media"><img loading="lazy" src="/api/thumbnail/${encodeURIComponent(mediaId)}" data-full="${escapeHtml(m.mediaServe)}"></div>`;
-      else if (m.mediaServe && m.mediaKind === 'video') media = `<div class="b-mediatag">▶ video</div>`;
+      const openTag = (what, text) => `<button type="button" class="b-open b-mediatag" aria-label="Open ${what}">${text}</button>`;
+      if (m.mediaServe && m.mediaKind === 'image') media = `<button type="button" class="b-open b-media" aria-label="Open photo"><img loading="lazy" src="/api/thumbnail/${encodeURIComponent(mediaId)}" alt="" data-full="${escapeHtml(m.mediaServe)}"></button>`;
+      else if (m.mediaServe && m.mediaKind === 'video') media = openTag('video', '▶ video');
       else if (m.mediaServe && (m.mediaKind === 'voice' || m.mediaKind === 'audio')) {
         b.dataset.recording = mediaId;
         media = `<button type="button" class="b-mediatag b-recording"><span aria-hidden="true">▶</span>${m.mediaKind === 'voice' ? 'Voice note' : 'Audio'}<span class="b-source" hidden>· Yiddish Tools</span></button>`;
       }
-      else if (m.mediaServe && m.mediaKind === 'document') media = `<div class="b-mediatag">📄 document</div>`;
+      else if (m.mediaServe && m.mediaKind === 'document') media = openTag('document', '📄 document');
       else if (m.mediaKind === 'image' || m.mediaKind === 'video') media = `<div class="b-mediatag">[${m.mediaKind} — not saved]</div>`;
+      else if (m.mediaServe && m.type && m.type !== 'chat') media = openTag(m.mediaKind === 'sticker' ? 'sticker' : 'file', prettyType(m.type));
       else if (m.type && m.type !== 'chat') media = `<div class="b-mediatag">${prettyType(m.type)}</div>`;
       // What the AI heard in a voice note, or read in a document, right under it.
       const lab = (m.mediaServe && typeof AI !== 'undefined') ? AI.labelFor(mediaId) : null;
@@ -3424,13 +3496,15 @@ const AI = (function () {
     try {
       const d = await (await fetch('/api/settings')).json();
       const s = d.settings || {};
-      if (s.aiProvider) sel.value = s.aiProvider;
-      if (s.aiModel) $$('set-aiModel').value = s.aiModel;
-      if (s.aiBaseUrl) $$('set-aiBaseUrl').value = s.aiBaseUrl;
-      $$('set-aiOpenaiApiMode').value = s.aiOpenaiApiMode || 'auto';
-      $$('set-aiOpenaiModelMode').value = s.aiOpenaiModelMode || 'manual';
+      // What was changed here and not saved yet stays as it is.
+      const fill = (key, value) => { if (!settingsDirty.has(key)) $$('set-' + key).value = value; };
+      if (s.aiProvider) fill('aiProvider', s.aiProvider);
+      if (s.aiModel) fill('aiModel', s.aiModel);
+      if (s.aiBaseUrl) fill('aiBaseUrl', s.aiBaseUrl);
+      fill('aiOpenaiApiMode', s.aiOpenaiApiMode || 'auto');
+      fill('aiOpenaiModelMode', s.aiOpenaiModelMode || 'manual');
       if ($$('set-aiOpenaiStrength')) $$('set-aiOpenaiStrength').value = s.aiOpenaiStrength || 'balanced';
-      $$('set-aiOpenaiReasoningEffort').value = s.aiOpenaiReasoningEffort || 'auto';
+      fill('aiOpenaiReasoningEffort', s.aiOpenaiReasoningEffort || 'auto');
       window.AiModels?.setSaved({ provider: s.aiProvider, model: s.aiModel, modelMode: s.aiOpenaiModelMode || 'manual', baseUrl: s.aiBaseUrl, apiMode: s.aiOpenaiApiMode || 'auto', effort: s.aiOpenaiReasoningEffort || 'auto' });
       if (s.aiMode) $$('set-aiMode').value = s.aiMode;
       $$('set-aiEnabled').checked = !!s.aiEnabled;
@@ -3439,7 +3513,7 @@ const AI = (function () {
       $$('set-aiAnalyseChats').checked = s.aiAnalyseChats !== false;
       for (const k of ['aiTopics', 'aiEmbeddings', 'aiFinals']) { const el = $$('set-' + k); if (el) el.checked = s[k] !== false; }
       const ta = $$('set-aiTranscribeAudio'); if (ta) ta.checked = !!s.aiTranscribeAudio;
-      $$('set-aiMonthlyBudget').value = s.aiMonthlyBudget != null ? s.aiMonthlyBudget : 5;
+      fill('aiMonthlyBudget', s.aiMonthlyBudget != null ? s.aiMonthlyBudget : 5);
       aiTabLoaded = !!sel && !!sel.value;
     } catch (e) {}
     onProviderChange();
@@ -3566,8 +3640,11 @@ const AI = (function () {
   function onProviderChange(event) {
     const p = preset();
     if (event?.type === 'change') {
-      $$('set-aiBaseUrl').value = p.baseUrl || '';
-      $$('set-aiModel').value = p.defaultModel || '';
+      const saved = window.AiModels?.saved(), back = !!p.id && saved?.provider === p.id;
+      $$('set-aiBaseUrl').value = (back && saved.baseUrl) || p.baseUrl || '';
+      $$('set-aiModel').value = (back && saved.model) || p.defaultModel || '';
+      if (back) clearDirty(['aiProvider', 'aiModel', 'aiBaseUrl']);   // as it was saved
+      else markDirty('aiProvider', 'aiModel', 'aiBaseUrl');
     }
     $$('ai-key-hint').textContent = p.keyHint || '';
     $$('ai-key-row').style.display = p.keyRequired === false && p.local ? 'none' : '';
@@ -3838,7 +3915,7 @@ const AI = (function () {
   // house rule the next time the groups are worked out.
   function albumPicker(r) {
     const cur = (state.labels.get(r.id) || {}).groupId || '';
-    return `<span class="m-album"><label>Album</label><select id="lb-album">
+    return `<span class="m-album"><label for="lb-album">Album</label><select id="lb-album">
       <option value="">— not in an album —</option>
       ${state.groups.map((g) => `<option value="${g.id}"${g.id === cur ? ' selected' : ''}>${escapeHtml((g.emoji ? g.emoji + ' ' : '') + g.name)}</option>`).join('')}
     </select></span>`;
@@ -3922,6 +3999,7 @@ const Reels = (() => {
 
   let items = [];
   let current = -1;
+  let opener = null;         // gets the focus back on close
   let muted = true;          // browsers refuse an unmuted autoplay; the button opts back in
   // The slide a deliberate step is gliding to. The track scrolls smoothly, and
   // the positions it passes on the way used to switch back to the video being
@@ -4061,7 +4139,10 @@ const Reels = (() => {
       track.appendChild(slide);
     }
 
+    if (root.classList.contains('hidden')) opener = document.activeElement;
     root.classList.remove('hidden');
+    // On the feed itself, not on a button: Space is there to pause.
+    root.focus({ preventScroll: true });
 
     const start = Math.max(0, Math.min(startIndex || 0, items.length - 1));
     aimAt(start);
@@ -4072,6 +4153,13 @@ const Reels = (() => {
   function close() {
     for (let k = 0; k < items.length; k++) unmount(k);
     root.classList.add('hidden');
+    // One frame later: until then the page behind cannot take the focus.
+    const back = opener;
+    opener = null;
+    requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (back?.isConnected && !back.closest('[inert]') && (focused === document.body || root.contains(focused))) back.focus({ preventScroll: true });
+    });
     track.innerHTML = '';
     items = [];
     current = -1;
@@ -4131,11 +4219,13 @@ const Reels = (() => {
 
   document.getElementById('reels-close').addEventListener('click', close);
   document.getElementById('reels-back').addEventListener('click', close);
-  muteBtn.addEventListener('click', toggleMute);
+  // After a mouse click Space goes on pausing; from the keyboard the button keeps the focus.
+  muteBtn.addEventListener('click', (e) => { toggleMute(); if (e.detail) root.focus({ preventScroll: true }); });
 
   document.addEventListener('keydown', (e) => {
     if (root.classList.contains('hidden')) return;
     if (e.key === 'Escape') { close(); return; }
+    if (e.key === ' ' && e.target.closest('button')) return;   // that button does its own work
     // A held key repeats: one step per press, the same as one wheel gesture.
     if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'j') { e.preventDefault(); if (!e.repeat) go(1); }
     if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'k') { e.preventDefault(); if (!e.repeat) go(-1); }
@@ -4442,7 +4532,7 @@ function syncLine(s) {
     el.textContent = 'Last import: ' + (imported
       ? imported + ' (' + new Date(s.backfill.lastImportAt).toLocaleString() + ')'
       : 'never')
-      + (gaps ? ' · ' + gaps + (gaps === 1 ? ' chat has' : ' chats have') + ' older gaps - run Import history' : '');
+      + (gaps ? ' · ' + gaps + (gaps === 1 ? ' chat has' : ' chats have') + ' missing messages or files - run Import history' : '');
   }
   // Live capture is the one people mean by "is it working right now".
   return saved ? ' · saved ' + saved : '';
@@ -4607,6 +4697,7 @@ const StatusView = (function () {
     nsSource: $$id('ns-source'), nsAlbum: $$id('ns-album'), nsAdd: $$id('ns-add'),
     queue: $$id('st-queue'), queueCount: $$id('st-queue-count'),
     history: $$id('st-history'),
+    note: $$id('st-note'), slotNote: $$id('ns-note'), consentNote: $$id('st-consent-note'),
   };
   if (!els2.main) return { enter() {} };
 
@@ -4615,6 +4706,30 @@ const StatusView = (function () {
 
   const jpost = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then((r) => r.json());
   const saveSetting = (patch) => jpost('/api/settings', patch);
+  // The same, but a refusal or an error reply is an error here too.
+  const send = (url, body) => requestJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  // What the app said, or that it said nothing.
+  const reason = (e) => (e.name === 'Error' ? e.message : 'The app did not answer. Try again in a moment.');
+  function showNote(el, text) {
+    el.textContent = text || '';
+    el.classList.toggle('hidden', !text);
+  }
+  // The line under the switches. One about a failed refresh has a Try again,
+  // and goes away by itself when a later refresh works.
+  let refreshNote = false;
+  function studioNote(text, retry) {
+    refreshNote = !!retry;
+    showNote(els2.note, text);
+    if (!text) return;
+    const line = document.createElement('span');
+    line.textContent = text;
+    els2.note.replaceChildren(line);
+    if (!retry) return;
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'btn small'; button.style.marginLeft = '8px'; button.textContent = 'Try again';
+    button.addEventListener('click', retry);
+    els2.note.append(button);
+  }
 
   /* ---- header pills ---- */
   function renderSummary() {
@@ -4641,7 +4756,7 @@ const StatusView = (function () {
 
   async function loadLimits() {
     let s = null;
-    try { s = (await (await fetch("/api/settings")).json()).settings; } catch (e) { return; }
+    try { s = (await requestJson("/api/settings")).settings; } catch (e) { return; }
     for (const k of LIMITS) {
       const el = document.getElementById("set-" + k);
       // The 30-second refresh used to put the saved text back while it was being typed.
@@ -4713,6 +4828,12 @@ const StatusView = (function () {
     if (s.kind === 'weekly') return `${DAYS[s.weekday ?? 1]} ${s.at}`;
     return `daily ${s.at}`;
   }
+  // A switch that was not saved goes back: nothing here may look on when it is off.
+  async function changeSlot(url, body, undo) {
+    try { await send(url, body); showNote(els2.slotNote, ''); }
+    catch (e) { if (undo) undo(); showNote(els2.slotNote, 'The schedule was not changed. ' + reason(e)); }
+    refresh();
+  }
   function renderSlots() {
     const slots = (sum && sum.slots) || [];
     els2.slots.innerHTML = slots.length ? '' : '<p class="muted small">No schedule yet — add one below. Until then, only “Post now” posts.</p>';
@@ -4725,14 +4846,11 @@ const StatusView = (function () {
         <span class="src">${escapeHtml(SRC[s.source] || String(s.source || ''))}${albumNote}</span>
         <span class="next">${s.enabled && s.next_run_at ? new Date(s.next_run_at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : ''}</span>
         <button title="Remove" aria-label="Remove ${escapeHtml(slotWhen(s))} schedule">✕</button>`;
-      row.querySelector('input').addEventListener('change', async (e) => {
-        await jpost('/api/status/slots', { ...s, enabled: e.target.checked, config: s.config });
-        refresh();
+      row.querySelector('input').addEventListener('change', (e) => {
+        const box = e.target, want = box.checked;
+        return changeSlot('/api/status/slots', { ...s, enabled: want, config: s.config }, () => { box.checked = !want; });
       });
-      row.querySelector('button').addEventListener('click', async () => {
-        await jpost('/api/status/slots/delete', { id: s.id });
-        refresh();
-      });
+      row.querySelector('button').addEventListener('click', () => changeSlot('/api/status/slots/delete', { id: s.id }));
       els2.slots.appendChild(row);
     }
   }
@@ -4752,7 +4870,15 @@ const StatusView = (function () {
         : '<option value="">no albums yet — run sorting first</option>';
     }
   });
+  let adding = false;
   els2.nsAdd.addEventListener('click', async () => {
+    if (adding) return;
+    adding = els2.nsAdd.disabled = true;
+    try { await addSlot(); }
+    catch (e) { showNote(els2.slotNote, 'Nothing was added. ' + reason(e)); }
+    finally { adding = els2.nsAdd.disabled = false; }
+  });
+  async function addSlot() {
     const kind = els2.nsKind.value;
     const source = els2.nsSource.value;
     const config = {};
@@ -4766,20 +4892,26 @@ const StatusView = (function () {
       config.albumId = els2.nsAlbum.value;
       const opt = els2.nsAlbum.selectedOptions[0];
       config.albumName = opt ? opt.textContent : '';
-      if (!config.albumId) return;
+      if (!config.albumId) { showNote(els2.slotNote, 'Choose an album first.'); return; }
     }
-    await jpost('/api/status/slots', {
+    await send('/api/status/slots', {
       kind, at: els2.nsAt.value || '09:00',
       weekday: kind === 'weekly' ? parseInt(els2.nsWeekday.value, 10) : null,
       everyHours: kind === 'interval' ? parseInt(els2.nsEvery.value, 10) || 6 : null,
       source, config,
     });
+    showNote(els2.slotNote, '');
     refresh();
-  });
+  }
 
   /* ---- queue ---- */
+  // Answers false when it could not be read. The rows already on screen stay.
+  let queueRead = false, historyRead = false;
   async function renderQueue() {
-    const q = await (await fetch('/api/status/queue')).json();
+    let q;
+    try { q = await requestJson('/api/status/queue'); }
+    catch (e) { if (!queueRead) showLoadError(els2.queue, 'the queue', renderQueue); return false; }
+    queueRead = true;
     const setAside = q.filter((i) => i.failed_at).length, waiting = q.length - setAside;
     els2.queueCount.textContent = q.length ? `· ${waiting} waiting${setAside ? `, ${setAside} set aside` : ''}` : '';
     els2.queue.innerHTML = q.length ? '' : '<p class="muted small">Empty. “Add to queue” above, or queue any photo from its lightbox.</p>';
@@ -4794,22 +4926,27 @@ const StatusView = (function () {
         : `${escapeHtml(String(item.type))}: ${escapeHtml(String(item.body).split(/[\\/]/).pop())}`;
       row.innerHTML = `<span class="what">${what}${item.failed_at ? ` <span class="bad-text small">- set aside: ${escapeHtml(item.fail_reason || 'it could not be posted')}. Queue it again to retry.</span>` : ''}</span><button title="Remove" aria-label="Remove from queue">✕</button>`;
       row.querySelector('button').addEventListener('click', async () => {
-        await jpost('/api/status/queue/delete', { id: item.id });
+        try { await send('/api/status/queue/delete', { id: item.id }); studioNote(''); }
+        catch (e) { studioNote('That item was not removed from the queue. ' + reason(e)); }
         renderQueue();
       });
       els2.queue.appendChild(row);
     }
+    return true;
   }
 
   /* ---- history ---- */
   async function renderHistory() {
-    const h = await (await fetch('/api/status/history')).json();
+    let h;
+    try { h = await requestJson('/api/status/history'); }
+    catch (e) { if (!historyRead) showLoadError(els2.history, 'the history', renderHistory); return false; }
+    historyRead = true;
     els2.history.innerHTML = h.length ? '' : '<p class="muted small">Nothing yet. The first post — real or dry-run — lands here.</p>';
     for (const row of h) {
       const el = document.createElement('div');
       el.className = 'st-hitem';
       const tag = row.ok ? (row.dry ? '<span class="tag dry">dry run</span>' : '<span class="tag ok">posted</span>') : '<span class="tag fail">failed</span>';
-      const thumb = row.card_file ? `<img loading="lazy" src="/media/status/${encodeURIComponent(row.card_file)}">` : '';
+      const thumb = row.card_file ? `<img loading="lazy" alt="" src="/media/status/${encodeURIComponent(row.card_file)}">` : '';
       const line = row.type === 'skip' || row.type === 'error'
         ? escapeHtml(row.error || '')
         : escapeHtml(row.body ? String(row.body).split(/[\\/]/).pop().slice(0, 80) : (row.type || ''));
@@ -4817,6 +4954,7 @@ const StatusView = (function () {
         <div class="when">${new Date(row.at).toLocaleString()} · ${escapeHtml(row.source || '')}</div></div>${tag}`;
       els2.history.appendChild(el);
     }
+    return true;
   }
 
   /* ---- compose actions ---- */
@@ -4883,43 +5021,67 @@ const StatusView = (function () {
       els2.aiNote.textContent = 'Could not save that switch. Try again in a moment.';
     }
   });
+  // Each draft costs AI budget: one at a time. The text box is read-only until
+  // the draft is here, so that it cannot replace words typed in the meantime.
+  let writing = false;
   els2.aiWrite.addEventListener('click', async () => {
+    if (writing) return;
     const prompt = els2.aiPrompt.value.trim();
     if (!prompt) { els2.aiNote.textContent = 'Give it instructions first.'; return; }
+    if (els2.text.value.trim() && !confirm('Replace the text you are writing with a new draft?')) return;
+    writing = els2.aiWrite.disabled = els2.text.readOnly = true;
     els2.aiNote.textContent = 'Writing…';
-    await saveSetting({ statusAiPrompt: prompt, statusAiChatAware: els2.chatAware.checked });
-    const r = await jpost('/api/status/preview', { source: 'ai', config: { prompt, template } });
-    if (r.error) { els2.aiNote.textContent = r.error; return; }
-    els2.text.value = r.text || '';
-    els2.aiNote.textContent = 'Draft ready — edit it, then Post now or queue it.';
+    try {
+      await send('/api/settings', { statusAiPrompt: prompt, statusAiChatAware: els2.chatAware.checked });
+      const r = await send('/api/status/preview', { source: 'ai', config: { prompt, template } });
+      if (r.error) throw new Error(r.error);
+      els2.text.value = r.text || '';
+      els2.aiNote.textContent = 'Draft ready — edit it, then Post now or queue it.';
+    } catch (e) { els2.aiNote.textContent = 'No draft was written. ' + reason(e); }
+    finally { writing = els2.aiWrite.disabled = els2.text.readOnly = false; }
   });
 
   /* ---- toggles ---- */
+  async function saveSwitch(box, key) {
+    const want = box.checked;
+    try { await send('/api/settings', { [key]: want }); studioNote(''); }
+    catch (e) { box.checked = !want; studioNote('That switch was not saved. ' + reason(e)); }
+    refresh();
+  }
   els2.dryrun.addEventListener('change', async () => {
     if (!els2.dryrun.checked && !confirm('Go live?\n\nScheduled and manual posts will really be published to your status from now on.')) {
       els2.dryrun.checked = true;
       return;
     }
-    await saveSetting({ statusDryRun: els2.dryrun.checked });
-    refresh();
+    await saveSwitch(els2.dryrun, 'statusDryRun');
   });
-  els2.paused.addEventListener('change', async () => {
-    await saveSetting({ statusPaused: els2.paused.checked });
-    refresh();
-  });
+  els2.paused.addEventListener('change', () => saveSwitch(els2.paused, 'statusPaused'));
 
   /* ---- consent gate ---- */
   els2.consentCheck.addEventListener('change', () => { els2.consentGo.disabled = !els2.consentCheck.checked; });
   els2.consentGo.addEventListener('click', async () => {
-    await saveSetting({ statusConsent: true, statusEnabled: true });
+    els2.consentGo.disabled = true;
+    try { await send('/api/settings', { statusConsent: true, statusEnabled: true }); }
+    catch (e) { showNote(els2.consentNote, 'Your choice was not saved. ' + reason(e)); return; }
+    finally { els2.consentGo.disabled = false; }
+    showNote(els2.consentNote, '');
     enter();
   });
 
   /* ---- entry ---- */
   let savedPrompt = '';
+  let refreshes = 0;
+  // A refresh that failed leaves the last good answer on screen and says so.
   async function refresh() {
-    try { sum = await (await fetch('/api/status/summary')).json(); } catch (e) { return; }
-    renderSummary(); renderSlots(); renderQueue(); renderHistory();
+    const turn = ++refreshes;
+    let next = null;
+    try { next = await requestJson('/api/status/summary'); } catch (e) { /* reported below */ }
+    if (turn !== refreshes) return;
+    if (next) { sum = next; renderSummary(); renderSlots(); }
+    const read = await Promise.all([!!next, renderQueue(), renderHistory()]);
+    if (turn !== refreshes) return;
+    if (read.includes(false)) { if (refreshNote || els2.note.classList.contains('hidden')) studioNote('Could not refresh Status Studio. What you see may be out of date.', refresh); }
+    else if (refreshNote) studioNote('');
   }
   // Where a failed first read is reported: neither the consent step nor the
   // studio is shown then, since either would be a guess.
@@ -4931,14 +5093,19 @@ const StatusView = (function () {
   }
   async function enter() {
     let consent = false;
-    try { consent = !!(await requestJson('/api/status/summary')).consent; }
-    catch (e) {
+    try {
+      const first = await requestJson('/api/status/summary');
+      consent = !!first.consent;
+      if (consent) { sum = first; renderSummary(); renderSlots(); }
+    } catch (e) {
       els2.consent.classList.add('hidden');
       els2.main.classList.add('hidden');
       showLoadError(loadErrorBox(true), 'Status Studio', enter);
       return;
     }
     loadErrorBox(false);
+    studioNote('');
+    showNote(els2.slotNote, '');
     els2.consent.classList.toggle('hidden', consent);
     els2.main.classList.toggle('hidden', !consent);
     if (consent) {
@@ -4990,6 +5157,8 @@ const Chain = (function () {
     if (who === 'openai' && (m.includes('/') || (m.includes(':') && !/^ft:[A-Za-z0-9_.:-]+$/.test(m)))) return 'Use the exact OpenAI model ID, without an OpenRouter provider prefix.';
     return '';
   }
+  let keyBoxes = [];
+  let drawn = false;                    // the chain has been on screen: a later failure leaves it there
   const lastProbe = {};                 // provider -> { ok, text } from "Test every provider"
   async function testAll(btn, out) {
     btn.disabled = true; out.textContent = 'Testing each provider with its own key…';
@@ -5025,16 +5194,42 @@ const Chain = (function () {
     el.className = 'ck-msg' + (bad ? ' bad' : ' good');
   }
 
-  async function refresh() {
+  // Read the settings, change them and save. A change that was not saved is
+  // taken back on screen, with the reason next to it.
+  async function change(patch, note, undo) {
+    try {
+      const s = await requestJson('/api/settings');
+      await requestJson('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch(s.settings)) });
+    } catch (e) {
+      if (undo) undo();
+      note('Not saved. ' + (e.name === 'Error' ? e.message : 'The app did not answer. Try again in a moment.'));
+      return;
+    }
+    note('');
+    await refresh();
+  }
+  const chainNote = (text) => {
+    const el = document.getElementById('chain-test-status');
+    // A success takes away an earlier "Not saved", not the result of a test.
+    if (el && (text || /^Not saved/.test(el.textContent))) el.textContent = text;
+  };
+
+  // Keys that are being typed stay in their boxes, except when the tab is opened anew.
+  async function refresh(anew) {
     let st = null;
-    try { st = await (await fetch('/api/ai/status')).json(); } catch (e) { return; }
+    try { st = await requestJson('/api/ai/status'); }
+    catch (e) { if (!drawn) showLoadError(list, 'the fallback chain', () => refresh()); return; }
+    drawn = true;
     if (!presets.length) {
-      try { presets = (await (await fetch('/api/ai/presets')).json()).presets || []; } catch (e) {}
+      try { presets = (await requestJson('/api/ai/presets')).presets || []; } catch (e) {}
     }
     const chain = st.chain || [];
     const box = document.getElementById('set-aiChainEnabled');
     if (box) box.checked = !!st.chainEnabled;
 
+    const typed = new Map(anew === true ? [] : keyBoxes.map((el) => [el.dataset.provider, el.value]));
+    const typing = keyBoxes.includes(document.activeElement) ? document.activeElement.dataset.provider : null;
+    keyBoxes = [];
     list.innerHTML = chain.length ? '' : '<p class="muted small">Just the service above. Add a spare so organising carries on when it runs out.</p>';
     chain.forEach((c, i) => {
       const row = document.createElement('div');
@@ -5067,17 +5262,14 @@ const Chain = (function () {
         }
         const foreign = foreignModelFor(c.provider, mi.value.trim());
         if (foreign) { mi.value = c.model || ''; say(row, foreign, true); return; }
-        const s = await (await fetch('/api/settings')).json();
-        const models = { ...(s.settings.aiChainModels || {}) };
-        models[c.provider] = mi.value.trim();
-        await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aiChainModels: models }) });
-        refresh();
+        const model = mi.value.trim();
+        await change((s) => ({ aiChainModels: { ...(s.aiChainModels || {}), [c.provider]: model } }), (text) => say(row, text, true), () => { mi.value = c.model || ''; });
       });
-      if (!first) row.querySelector('button.drop').addEventListener('click', async () => {
-        const s = await (await fetch('/api/settings')).json();
-        const next = (s.settings.aiChain || []).filter((x) => x !== c.provider);
-        await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aiChain: next }) });
-        refresh();
+      const drop = row.querySelector('button.drop');
+      if (!first) drop.addEventListener('click', async () => {
+        drop.disabled = true;
+        await change((s) => ({ aiChain: (s.aiChain || []).filter((x) => x !== c.provider) }), (text) => say(row, text, true));
+        drop.disabled = false;
       });
       list.appendChild(row);
       const spares = (c.models || []).filter((m) => m.model !== c.model);
@@ -5106,18 +5298,22 @@ const Chain = (function () {
           <button class="btn small ck-save">Save key</button>
           <span class="ck-msg"></span>`;
         const input = kr.querySelector('input');
+        input.dataset.provider = c.provider;
+        input.value = typed.get(c.provider) || '';
+        keyBoxes.push(input);
         const save = async () => {
           const v = input.value.trim();
           if (!v) return;
           if (!bridge) { say(kr, 'Keys can only be saved in the app itself.', true); return; }
-          const r = await bridge.setAiKey(v, c.provider);
-          input.value = '';
-          if (r && r.ok) { say(kr, 'Saved, encrypted with your Windows account.'); refresh(); }
-          else say(kr, (r && r.message) || 'Could not save the key', true);
+          let r = null;
+          try { r = await bridge.setAiKey(v, c.provider); } catch (e) { /* reported below */ }
+          if (r && r.ok) { input.value = ''; say(kr, 'Saved, encrypted with your Windows account.'); await refresh(); }
+          else say(kr, (r && r.message) || 'The key was not saved. Try again in a moment.', true);
         };
         kr.querySelector('.ck-save').addEventListener('click', save);
         input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
         list.appendChild(kr);
+        if (typing === c.provider) input.focus({ preventScroll: true });
       }
     });
 
@@ -5126,7 +5322,8 @@ const Chain = (function () {
     const offer = presets.filter((p) => !inChain.has(p.id) && p.id !== 'demo');
     pick.innerHTML = offer.length
       ? offer.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label || p.id)}</option>`).join('')
-      : '<option value="">every provider is already in the chain</option>';
+      : '<option value="">' + (presets.length ? 'every provider is already in the chain' : 'the list could not be loaded') + '</option>';
+    if (add) add.textContent = presets.length ? 'Add to chain' : 'Try again';
   }
 
   const testBtn = document.getElementById('btn-chain-test');
@@ -5134,18 +5331,21 @@ const Chain = (function () {
 
   if (add) add.addEventListener('click', async () => {
     const who = pick.value;
-    if (!who) return;
-    const s = await (await fetch('/api/settings')).json();
-    const next = [...(s.settings.aiChain || [])];
-    if (!next.includes(who)) next.push(who);
-    await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aiChain: next, aiChainEnabled: true }) });
-    refresh();
+    if (!who && presets.length) return;
+    add.disabled = true;
+    if (!who) { await refresh(); add.disabled = false; return; }
+    await change((s) => {
+      const next = [...(s.aiChain || [])];
+      if (!next.includes(who)) next.push(who);
+      return { aiChain: next, aiChainEnabled: true };
+    }, chainNote);
+    add.disabled = false;
   });
 
   const box = document.getElementById('set-aiChainEnabled');
   if (box) box.addEventListener('change', async () => {
-    await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ aiChainEnabled: box.checked }) });
-    refresh();
+    const want = box.checked;
+    await change(() => ({ aiChainEnabled: want }), chainNote, () => { box.checked = !want; });
   });
 
   return { refresh };
@@ -5642,9 +5842,13 @@ const Finals = (function () {
     return !on;
   }
 
-  const thumb = (m) => m.kind === 'image' || m.kind === 'sticker'
-    ? `<img class="th" loading="lazy" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">`
-    : `<div class="th file" data-open="${escapeHtml(m.id)}">${m.kind === 'video' ? '▶' : KIND_ICON[m.kind] || '📄'}</div>`;
+  const thumb = (m) => {
+    const kind = m.kind === 'image' ? 'photo' : m.kind === 'video' ? 'video' : (KIND_LABEL[m.kind] || 'file').toLowerCase();
+    const name = m.docName || String(m.caption || '').slice(0, 80) || kind + ' from ' + new Date(m.ts).toLocaleDateString();
+    return `<button type="button" class="th-open" data-open="${escapeHtml(m.id)}" aria-label="Open ${escapeHtml(name)}">${m.kind === 'image' || m.kind === 'sticker'
+      ? `<img class="th" loading="lazy" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="">`
+      : `<span class="th file">${m.kind === 'video' ? '▶' : KIND_ICON[m.kind] || '📄'}</span>`}</button>`;
+  };
 
   function setCard(s) {
     const el = document.createElement('section');
@@ -5680,7 +5884,7 @@ const Finals = (function () {
         const r = allItems.find((x) => x.id === m.id);
         const el = document.createElement('div');
         el.className = 'fn-mark';
-        el.innerHTML = `${r && (r.kind === 'image' || r.kind === 'sticker') ? `<img loading="lazy" src="/api/thumbnail/${encodeURIComponent(m.id)}" alt="" data-open="${escapeHtml(m.id)}">` : `<div class="th file" data-open="${escapeHtml(m.id)}">${r ? (r.kind === 'video' ? '▶' : KIND_ICON[r.kind] || '📄') : '📄'}</div>`}
+        el.innerHTML = `${r ? thumb(r) : '<div class="th file">📄</div>'}
           <div class="body"><div>${r ? escapeHtml(r.chat) + ' · ' + new Date(r.ts).toLocaleDateString() + (r.docName ? ' · ' + escapeHtml(r.docName) : '') : escapeHtml(m.id)}</div><div class="p">${escapeHtml(m.localPath || '')}${m.cloudPath ? '<br>' + escapeHtml(m.cloudPath) : ''}</div></div>
           <button class="btn small" data-show="${escapeHtml(m.localPath || '')}">📁 Show</button>
           <button class="btn small ghost" data-keep="${escapeHtml(m.id)}">Un-keep</button>`;

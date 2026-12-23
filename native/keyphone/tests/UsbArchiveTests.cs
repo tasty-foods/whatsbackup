@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -44,14 +45,14 @@ namespace Keyphone
             {
                 var archive = new UsbArchive(home);
                 bool Save(byte[] bytes, string leaf = name, long? size = null, string from = "DCIM",
-                    Action callback = null, CancellationToken token = default)
+                    Action callback = null, CancellationToken token = default, Func<DateTime?> date = null)
                 {
                     int opens = 0;
                     bool added = archive.SaveAsync(new[] { "Phone", from, leaf }, size ?? bytes.Length, _ =>
                     {
                         opens++;
                         return Task.FromResult<Stream>(new PhoneStream(bytes, callback));
-                    }, token).GetAwaiter().GetResult();
+                    }, token, date).GetAwaiter().GetResult();
                     Check(opens == 1, "source was reopened");
                     return added;
                 }
@@ -84,6 +85,21 @@ namespace Keyphone
                     !Save(second, prefix + "1.pdf", from: deep), "long paths are stable");
                 Check(Save(Array.Empty<byte>(), "empty.txt") && !Save(Array.Empty<byte>(), "empty.txt"),
                     "genuine empty file");
+                // A photo keeps the date the phone reports, and never fails over it.
+                var taken = new DateTime(2021, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+                Check(Save(first, "dated.jpg", date: () => taken) &&
+                    File.GetLastWriteTimeUtc(Path.Combine(folder, "dated.jpg")) == taken, "phone date");
+                Check(!Save(first, "dated.jpg", date: () => { throw new Exception("asked for the date of an unchanged file"); }), "unchanged dated photo");
+                Check(Save(second, "dated.jpg", date: () => taken.AddDays(1)) && !Save(first, "dated.jpg") && !Save(second, "dated.jpg") &&
+                    File.GetLastWriteTimeUtc(Path.Combine(folder, "dated.jpg")) == taken, "changed dated photo");
+                int undated = 0;
+                foreach (Func<DateTime?> bad in new Func<DateTime?>[] { () => null, () => DateTime.MinValue, () => DateTime.MaxValue,
+                    () => new DateTime(1980, 1, 1, 0, 0, 0, DateTimeKind.Utc), () => DateTime.UtcNow.AddDays(3), () => { throw new COMException(); } })
+                {
+                    string leaf = "undated" + ++undated + ".jpg";
+                    Check(Save(first, leaf, date: bad) && Math.Abs((File.GetLastWriteTimeUtc(Path.Combine(folder, leaf)) - DateTime.UtcNow)
+                        .TotalMinutes) < 5, "implausible date " + undated);
+                }
                 foreach (string leaf in new[] { "CON.txt", "AUX .doc", "LPT²", "foo:stream", "trailing.",
                     "bad?.doc", "direction\u202e.png", "shortcut.lnk", "shortcut.url", "desktop.ini" })
                     Check(Save(first, leaf), "Windows-incompatible name");

@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const directory = require('../public/phone-directory');
 const threads = require('../public/phone-threads');
 const contacts = require('../public/contact-list');
+const { setAside } = require('./contact-books');
 
 // Keep account identities and copy previews inside the desktop app. A renderer
 // can select existing preview rows, never submit arbitrary values for upload.
@@ -12,22 +13,37 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
   const preference = path.join(home, 'contact-primary.bin');
   const fail = display => Object.assign(new Error(display), { display });
   let pending, busy = false, timer, scanning;
+  // null when the saved choice cannot be opened. That counts as no choice.
+  function readPreference() {
+    try { return fs.existsSync(preference) ? safeStorage.decryptString(fs.readFileSync(preference)) : ''; }
+    catch { return null; }
+  }
   function savePreference(id) {
     if (!safeStorage.isEncryptionAvailable()) throw fail('Windows secure storage is unavailable.');
     const temp = preference + '.tmp';
-    fs.writeFileSync(temp, safeStorage.encryptString(id), { mode: 0o600 });
+    fs.writeFileSync(temp, safeStorage.encryptString(id), { mode: 0o600, flush: true });
+    if (readPreference() === null) setAside(preference);
     fs.renameSync(temp, preference);
   }
   async function state(google) {
     const source = google || await books.request('state');
     if (source.error) throw fail(source.error);
     const previous = await legacy.request('state');
-    const stored = fs.existsSync(preference) ? safeStorage.decryptString(fs.readFileSync(preference)) : '';
+    const stored = readPreference();
     const primary = source.accounts.find(a => a.email && !a.legacy && a.id === stored)?.id || '';
     const auto = previous.auto ? { auto: true, autoAccount: 'legacy', needsReview: previous.needsReview, syncError: previous.syncError }
       : automatic.state();
     return { accounts: source.accounts, configured: source.configured ?? (await books.request('state')).configured, primary,
       errors: source.errors || [], ...auto };
+  }
+  // An older link that cannot be opened cannot be renewed or disconnected
+  // either. Its error also keeps contacts from being copied, so automatic
+  // copying is turned off first: only the owner starts it again.
+  async function replaceOldLink() {
+    try {
+      if (!legacy.unreadable?.() || (await automatic.set('', false)).error) return;
+      legacy.setAside();
+    } catch {} // Still listed as an error. Connecting again repeats this.
   }
   async function readPhone() {
     const s = await keyphone.request('state');
@@ -133,6 +149,7 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
         if (action === 'disconnect' && accountId === s.autoAccount && s.auto) throw fail('Turn off automatic copies before disconnecting this account.');
         const result = await books.request(action, input);
         if (result.error) return result;
+        if (action === 'connect') await replaceOldLink();
         if (action === 'disconnect' && s.primary === accountId) savePreference('');
       } else throw fail('Unknown contacts action.');
       return await state();

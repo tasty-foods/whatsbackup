@@ -61,16 +61,21 @@ function withoutBody(label) {
 }
 
 const hashFor = (text, model) => ai.sha1(model + '\n' + text);
+// The models whose vectors settle an item. With `keep`, one that another
+// model made from the same text counts: it was paid for, and it is only
+// made again when the owner asks for that.
+const settledBy = (model, keep) => [model, ...(keep ? ai.embeddingModels().map((r) => r.model).filter((m) => m !== model) : [])];
 
 // Which labelled things still lack a vector for this model. Read in bulk:
 // every label once, every stored hash once, the chat names once. (Asking the
 // database about each item in turn took 3.8 s on 27,000 labels.)
-function pending(model) {
+function pending(model, { keep = false } = {}) {
   const out = [];
+  const models = settledBy(model, keep);
   const held = ai.embeddingHashes();
   const chatNames = new Map(messages.listChats().map((c) => [c.chatId, c.chatName]));
   const sendText = sendsDocumentText();
-  const lacks = (kind, refId, text) => held.get(ai.markKey(kind, refId)) !== hashFor(text, model);
+  const lacks = (kind, refId, text) => { const hash = held.get(ai.markKey(kind, refId)); return !hash || !models.some((m) => hash === hashFor(text, m)); };
   for (const kind of ['image', 'video', 'document', 'audio', 'chat']) {
     for (const row of ai.labelsOfKinds([kind])) {
       const text = textFor(kind, row.refId, { label: row.label, chatNames, sendText });
@@ -85,17 +90,18 @@ function pending(model) {
 }
 
 // jobs: ai_jobs rows whose ref_id is "<kind>:<refId>". One call for the lot.
-async function embedBatch(cfg, jobs) {
+async function embedBatch(cfg, jobs, { keep = false } = {}) {
   const items = [];
+  const models = settledBy(cfg.embedModel, keep);
   for (const j of jobs) {
     const i = j.ref_id.indexOf(':');
     const kind = j.ref_id.slice(0, i), refId = j.ref_id.slice(i + 1);
     const text = textFor(kind, refId);
     items.push({ job: j, kind, refId, text });
   }
-  const live = items.filter((x) => x.text && !ai.hasEmbedding(x.kind, x.refId, hashFor(x.text, cfg.embedModel)));
+  const live = items.filter((x) => x.text && !models.some((m) => ai.hasEmbedding(x.kind, x.refId, hashFor(x.text, m))));
   const results = new Map(items.map((x) => [x.job.id, x.text ? { cached: true } : { skipped: 'nothing to embed' }]));
-  if (!live.length) return { results, usage: { in: 0, out: 0 }, cost: 0, costCap: 0 };
+  if (!live.length) return { results, usage: { in: 0, out: 0 }, cost: 0, costCap: 0, embedded: 0 };
   const res = await embed(cfg, live.map((x) => x.text), { inputType: 'passage' });
   live.forEach((x, i) => {
     ai.putEmbedding({ kind: x.kind, refId: x.refId, model: cfg.embedModel, contentHash: hashFor(x.text, cfg.embedModel), vec: res.vectors[i] });

@@ -17,6 +17,7 @@ namespace Keyphone
     {
         private readonly string home, identityPath, enabledPath, lastPath;
         private readonly IUsbPhone phone;
+        private readonly Func<int, TimeSpan> retryDelay;
         private readonly object gate = new object();
         private readonly SemaphoreSlim wake = new SemaphoreSlim(0, 1);
         private readonly SemaphoreSlim settings = new SemaphoreSlim(1);
@@ -28,9 +29,10 @@ namespace Keyphone
         private long generation;
         private int lastCount;
 
-        internal UsbBackup(string home, IUsbPhone source = null)
+        internal UsbBackup(string home, IUsbPhone source = null, Func<int, TimeSpan> retryAfter = null)
         {
             this.home = home;
+            retryDelay = retryAfter ?? RetryDelay;
             identityPath = Path.Combine(home, "usb-paired.dat");
             enabledPath = Path.Combine(home, "usb-automatic");
             lastPath = Path.Combine(home, "usb-last");
@@ -172,12 +174,18 @@ namespace Keyphone
         private static string Summary(UsbProgress stats) =>
             FileCount(stats.Checked) + " checked. " + (stats.Saved == 0 ? "No changes." : FileCount(stats.Saved) + " saved.");
 
+        // Every pass reads the whole phone again. A file it can never deliver must
+        // not do that every minute.
+        internal static TimeSpan RetryDelay(int passes) =>
+            TimeSpan.FromMinutes(passes <= 1 ? 1 : passes == 2 ? 5 : passes == 3 ? 15 : 60);
+
         private async Task RunAsync()
         {
             var token = lifetime.Token;
             long completed = -1;
             DateTime retry = DateTime.MinValue;
             long retryGeneration = -1;
+            int partial = 0;
             while (!token.IsCancellationRequested)
             {
                 long current;
@@ -221,7 +229,8 @@ namespace Keyphone
                                 {
                                     Report(current, "partial", FileCount(stats.Saved) + " saved. Couldn’t read or save " +
                                         stats.Errors + (stats.Errors == 1 ? " item." : " items.") + " Retrying shortly.");
-                                    retry = DateTime.UtcNow.AddMinutes(1);
+                                    partial = retryGeneration != current || stats.Saved > 0 ? 1 : partial + 1;
+                                    retry = DateTime.UtcNow + retryDelay(partial);
                                     retryGeneration = current;
                                 }
                                 else

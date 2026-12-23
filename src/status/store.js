@@ -194,6 +194,16 @@ function reorderQueue(ids) {
 }
 
 /* ---------------- history: the log, the caps, the rotation state ---------------- */
+// What a post is recorded as from just before it is sent until WhatsApp
+// answers, so it is also what a post cut off half-way stays recorded as.
+const UNCONFIRMED = 'WhatsApp did not confirm this post in time. It may have gone out - check your status before trying it again.';
+// Everything fn writes, or nothing of it.
+function together(fn) {
+  const h = db();
+  h.exec('SAVEPOINT status_attempt');
+  try { fn(); h.exec('RELEASE status_attempt'); }
+  catch (e) { try { h.exec('ROLLBACK TO status_attempt; RELEASE status_attempt'); } catch (_) {} throw e; }
+}
 function addHistory(h) {
   const r = db().prepare(`INSERT INTO status_history(at, slot_id, source, source_ref, type, body, caption, card_file, ok, dry, error, wa_msg_id)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -201,6 +211,10 @@ function addHistory(h) {
       h.body == null ? null : String(h.body).slice(0, 2000), h.caption || null, h.cardFile || null,
       h.ok ? 1 : 0, h.dry ? 1 : 0, h.error || null, h.waMsgId || null);
   return Number(r.lastInsertRowid);
+}
+// The outcome of a line that was written before the post was sent.
+function updateHistory(id, h) {
+  db().prepare('UPDATE status_history SET ok=?, error=?, wa_msg_id=? WHERE id=?').run(h.ok ? 1 : 0, h.error || null, h.waMsgId || null, id);
 }
 const listHistory = (limit) => db().prepare('SELECT * FROM status_history ORDER BY at DESC LIMIT ?').all(limit || 50);
 // The thumbnail copy an earlier line made for this file, if any.
@@ -224,12 +238,17 @@ function pruneHistory({ days = 30, now = Date.now() } = {}) {
 }
 
 // The caps read the same rows the user sees, so "3 posted today" and the
-// history can never tell different stories. Dry runs don't count against caps.
-function postsSince(ts) {
-  return db().prepare('SELECT COUNT(*) AS c FROM status_history WHERE ok=1 AND dry=0 AND at >= ?').get(ts).c;
+// history can never tell different stories. Dry runs don't count against caps;
+// a post that may have gone out does.
+//
+// Rows dated after that day, or after `before`, were written while the PC's
+// clock was wrong. They stay in the history but hold nothing up.
+function postsSince(midnight) {
+  const end = new Date(midnight); end.setDate(end.getDate() + 1);
+  return db().prepare('SELECT COUNT(*) AS c FROM status_history WHERE (ok=1 OR error=?) AND dry=0 AND at >= ? AND at < ?').get(UNCONFIRMED, midnight, end.getTime()).c;
 }
-function lastPostAt() {
-  const r = db().prepare('SELECT MAX(at) AS t FROM status_history WHERE ok=1 AND dry=0').get();
+function lastPostAt(before = Date.now()) {
+  const r = db().prepare('SELECT MAX(at) AS t FROM status_history WHERE (ok=1 OR error=?) AND dry=0 AND at <= ?').get(UNCONFIRMED, before);
   return (r && r.t) || 0;
 }
 // Album rotation: the member tried longest ago (or never) goes next. Failed
@@ -248,12 +267,13 @@ function markFilePosted(p, mtime, size) {
     ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, posted_at=excluded.posted_at`)
     .run(p, mtime, size, Date.now());
 }
+const forgetFile = (p) => { db().prepare('DELETE FROM status_seen_files WHERE path=?').run(p); };
 
 function safeParse(j) { try { return JSON.parse(j || '{}'); } catch (_) { return {}; } }
 
 module.exports = {
   listSlots, getSlot, addSlot, updateSlot, deleteSlot, cleanSlot,
   listQueue, enqueue, dequeue, removeQueued, reorderQueue, findQueued, failQueued, retryQueued,
-  addHistory, listHistory, lastCardFor, pruneHistory, postsSince, lastPostAt, lastPostedRef,
-  seenFile, markFilePosted,
+  addHistory, updateHistory, listHistory, lastCardFor, pruneHistory, postsSince, lastPostAt, lastPostedRef,
+  seenFile, markFilePosted, forgetFile, together, UNCONFIRMED,
 };

@@ -33,7 +33,8 @@ function harness(opts = {}) {
     constructor(...a) { if (a.length) super(...a); else super(clock.now); }
     static now() { return clock.now; }
   }
-  const quiet = { log() {}, error() {}, warn() {} };
+  const log = [], print = (...a) => { log.push(a.join(' ')); };
+  const quiet = { log: print, error: print, warn: print };
   const globals = { Date: FakeDate, console: quiet, setTimeout, clearTimeout, setInterval, clearInterval, process: { parentPort: {} } };
   const db = new DatabaseSync(':memory:');
   const store = load('src/status/store.js', { '../messages': { handle: () => db } }, globals);
@@ -46,7 +47,8 @@ function harness(opts = {}) {
   const wa = {
     state: 'ready', fail: null,
     getState: () => ({ status: wa.state }),
-    sendStatus: async (content) => { if (wa.fail) throw new Error(wa.fail); sent.push(content); return { id: 'wa-' + sent.length }; },
+    // `notSent` is how the real one says that WhatsApp was never asked.
+    sendStatus: async (content) => { if (wa.fail) throw Object.assign(new Error(wa.fail), wa.notSent ? { notSent: true } : {}); sent.push(content); return { id: 'wa-' + sent.length }; },
   };
   const calls = { render: 0, ai: 0, keep: 0 };
   const renderer = {
@@ -69,7 +71,7 @@ function harness(opts = {}) {
   }, globals);
   const due = (id) => store.updateSlot(id, { nextRunAt: clock.now - 1000 });
   const slot = (def) => { const id = store.addSlot(def); due(id); return id; };
-  return { tmp, db, clock, store, prefs, wa, sent, alerts, calls, records, album, scheduler, due, slot,
+  return { tmp, db, clock, store, prefs, wa, sent, alerts, log, calls, records, album, scheduler, due, slot,
     rows: () => plain(store.listHistory(1000)), queue: () => plain(store.listQueue()), get: (id) => plain(store.getSlot(id)) };
 }
 const QUEUE = { kind: 'daily', at: '12:00', source: 'queue' };
@@ -134,10 +136,10 @@ test('a failed send leaves the queue and the folder as they were, and the item g
   h.store.enqueue({ type: 'text', body: 'First', template: 'native' });
   h.store.enqueue({ type: 'text', body: 'Second', template: 'native' });
   const id = h.slot(QUEUE);
-  h.wa.fail = 'status post timed out';
+  h.wa.fail = 'Not linked — status reconnecting'; h.wa.notSent = true;
   await h.scheduler.tick();
   assert.equal(h.queue().length, 2); assert.equal(h.sent.length, 0);
-  assert.equal(h.rows()[0].ok, 0); assert.equal(h.rows()[0].error, 'status post timed out');
+  assert.equal(h.rows()[0].ok, 0); assert.equal(h.rows()[0].error, 'Not linked — status reconnecting');
 
   h.wa.fail = null; h.due(id);
   await h.scheduler.tick();
@@ -147,7 +149,7 @@ test('a failed send leaves the queue and the folder as they were, and the item g
   const f = harness();
   fs.mkdirSync(f.prefs.statusFolder); const pic = path.join(f.prefs.statusFolder, 'pic.jpg'); fs.writeFileSync(pic, 'jpg');
   const fid = f.slot({ kind: 'daily', at: '12:00', source: 'folder' });
-  f.wa.fail = 'status post timed out';
+  f.wa.fail = 'Not linked — status reconnecting'; f.wa.notSent = true;
   await f.scheduler.tick();
   assert.equal(f.store.seenFile(pic), null);
   f.wa.fail = null; f.due(fid);
@@ -163,7 +165,7 @@ test('an item WhatsApp will not take three times in a row is set aside instead o
   h.store.enqueue({ type: 'text', body: 'Refused', template: 'native' });
   h.store.enqueue({ type: 'text', body: 'Fine', template: 'native' });
   const id = h.slot(QUEUE);
-  h.wa.fail = 'WhatsApp refused this status type';
+  h.wa.fail = 'WhatsApp refused this status type'; h.wa.notSent = true;
   for (let i = 0; i < 3; i++) { h.due(id); await h.scheduler.tick(); }
   assert.ok(h.queue()[0].failed_at); assert.match(h.queue()[0].fail_reason, /after 3 tries/);
   h.wa.fail = null; h.due(id);
@@ -461,4 +463,147 @@ test('a video that could not be checked (no ffmpeg, slow drive) stays in place i
   await h.scheduler.tick();
   assert.equal(h.sent.length, 0); assert.equal(h.queue()[0].failed_at, null);
   assert.match(h.rows()[0].error, /could not be checked right now/);
+});
+
+test('a database that cannot be written never lets a schedule post, and never lets it post twice', async () => {
+  // Unwritable from the start: nothing goes out, and no AI call is paid for either.
+  const h = harness();
+  h.store.enqueue({ type: 'text', body: 'Open on Sunday', template: 'native' });
+  h.slot(QUEUE); h.slot({ kind: 'daily', at: '12:00', source: 'ai', config: { template: 'native' } });
+  h.db.exec('PRAGMA query_only=ON');
+  for (let i = 0; i < 30; i++) { await h.scheduler.tick(); h.clock.now += MIN; }
+  assert.equal(h.sent.length, 0); assert.equal(h.calls.ai, 0);
+  await assert.rejects(h.scheduler.postNow({ source: 'queue' }), /Nothing was posted/);
+  h.db.exec('PRAGMA query_only=OFF');
+  await h.scheduler.tick();
+  assert.equal(h.sent.length, 1, 'back in time: it goes out once'); assert.equal(h.queue().length, 0);
+
+  // The disk fills up while the post is on its way: it went out, so it must not go out again.
+  const pics = harness();
+  fs.mkdirSync(pics.prefs.statusFolder); fs.writeFileSync(path.join(pics.prefs.statusFolder, 'pic.jpg'), 'jpg');
+  for (const [f, source] of [[harness(), 'queue'], [pics, 'folder']]) {
+    if (source === 'queue') f.store.enqueue({ type: 'text', body: 'Once', template: 'native' });
+    const id = f.slot({ ...QUEUE, source });
+    const send = f.wa.sendStatus;
+    f.wa.sendStatus = async (c) => { const r = await send(c); f.db.exec('PRAGMA query_only=ON'); return r; };
+    await f.scheduler.tick();
+    for (let i = 0; i < 5; i++) { f.clock.now += MIN; await f.scheduler.tick(); }
+    f.db.exec('PRAGMA query_only=OFF'); f.wa.sendStatus = send;
+    for (let i = 0; i < 3; i++) { f.clock.now += 24 * HOUR; f.due(id); await f.scheduler.tick(); }
+    assert.equal(f.sent.length, 1, source);
+    assert.match(f.rows().at(-1).error, /may have gone out/, 'the history does not claim it failed for certain');
+  }
+});
+
+test('a post that was on its way when the app stopped is listed for the user, not sent again', async () => {
+  const h = harness();
+  h.store.enqueue({ type: 'text', body: 'Cut off', template: 'native' });
+  const id = h.slot(QUEUE);
+  let during;
+  h.wa.sendStatus = () => { during = { slot: h.get(id), queue: h.queue(), rows: h.rows() }; return new Promise(() => {}); };
+  h.scheduler.tick(); await new Promise((r) => setTimeout(r, 20));
+  // What the database holds at that moment is what the next start finds.
+  assert.ok(during.slot.next_run_at > h.clock.now, 'the slot has moved on');
+  assert.ok(during.queue[0].failed_at); assert.match(during.queue[0].fail_reason, /may have gone out/);
+  assert.equal(during.rows.length, 1); assert.match(during.rows[0].error, /may have gone out/);
+});
+
+test('a failed post is sent again by itself only when it is certain that WhatsApp was never asked', async () => {
+  const unsure = ['Protocol error (Runtime.callFunctionOn): Target closed', 'Protocol error (Runtime.callFunctionOn): Target crashed',
+    'Protocol error (Runtime.callFunctionOn): Internal error', 'findLinks is not a function', 'r', 'something nobody has seen yet'];
+  for (const message of [...unsure, 'Not linked — status disconnected']) {
+    const h = harness(), sure = !unsure.includes(message);
+    h.store.enqueue({ type: 'text', body: 'Hello', template: 'native' });
+    const id = h.slot(QUEUE);
+    h.wa.fail = message; h.wa.notSent = sure;
+    await h.scheduler.tick();
+    h.wa.fail = null; h.clock.now += 24 * HOUR; h.due(id);
+    await h.scheduler.tick();
+    assert.equal(h.sent.length, sure ? 1 : 0, message);
+    if (sure) { assert.equal(h.rows().at(-1).error, message); continue; }
+    assert.match(h.queue()[0].fail_reason, /may have gone out/); assert.match(h.rows().at(-1).error, /may have gone out/);
+    assert.ok(h.log.some((l) => l.includes(message)), 'the log says why');
+  }
+  // A library that throws nothing at all, or a bare text, is no proof either.
+  for (const thrown of [undefined, 'ready timeout']) {
+    const h = harness(); let asked = 0;
+    h.store.enqueue({ type: 'text', body: 'Hello', template: 'native' });
+    const id = h.slot(QUEUE);
+    h.wa.sendStatus = async () => { asked++; throw thrown; };
+    await h.scheduler.tick(); h.clock.now += 24 * HOUR; h.due(id); await h.scheduler.tick();
+    assert.equal(asked, 1); assert.match(h.queue()[0].fail_reason, /may have gone out/);
+  }
+});
+
+test('a post WhatsApp did not confirm counts for the minimum gap and the daily cap', async () => {
+  const h = harness({ prefs: { statusMaxPerDay: 1 } });
+  for (const body of ['Maybe sent', 'Next']) h.store.enqueue({ type: 'text', body, template: 'native' });
+  const id = h.slot(QUEUE);
+  h.wa.fail = 'timeout: status post';
+  await h.scheduler.tick();
+  h.wa.fail = null; h.clock.now += MIN; h.due(id);
+  assert.match(h.scheduler.capBlocked(h.clock.now), /daily cap/);
+  h.prefs.statusMaxPerDay = 3;
+  assert.match(h.scheduler.capBlocked(h.clock.now), /minimum gap/);
+  await h.scheduler.tick();
+  assert.equal(h.sent.length, 0);
+  h.clock.now += 2 * HOUR; h.due(id);
+  await h.scheduler.tick();
+  assert.equal(h.sent.length, 1, 'and it goes out once the gap has passed');
+
+  const refused = harness({ prefs: { statusMaxPerDay: 1 } });
+  refused.wa.fail = 'WhatsApp refused this status type'; refused.wa.notSent = true;
+  await refused.scheduler.postNow({ direct: { type: 'text', text: 'x', template: 'native' } });
+  assert.equal(refused.scheduler.capBlocked(refused.clock.now), null, 'a refused post still counts for nothing');
+});
+
+test('a PC clock that was wrong for a while does not stop the schedules once it is right again', async () => {
+  const wrong = new Date(2031, 0, 1, 11, 0, 0).getTime(), right = new Date(2026, 5, 10, 11, 0, 0).getTime();
+  for (const def of [QUEUE, { ...QUEUE, kind: 'weekly', weekday: 5 }, { kind: 'interval', everyHours: 6, source: 'queue' }]) {
+    const h = harness({ now: wrong });
+    h.store.enqueue({ type: 'text', body: 'Back on time', template: 'native' });
+    const id = h.store.addSlot(def);
+    h.store.updateSlot(id, { lastRunAt: wrong - HOUR });
+    await h.scheduler.tick();                                        // sets a time in 2031
+    h.clock.now = right;
+    for (let i = 0; i < 8 * 24 * 12 && !h.sent.length; i++) { await h.scheduler.tick(); h.clock.now += 5 * MIN; }
+    assert.equal(h.sent.length, 1, def.kind + ' runs within its own period');
+  }
+
+  // Posts written down with the wrong date hold up neither the gap nor the cap...
+  const h = harness();
+  for (let i = 0; i < 3; i++) h.store.addHistory({ ok: 1, at: wrong + i * HOUR, source: 'queue', type: 'text' });
+  assert.equal(h.scheduler.capBlocked(h.clock.now), null);
+  // ...while a clock put back by a few minutes does not cut the gap short.
+  h.store.addHistory({ ok: 1, at: h.clock.now + 5 * MIN, source: 'queue', type: 'text' });
+  assert.match(h.scheduler.capBlocked(h.clock.now), /minimum gap/);
+  h.clock.now += 126 * MIN;
+  assert.equal(h.scheduler.capBlocked(h.clock.now), null);
+});
+
+test('a next time is never thrown away while the clock is right', () => {
+  const h = harness();
+  for (const [slot, from] of [[{ kind: 'daily', at: '12:00' }, h.clock.now], [{ kind: 'weekly', at: '12:00', weekday: 3 }, h.clock.now],
+    [{ kind: 'interval', every_hours: 168 }, h.clock.now], [{ kind: 'daily', at: '23:59' }, new Date(2026, 9, 24, 23, 59, 30).getTime()]]) {
+    for (let i = 0; i < 50; i++) assert.equal(h.scheduler.tooFarAhead({ ...slot, next_run_at: h.scheduler.computeNextRun(slot, from) }, from), false);
+  }
+});
+
+test('the log, which ends up in the problem report, says what kind of status went out and not what is in it', async () => {
+  const h = harness();
+  const file = path.join(h.tmp, 'משפחת ווייס.jpg'); fs.writeFileSync(file, 'x');
+  h.records.set('r1', { id: 'r1', kind: 'image', chat: 'משפחת ווייס', file, filename: path.basename(file) });
+  h.album.push({ ref_id: 'r1' });
+  const album = { source: 'album', config: { albumId: '7' } };
+  assert.match((await h.scheduler.preview(album)).describe, /ווייס/, 'the preview on the screen does say it');
+  h.prefs.statusDryRun = true; await h.scheduler.postNow(album); h.prefs.statusDryRun = false;
+  h.wa.fail = `ENOENT: no such file or directory, open '${file}'`; h.wa.notSent = true; await h.scheduler.postNow(album); h.wa.fail = null;
+  await h.scheduler.postNow(album);
+  h.store.enqueue({ type: 'text', body: 'Sorry we are closed', template: 'native' }); await h.scheduler.postNow({ source: 'queue' });
+  await h.scheduler.postNow({ direct: { type: 'text', text: 'Sorry again', template: 'night' } });
+  assert.deepEqual(h.log, [
+    '[status] DRY RUN — would post image (album)',
+    '[status] Post failed: ENOENT: no such file or directory, open (1 in a row)',
+    '[status] Posted image (album)', '[status] Posted text (queue)', '[status] Posted image (manual)']);
+  assert.ok(h.rows().some((r) => /ווייס/.test(r.error || '')), 'the history on the screen keeps the whole reason');
 });

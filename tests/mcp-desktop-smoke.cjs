@@ -141,7 +141,7 @@ if (!process.versions.electron) {
       assert.equal(responses.length, 0);
       await wait(() => js('document.querySelector("#mcp-state").textContent==="Tunnel ready"'));
       await shot('connected');
-      await js('document.querySelector("#mcp-disconnect").click()');
+      await js('window.confirm=()=>true;document.querySelector("#mcp-disconnect").click()');
       await wait(() => killed);
       assert.equal(fs.existsSync(path.join(home, 'chatgpt-connection.bin')), false);
       await wait(async () => {

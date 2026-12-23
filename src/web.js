@@ -75,6 +75,8 @@ function isInside(parent, child) {
 // A folder on this PC, by drive letter. A network address (\\server\share) is
 // not accepted: files would be sent to another computer.
 const isLocalDir = (value) => /^[A-Za-z]:[\\/]/.test(value) && !value.includes('\0');
+// Windows reads \/server as \\server too.
+const isNetworkDir = (value) => /^[\\/]{2}/.test(value);
 
 // Anything in the media folders came from outside - a chat, an email, an
 // import - so none of it may run as a page of the dashboard. The browser is
@@ -277,6 +279,27 @@ function coerce(spec, value) {
 // Folder sizes for the storage readout. Walks are bounded and cached — the
 // cloud folder can sit on a slow network drive.
 const sizeCache = new Map();
+// Files are looked at sixteen at a time in all, however many folders are being
+// measured: one after another takes seconds, and a cloud drive should not be
+// asked everything at once.
+const SIZE_LANES = 16;
+const laneQueue = [];
+let lanesBusy = 0;
+async function inLanes(list, work) {
+  let next = 0;
+  const lane = async () => {
+    while (next < list.length) {
+      const item = list[next++];
+      if (lanesBusy < SIZE_LANES) lanesBusy++;
+      else await new Promise(resolve => laneQueue.push(resolve));
+      try { await work(item); }
+      catch (_) { /* gone, or out of reach: not counted */ }
+      finally { const waiting = laneQueue.shift(); if (waiting) waiting(); else lanesBusy--; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SIZE_LANES, list.length) }, lane));
+}
+const { PART } = require('./cloud-io');
 async function folderSize(dir, ttlMs = 60000) {
   const hit = sizeCache.get(dir);
   if (hit && Date.now() - hit.at < ttlMs) return hit.value;
@@ -285,16 +308,100 @@ async function folderSize(dir, ttlMs = 60000) {
     if (depth > 4) return;
     let entries = [];
     try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch (_) { return; }
-    for (const e of entries) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) await walk(p, depth + 1);
-      else { try { bytes += (await fs.promises.stat(p)).size; files++; } catch (_) {} }
-    }
+    // A copy still being made is not a saved file yet.
+    await inLanes(entries.filter(e => !e.isDirectory() && !e.name.endsWith(PART)), async e => {
+      const { size } = await fs.promises.stat(path.join(d, e.name));   // first the wait, then the sum: others add to it meanwhile
+      bytes += size; files++;
+    });
+    for (const e of entries) if (e.isDirectory()) await walk(path.join(d, e.name), depth + 1);
   };
   await walk(dir, 0);
   const value = { bytes, files };
   sizeCache.set(dir, { at: Date.now(), value });
   return value;
+}
+
+// ---- the support report ----
+// It is made to be pasted into an email, so no name of a person or a chat may
+// be in it. Two ways, because neither is enough alone: the lines known to hold
+// a name lose whatever stands there (a chat renamed since is known to nobody),
+// and every name the archive holds is taken out of the rest.
+const NAMED_LINES = [
+  [/(\[capture\] .*?(?:→sent|←recv)  )(.+)(  \([\d.,]+ KB\))/g, '$1[chat]$3'],
+  [/(\[sync\] ")(.+)(" has more new messages)/g, '$1[chat]$3'],
+  [/(\[history\] skip chat ")(.+)(" \()/g, '$1[chat]$3'],
+  [/(\[link\] .*Linked as )(.+)(\. Capturing)/g, '$1[chat]$3'],
+  [/(\[status\] .* from album: )(.+)/g, '$1[chat]'],
+  [/(\[status\] .*?: “)[\s\S]{0,60}(”)/g, '$1[text]$2'],                    // words the owner typed
+  [/(\d{8}-\d{6}__(?:in|out|chatgpt)__)(.+?)(__[A-Za-z0-9-]+\.\w)/g, '$1[chat]$3'],   // a saved file's name
+  [/\d{5,}(?:-\d+)?@[a-z][a-z.]+/g, '[chat]'],                             // a chat id is a phone number
+];
+// Chats that come with a service, not with a person. Without these words the
+// report cannot be read.
+const SERVICE_NAMES = new Set(['WhatsApp', 'WhatsBackUp', 'ChatGPT', 'Gemini', 'Gmail', 'Google Photos']);
+
+function knownNames(me) {
+  const names = new Set();
+  const add = (value) => {
+    const name = String(value || '').toWellFormed().trim();     // half an emoji, as a log file holds it
+    // "1", "a" or "..." is found everywhere in a log and says nothing about anyone.
+    const telling = /[\p{L}\p{Extended_Pictographic}]/u.test(name) ? name.length > 1 || name > '~' : /\d{5}/.test(name);
+    if (telling && !SERVICE_NAMES.has(name)) names.add(name);
+  };
+  if (me && me !== 'linked') add(me);
+  try { for (const c of messages.listChats()) add(c.chatName); } catch (_) {}
+  try { for (const c of messages.allChats()) add(c.name); } catch (_) {}
+  try { for (const c of messages.allContacts()) { add(c.name); add(c.pushname); add(c.short_name); add(c.number); } } catch (_) {}
+  try {
+    for (const r of store.everyRecord ? store.everyRecord() : store.listRecords({})) {
+      add(r.chat); add(r.number);
+      // A file keeps the name its chat had when it was saved.
+      const then = /^\d{8}-\d{6}__(?:in|out|chatgpt)__(.+)__[^_]+$/.exec(r.filename || '');
+      if (then) add(then[1]);
+    }
+  } catch (_) {}
+  return [...names];
+}
+
+function reportScrubber(homes, names) {
+  return (text) => {
+    if (typeof text !== 'string' || !text) return text;
+    text = text.toWellFormed();
+    for (const h of homes) text = text.split(h).join('%HOME%');
+    for (const [line, shown] of NAMED_LINES) text = text.replace(line, shown);
+    // Whole names only: "Al" must not turn "All" into nonsense. The longest
+    // first, so that a name inside a longer one does not leave the rest behind.
+    const here = names.filter((n) => text.includes(n)).sort((a, b) => b.length - a.length);
+    if (!here.length) return text;
+    const letter = '[\\p{L}\\p{M}\\p{N}]';
+    // Only signs that mean something in a pattern may be escaped under "u": not the hyphen.
+    const any = here.map((n) => n.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
+    try {
+      return text.replace(new RegExp(`\\[chat\\]|\\[text\\]|%HOME%|(?<!${letter})(?:${any})(?!${letter})`, 'gu'),
+        (found) => (['[chat]', '[text]', '%HOME%'].includes(found) ? found : '[chat]'));
+    } catch (_) {
+      // Better a line too few than a name too many.
+      for (const n of here) text = text.split(n).join('\0');
+      return text.split('\n').map((line) => (line.includes('\0') ? '[left out]' : line)).join('\n');
+    }
+  };
+}
+
+// The end of a log, read from the end: the file can be 100 MB. The first line
+// is left out when it is cut, because it may start halfway a name.
+const LOG_TAIL_CHARS = 8000;
+function logTail(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const bytes = Buffer.alloc(Math.min(size, LOG_TAIL_CHARS * 4));
+    const text = bytes.toString('utf8', 0, fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length));
+    if (bytes.length === size && text.length <= LOG_TAIL_CHARS) return text;
+    const tail = text.slice(-LOG_TAIL_CHARS);
+    return tail.slice(tail.indexOf('\n') + 1);
+  } catch (_) { return ''; }
+  finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} } }
 }
 
 function createApp() {
@@ -451,11 +558,19 @@ function createApp() {
 
   // So the dashboard can show which version it is, with or without the desktop
   // bridge — the engine is told WB_VERSION when the shell starts it.
-  app.get('/api/state', (req, res) => res.json({ ...getState(), labelsRevision: ai.store.revision(), groupsRevision: ai.store.groupsRevision?.(), version: process.env.WB_VERSION || null }));
+  app.get('/api/state', (req, res) => res.json({ ...getState(), listProblem: listProblem(), labelsRevision: ai.store.revision(), groupsRevision: ai.store.groupsRevision?.(), version: process.env.WB_VERSION || null }));
+  // The list of saved files could not be read, or came back from its copy: said
+  // on the dashboard, because until it can be read nothing new is saved.
+  function listProblem() {
+    const h = typeof store.health === 'function' ? store.health() : null;
+    return h && !h.ok ? { text: h.message, unreadable: !!h.loadFailed } : null;
+  }
   // The link and capture health, plus a flag when the settings file could not be read.
   app.get('/api/health', (req, res) => {
     const health = getHealth();
     const out = settings.unreadable?.() ? { ...health, settingsUnreadable: true } : { ...health };
+    const restoredAt = settings.read().settingsRestoredAt;
+    if (restoredAt) out.settingsRestoredAt = restoredAt;
     // Whether the list of saved files and the message database are whole.
     try { if (typeof store.health === 'function') out.indexHealth = store.health(); } catch (_) {}
     try { if (typeof messages.health === 'function') out.databaseHealth = messages.health(); } catch (_) {}
@@ -590,11 +705,12 @@ function createApp() {
   });
 
   app.post('/api/check-path', sameOrigin, (req, res) => {
-    let dir = (req.body && req.body.path || '').trim();
-    const sub = (req.body && req.body.sub) || 'Videos';
+    const dir = req.body && typeof req.body.path === 'string' ? req.body.path.trim() : '';
+    const sub = safeName((req.body && req.body.sub) || 'Videos');
     if (!dir) return res.json({ ok: false, writable: false, message: 'Empty path' });
-    if (dir.startsWith('\\\\') || dir.startsWith('//')) return res.json({ ok: false, writable: false, message: 'Network (UNC) paths are not allowed.' });
-    const target = sub ? path.join(dir, sub) : dir;
+    if (isNetworkDir(dir)) return res.json({ ok: false, writable: false, message: 'Network (UNC) paths are not allowed.' });
+    if (!isLocalDir(dir) || !sub) return res.json({ ok: false, writable: false, message: 'Choose a folder on this PC, with its drive letter.' });
+    const target = path.join(dir, sub);
     try {
       fs.mkdirSync(target, { recursive: true });
       const probe = path.join(target, '.probe');
@@ -630,19 +746,19 @@ function createApp() {
 
   app.get('/api/storage', async (req, res) => {
     // Each video is looked up where it really is. The answer is kept for a
-    // minute, like the folder sizes, and the files are checked sixteen at a time.
+    // minute, like the folder sizes.
     const videoStats = async () => {
       const hit = sizeCache.get('videos');
       if (hit && Date.now() - hit.at < 60000) return hit.value;
       let bytes = 0, files = 0;
-      const seen = new Set(), backupMod = require('./backup'), recs = store.listRecords({ kind: 'video' });
-      for (let i = 0; i < recs.length; i += 16) {
-        const found = await Promise.all(recs.slice(i, i + 16).map(async rec => {
-          try { const file = await backupMod.localPathFor(rec); return file ? { key: file.toLowerCase(), size: (await fs.promises.stat(file)).size } : null; }
-          catch (_) { return null; }
-        }));
-        for (const item of found) { if (!item || seen.has(item.key)) continue; seen.add(item.key); bytes += item.size; files++; }
-      }
+      const seen = new Set(), backupMod = require('./backup');
+      await inLanes(store.listRecords({ kind: 'video' }), async rec => {
+        const file = await backupMod.localPathFor(rec);
+        if (!file) return;
+        const { size } = await fs.promises.stat(file), key = file.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key); bytes += size; files++;
+      });
       const value = { bytes, files };
       sizeCache.set('videos', { at: Date.now(), value });
       return value;
@@ -807,41 +923,38 @@ function createApp() {
 
   // A single blob of everything useful for support, without asking anyone to
   // find a log file. No message content, and no chat or contact names: the
-  // names in the log are replaced by [chat], the user's folder by %HOME%, and
+  // names in the log are replaced by [chat] (see reportScrubber), the user's folder by %HOME%, and
   // the settings that hold names or words the owner typed are left out.
-  app.get('/api/diagnostics', (req, res) => {
+  const diagnosticReport = () => {
     const st = getState();
     const homes = [cfg.APP_HOME, require('os').homedir()].filter((h) => typeof h === 'string' && h.length > 3).sort((a, b) => b.length - a.length);
-    let names = [];
-    try { names = [...new Set(messages.listChats().map((c) => String(c.chatName || '')).filter((n) => n.trim().length >= 3))].sort((a, b) => b.length - a.length); } catch (_) {}
-    const scrub = (text) => {
-      if (typeof text !== 'string' || !text) return text;
-      for (const h of homes) text = text.split(h).join('%HOME%');
-      for (const n of names) text = text.split(n).join('[chat]');
-      return text;
-    };
-    let tail = '';
-    try {
-      const raw = fs.readFileSync(logger.FILE, 'utf8');
-      tail = scrub(raw.slice(-8000));
-    } catch (_) {}
+    const scrub = reportScrubber(homes, knownNames(st.me));
+    const tail = scrub(logTail(logger.FILE));
     const shownSettings = publicSettings();
     for (const key of ['excludedChats', 'gmailQuery', 'gmailClientId', 'statusAiPrompt', 'statusFooter', 'statusFolder']) delete shownSettings[key];
     for (const key of ['mediaRoot', 'cloudRoot']) if (typeof shownSettings[key] === 'string') shownSettings[key] = scrub(shownSettings[key]);
     // Which files this engine really uses, with their sizes, so a copy of the
     // data folder in the wrong place shows up in the same report.
     const fileInfo = (f) => { try { const s = fs.statSync(f); return { size: s.size, mtime: new Date(s.mtimeMs).toISOString(), real: scrub(fs.realpathSync.native(f)) }; } catch (e) { return { error: e.code || e.message }; } };
-    res.json({
+    return {
       app: { version: process.env.WB_VERSION || 'dev', packaged: cfg.PACKAGED, home: scrub(cfg.APP_HOME) },
       versions: { node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null },
-      state: { status: st.status, me: st.me ? 'linked' : null, lastError: scrub(st.lastError), needsRelink: st.needsRelink, health: st.health },
+      state: { status: st.status, me: st.me ? 'linked' : null, lastError: scrub(st.lastError), needsRelink: st.needsRelink, health: st.health && Object.fromEntries(Object.entries(st.health).map(([key, value]) => [key, scrub(value)])) },
       counts: st.counts,
       conversations: st.conversations,
       cloud: { configured: cfg.CLOUD_CONFIGURED, available: cfg.CLOUD_AVAILABLE, root: scrub(cfg.CLOUD_ROOT) },
       files: { index: fileInfo(cfg.INDEX_FILE), db: fileInfo(path.join(cfg.DATA_DIR, 'messages.db')), log: fileInfo(logger.FILE), recordsInMemory: store.listRecords({}).length },
       settings: shownSettings,
       logTail: tail,
-    });
+    };
+  };
+  app.get('/api/diagnostics', (req, res) => {
+    try { res.json(diagnosticReport()); }
+    catch (e) {
+      // The message of the error may hold what the report leaves out, and the log is part of the next report.
+      console.error('[web] the diagnostic report could not be made (' + (e && (e.code || e.name)) + ')');
+      res.status(500).json({ ok: false, error: 'The diagnostic report could not be made. Open the logs folder instead.' });
+    }
   });
 
   // ---- ChatGPT as a source ----
@@ -935,7 +1048,16 @@ function createApp() {
 
   // ---- Backup: what is actually on pCloud ----
   const backup = require('./backup');
-  app.get('/api/backup/status', async (req, res) => { try { res.json(await backup.status({ ids: req.query.ids !== '0' })); } catch (e) { res.status(500).json({ error: e.message }); } });
+  // The dashboard asks every minute and uses the ids only while it can filter by
+  // them (Backup.canFilter in app.js). In a large archive without a cloud folder
+  // they are every id there is. With ids=1 they always come.
+  app.get('/api/backup/status', async (req, res) => {
+    try {
+      const { onlyHereIds, ...status } = await backup.status({ ids: req.query.ids !== '0' });
+      const usable = status.configured && status.available && !status.unknown;
+      res.json(usable || req.query.ids === '1' ? { ...status, onlyHereIds } : status);
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
   app.get('/api/backup/progress', (req, res) => res.json(typeof backup.progress === 'function' ? backup.progress() : { running: !!backup.statusBusy?.() }));
   // The copy can take a long time, so it is started and answered at once;
   // /api/backup/progress says how far it is.
@@ -1377,7 +1499,7 @@ function createApp() {
     if (q.length > 500) return res.status(400).json({ error: 'That request is too long.' });
     const stop = new AbortController();
     res.on('close', () => { if (!res.writableEnded) stop.abort(); });
-    const options = { ai: body.ai !== false, check: body.check !== false, expand: typeof body.expand === 'string' ? body.expand.slice(0, 12) : '', sort: typeof body.sort === 'string' ? body.sort.slice(0, 12) : '', signal: stop.signal };
+    const options = { ai: body.ai !== false, check: body.check !== false, expand: typeof body.expand === 'string' ? body.expand.slice(0, 12) : '', origin: typeof body.origin === 'string' ? body.origin.slice(0, 12) : '', sort: typeof body.sort === 'string' ? body.sort.slice(0, 12) : '', signal: stop.signal };
     try {
       if (body.deep === true && options.ai && options.check && !options.expand) {
         options.deep = true; options.offset = Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0;
@@ -1502,7 +1624,7 @@ function createApp() {
     // copy has already scanned for itself (Gemini re-fetches the whole library,
     // re-encoded, so bytes will not match) would only come in twice.
     const skip = new Set(Array.isArray(req.body && req.body.skip) ? req.body.skip.map(String) : []);
-    if (from.startsWith('\\\\') || from.startsWith('//')) return res.status(400).json({ error: 'Network folders cannot be merged. Copy the folder to this PC first.' });
+    if (isNetworkDir(from)) return res.status(400).json({ error: 'Network folders cannot be merged. Copy the folder to this PC first.' });
     if (!from || !fsx.existsSync(from)) return res.status(400).json({ error: 'folder not found: ' + from });
     if (isInside(cfg.APP_HOME, from)) return res.status(400).json({ error: 'that is this folder' });
     if (!fsx.existsSync(path.join(from, 'data', 'index.ndjson'))) return res.status(400).json({ error: 'That folder holds no WhatsBackUp archive: data/index.ndjson is missing.' });
@@ -1561,7 +1683,8 @@ function createApp() {
         const db = messages.init();
         if (!dry) {
           const bk = path.join(cfg.DATA_DIR, 'messages.before-merge-' + Date.now() + '.db');
-          fsx.copyFileSync(path.join(cfg.DATA_DIR, 'messages.db'), bk);
+          // Not a copy of the file: the newest messages can still be in SQLite's own log beside it.
+          db.exec("VACUUM INTO '" + bk.replace(/'/g, "''") + "'");
           out.backup = bk;
         }
         db.exec("ATTACH DATABASE '" + otherDb.replace(/'/g, "''") + "' AS other");

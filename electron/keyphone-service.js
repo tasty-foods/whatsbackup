@@ -30,8 +30,8 @@ function validate(action, input = {}) {
     if (action === 'usb' && keys.length === 2 && input.enabled === true) return { action, device: input.device, enabled: true };
   }
   if (action === 'sendContact' && keys.length === 2 && typeof input.number === 'string' &&
-      /^\+[1-9]\d{7,14}$/.test(input.number) && typeof input.name === 'string' && input.name.trim() &&
-      input.name.length <= 100 && !/[\p{Cc}\p{Cs}\p{Cf}]/u.test(input.name))
+      /^\+[1-9]\d{7,14}$/.test(input.number) && typeof input.name === 'string' && /[^\s\u200c\u200d]/.test(input.name) &&
+      input.name.length <= 100 && !/[\p{Cc}\p{Cs}]|(?![\u200c\u200d])\p{Cf}/u.test(input.name))
     return { action, name: input.name.trim(), number: input.number };
   if (SWITCH.has(action) && keys.length === 1 && keys[0] === 'enabled' && typeof input.enabled === 'boolean')
     return { action, enabled: input.enabled };

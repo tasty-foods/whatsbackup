@@ -126,7 +126,9 @@ test('bounded Gmail runs persist pending messages and page tokens across connect
   const restarted = createConnector(f.dependencies); restarted.setVault(f.vault); t.after(() => restarted.shutdown()); await restarted.init();
   run = await restarted.sync(); assert.equal(run.saved, 1); assert.equal(run.complete, false);
   run = await restarted.sync(); assert.equal(run.saved, 1); assert.equal(run.complete, true); assert.equal(f.records.length, 3);
-  assert.equal(f.requests.filter(request => request.url.pathname.endsWith('/messages') && !request.url.searchParams.get('pageToken')).length, 1);
+  // Every run looks at the top of the list for new mail, and carries on where the last one stopped.
+  assert.deepEqual(reads(f), ['m1', 'm2', 'm3']);
+  assert.deepEqual(f.requests.filter(request => request.url.pathname.endsWith('/messages')).map(request => request.url.searchParams.get('pageToken')), [null, null, null, 'second']);
 });
 
 test('stopping Gmail preserves a completed file and resumes unfinished MIME parts without duplicate originals', async t => {
@@ -288,4 +290,67 @@ test('the Gmail deadline counts silence, so a slow answer finishes and a stalled
   assert.equal((await slow.profile()).emailAddress, 'owner@example.test');
   const stalled = createApi({ getAccessToken: async () => 'fixture', refreshToken: async () => 'fixture', idleMs: 80, fetchImpl: body(pieces, 5, 3) });
   await assert.rejects(stalled.profile(), error => error.name === 'TimeoutError' && /No data arrived/.test(error.message));
+});
+
+const thirty = () => {
+  const ids = Array.from({ length: 30 }, (_, i) => 'm' + i), items = list => list.map(id => ({ id }));
+  return { messages: Object.fromEntries(ids.map(id => [id, message(id, [part('1', id + '.pdf', 'body of ' + id)])])),
+    pages: { first: { messages: items(ids.slice(0, 10)), nextPageToken: 'p2' }, p2: { messages: items(ids.slice(10, 20)), nextPageToken: 'p3' }, p3: { messages: items(ids.slice(20)) } } };
+};
+const reads = f => f.requests.filter(request => /\/messages\/[^/]+$/.test(request.url.pathname)).map(request => request.url.pathname.split('/').at(-1));
+const checkpointOf = f => JSON.parse(fs.readFileSync(path.join(f.data, 'gmail-checkpoint.json'), 'utf8'));
+
+test('mail that arrives during a long Gmail import is saved at the next run, not after the whole mailbox', async t => {
+  const f = fixture(t, { ...thirty(), settings: { gmailMaxMessagesPerSync: 10 } });
+  await f.api.sync();
+  f.messages.NEW = message('NEW', [part('1', 'new.pdf', 'brand new')]); f.pages.first.messages.unshift({ id: 'NEW' });
+  const run = await f.api.sync();
+  assert.ok(f.records.some(record => record.gmailMessageId === 'NEW')); assert.equal(run.saved, 10, 'the new one and nine older ones');
+  // The place in the older mail is kept, in the form earlier versions read.
+  const checkpoint = checkpointOf(f);
+  assert.equal(checkpoint.account, 'owner@example.test'); assert.deepEqual(checkpoint.pending, ['m19']); assert.equal(checkpoint.pageToken, 'p2'); assert.equal(checkpoint.nextPageToken, 'p3'); assert.equal(checkpoint.atEnd, false);
+  while (!(await f.api.sync()).complete) {}
+  assert.equal(f.records.length, 31); assert.equal(reads(f).length, 31); assert.equal(new Set(reads(f)).size, 31, 'no email was read twice');
+});
+
+test('a Gmail place saved by an earlier version is carried on from, and an email that keeps failing keeps its tries', async t => {
+  const f = fixture(t, { ...thirty(), settings: { gmailMaxMessagesPerSync: 15 } });
+  f.messages.m12.payload.parts = [{ partId: 'bad', filename: 'bad.pdf', mimeType: 'application/pdf', body: { size: 3, data: '%%%%' } }];
+  fs.writeFileSync(path.join(f.data, 'gmail-checkpoint.json'), JSON.stringify({ account: 'owner@example.test', query: 'has:attachment', pageToken: 'p2', nextPageToken: 'p3', pending: ['m12', 'm13'], atEnd: false, attempts: { m12: 2 } }));
+  let run = await f.api.sync();
+  assert.deepEqual(reads(f), ['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm12', 'm13']);
+  assert.equal(run.saved, 11); assert.deepEqual(checkpointOf(f).attempts, { m12: 4 });
+  run = await f.api.sync();
+  assert.equal(run.skippedEmails, 1, 'the third failure sets it aside, as before'); assert.equal(run.complete, true);
+  assert.equal(f.records.length, 21);
+});
+
+test('a Gmail run with nothing new asks for the lists only, and still notices a missing file, a deleted record and a raised limit', async t => {
+  const f = fixture(t, { ...thirty(), settings: { gmailMaxAttachmentMB: 1 } });
+  f.messages.big = message('big', [part('s', 'small.pdf', 'small'), part('b', 'big.pdf', 'x'.repeat(1100 * 1024))]); f.pages.p3.messages.push({ id: 'big' });
+  f.messages.two = message('two', [part('a', 'again.pdf', 'body of m0'), part('e', 'empty.pdf', '')]); f.pages.p3.messages.push({ id: 'two' });
+  assert.equal((await f.api.sync()).complete, true);
+  const count = () => f.requests.length;
+  let before = count(), run = await f.api.sync();
+  assert.equal(run.complete, true); assert.equal(run.messages, 32); assert.equal(run.saved, 0); assert.equal(run.failed, 0);
+  assert.equal(count() - before, 5, 'the account, three pages, and the email with a file that is too large');
+  assert.ok(run.issues.some(issue => issue.name === 'big.pdf'), 'which is still mentioned');
+  assert.equal(run.skipped, 33);
+
+  const fileOf = record => path.join(f.cfg.FILES_DIR, record.filename), of = id => f.records.find(record => record.gmailMessageId === id);
+  fs.rmSync(fileOf(of('m4'))); f.records.splice(f.records.indexOf(of('m6')), 1); f.hidden.add(of('m7').id); fs.rmSync(fileOf(of('m7')));
+  before = reads(f).length; await f.api.sync();
+  assert.deepEqual(reads(f).slice(before), ['m4', 'm6', 'big'], 'a file put aside in Clean up stays put aside');
+  assert.ok(fs.existsSync(fileOf(of('m4')))); assert.ok(of('m6'));
+
+  f.setPrefs({ gmailMaxAttachmentMB: 25 }); await f.api.sync();
+  assert.ok(f.records.some(record => record.docName === 'big.pdf'));
+  before = count(); await f.api.sync(); assert.equal(count() - before, 4);
+
+  // Another mailbox shares nothing with this one, and a damaged list is only a list to build again.
+  fs.appendFileSync(path.join(f.data, 'gmail-read.ndjson'), '{"half');
+  const restarted = createConnector(f.dependencies); restarted.setVault(f.vault); t.after(() => restarted.shutdown()); await restarted.init();
+  before = count(); assert.equal((await restarted.sync()).complete, true); assert.equal(count() - before, 4);
+  fs.truncateSync(fileOf(of('m5')), 3);
+  before = reads(f).length; await restarted.sync(); assert.deepEqual(reads(f).slice(before), ['m5'], 'a file cut short is looked at again');
 });

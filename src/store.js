@@ -107,7 +107,10 @@ function ensureDirs() {
 // How the file was found at the last load. The index is the only list of what
 // every saved file is, so nothing here may leave it emptier than it was.
 const UNREADABLE = 'The list of saved files could not be read, so it was left unchanged. Restart WhatsBackUp and try again.';
+const WAITING = 'The list of saved files could not be read right now, so nothing was added to it. WhatsBackUp keeps trying by itself.';
+const LOAD_AGAIN_MS = 3000;
 const BAK_EVERY_MS = 60 * 60 * 1000;   // how old the kept copy may get before a rewrite refreshes it
+const LARGER_BYTES = 4096;             // a copy smaller than this is not worth a file of its own
 const DAMAGED_KEEP = 500;              // damaged lines held in memory until they are put aside
 let loadFailed = '';                   // why the file could not be read; while set, it is never rewritten
 let needsNewline = false;              // the file ends in half a line: the next append starts a new one
@@ -115,6 +118,8 @@ let indexSound = false;                // the file on disk is a whole, readable 
 let damaged = [];                      // lines that would not parse, until they are written to index.damaged.ndjson
 let damagedCount = 0;
 let recovery = null;                   // set when the index had to be restored: { at, fromCopy, restored, readable, kept }
+let reloadFirst = false;               // the restored index is not on the disk yet: nothing may be added to what is there
+let reloadTimer = null;                // the copy it is restored from is waited for: tried again by itself
 const sideFile = (tail) => cfg.INDEX_FILE.replace(/\.ndjson$/, '') + tail;
 const bakFile = () => cfg.INDEX_FILE + '.bak';
 
@@ -144,13 +149,25 @@ function parseIndex(raw) {
   return { good, bad, lost };
 }
 
-// The index came back unreadable, or mostly so. The copy kept from before an
-// earlier rewrite is loaded instead, together with whatever the damaged file
-// still held, and the damaged file itself is kept beside it.
-function recover(readable) {
+// A virus scan or a backup tool can hold a file for a moment at the start.
+function readPatiently(file, tries = 5) {
+  for (let attempt = 0; ; attempt++) {
+    try { return fs.readFileSync(file, 'utf8'); }
+    catch (e) {
+      if (e && e.code === 'ENOENT') return '';
+      if (attempt >= tries) throw e;
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } catch (_) {}
+    }
+  }
+}
+
+// The index came back unreadable, or mostly so, or not at all. The copy kept
+// from before an earlier rewrite is loaded instead, together with whatever the
+// damaged file still held, and the damaged file itself is kept beside it.
+function recover(readable, prior, gone, aside) {
   const at = Date.now();
   let kept = '';
-  try {
+  if (!gone) try {
     // Named after the damaged file's own date, so the same damaged file is
     // kept once however many times the app starts on it.
     let stamp = at;
@@ -159,49 +176,79 @@ function recover(readable) {
     if (!fs.existsSync(bad)) fs.copyFileSync(cfg.INDEX_FILE, bad);
     kept = bad;
   } catch (_) {}
-  let prior = [];
-  try { prior = parseIndex(fs.readFileSync(bakFile(), 'utf8')).good; } catch (_) {}
   const have = new Set(readable.map((r) => r.id));
   const list = readable.concat(prior.filter((r) => !have.has(r.id)));
-  recovery = { at, fromCopy: prior.length > 0, restored: list.length, readable: readable.length, kept };
-  console.error(prior.length
-    ? `[store] THE INDEX WAS DAMAGED - ${list.length} records restored from the copy kept beside it (${readable.length} could still be read from the damaged file).${kept ? ' The damaged file is kept as ' + kept + '.' : ''} Items saved since that copy may be missing from the Library; their files are still in the media folder.`
+  recovery = { at, fromCopy: prior.length > 0, restored: list.length, readable: readable.length, kept, copyAside: aside };
+  console.error(aside ? `[store] THE INDEX WAS ${gone ? 'EMPTY OR MISSING' : 'DAMAGED'} and the copy kept beside it could not be read either: it was set aside as ${aside} - ${readable.length} records could be read.${kept ? ' The damaged file is kept as ' + kept + '.' : ''} The saved files themselves are still in the media folder.` : prior.length
+    ? `[store] THE INDEX WAS ${gone ? 'EMPTY OR MISSING' : 'DAMAGED'} - ${list.length} records restored from the copy kept beside it (${readable.length} could still be read from the damaged file).${kept ? ' The damaged file is kept as ' + kept + '.' : ''} Items saved since that copy may be missing from the Library; their files are still in the media folder.`
     : `[store] THE INDEX IS DAMAGED and there is no earlier copy to restore from - ${readable.length} records could be read.${kept ? ' The damaged file is kept as ' + kept + '.' : ''} The saved files themselves are still in the media folder.`);
   return list;
 }
 
-function loadAll() {
-  let raw = '';
-  try { raw = fs.readFileSync(cfg.INDEX_FILE, 'utf8'); }
-  catch (e) {
-    if (!e || e.code !== 'ENOENT') {
-      // Locked, or a disk that will not answer. What is in memory stays, and
-      // nothing is written over a file that could not be read - an empty
-      // index in memory used to be written back as the whole archive.
-      loadFailed = String((e && e.message) || e);
-      console.error('[store] the index could not be read - what is loaded stays and the file is left alone:', loadFailed);
-      return false;
+// Saved a second time after a start that could not read the list, an item has two
+// lines. Under one file name that is one file: the later line counts, except
+// that an item deleted for good stays deleted, and the other is put aside at
+// the next rewrite. Under two names there are two files, and both are kept.
+function oncePerFile(list) {
+  const held = new Map(), unused = new Set();
+  for (const r of list) {
+    if (r.id == null) continue;
+    const key = r.id + '\0' + r.filename, earlier = held.get(key);
+    if (earlier && earlier.purged && !r.purged) { unused.add(r); continue; }
+    if (earlier) unused.add(earlier);
+    held.set(key, r);
+  }
+  for (const r of unused) damaged.push(JSON.stringify(r));
+  return unused.size ? list.filter((r) => !unused.has(r)) : list;
+}
+
+function loadAll(tries = 5) {
+  let raw = null, parsed = null, broken = false, prior = [], aside = '';
+  clearTimeout(reloadTimer);
+  try {
+    raw = readPatiently(cfg.INDEX_FILE, tries);
+    parsed = parseIndex(raw);
+    // An index emptied on purpose is a bare newline, a new one is ''. One that has
+    // content but no records, or more damaged lines than good ones, is not that.
+    broken = /\S/.test(raw) && (!parsed.good.length || parsed.lost > parsed.good.length);
+    if (broken || !raw) {
+      const copy = require('./settings').readCopy(bakFile(), (file) => parseIndex(readPatiently(file, tries)).good);
+      prior = copy.value || []; aside = copy.aside || '';
     }
+  } catch (e) {
+    // Locked, or a disk that will not answer. What is in memory stays, and
+    // nothing is written over a file that could not be read - an empty
+    // index in memory used to be written back as the whole archive. The same
+    // goes for a lost or damaged index whose copy cannot be read right now.
+    const again = loadFailed && reloadFirst;               // said once while the copy is waited for
+    loadFailed = String((e && e.message) || e);
+    reloadFirst = raw !== null;
+    if (reloadFirst) { reloadTimer = setTimeout(() => { if (loadFailed) loadAll(0); }, LOAD_AGAIN_MS); reloadTimer.unref?.(); }
+    if (!again || !reloadFirst) console.error('[store] the index could not be read - what is loaded stays and the file is left alone:', loadFailed);
+    return false;
   }
   loadFailed = '';
+  reloadFirst = false;
   catalogChanged();
   loadHidden();
-  const parsed = parseIndex(raw);
-  // An index emptied on purpose is '' or a bare newline. One that has content
-  // but no records, or more damaged lines than good ones, is not that.
-  const broken = /\S/.test(raw) && (!parsed.good.length || parsed.lost > parsed.good.length);
+  // No file, or one of no bytes at all, beside a copy that holds records is a list that was lost.
+  const gone = !raw && (prior.length > 0 || !!aside);
+  broken = broken || gone;
   damaged = parsed.bad; damagedCount = parsed.lost;
   needsNewline = raw.length > 0 && !raw.endsWith('\n');
   indexSound = parsed.good.length > 0 && !broken;
   recovery = null;
   if (parsed.lost && !broken) console.warn(`[store] ${parsed.lost} line${parsed.lost === 1 ? '' : 's'} of the index could not be read and ${parsed.lost === 1 ? 'was' : 'were'} skipped`);
-  records = broken ? recover(parsed.good) : parsed.good;
+  records = broken ? recover(parsed.good, prior, gone, aside) : parsed.good;
   seen.clear();
   byId.clear();
-  for (const r of records) { seen.add(r.id); byId.set(r.id, r); }
+  for (const r of records) seen.add(r.id);
+  if (seen.size < records.length) records = oncePerFile(records);
+  // Of two files with one id the later is the one looked up, but not one deleted for good.
+  for (const r of records) if (!r.purged || (byId.get(r.id)?.purged ?? true)) byId.set(r.id, r);
   records.sort((a, b) => b.ts - a.ts);
   if (broken && recovery.fromCopy) {
-    try { rewriteIndex(); } catch (e) { console.error('[store] the restored index could not be written back yet:', e.message); }
+    try { rewriteIndex(); } catch (e) { reloadFirst = true; console.error('[store] the restored index could not be written back yet:', e.message); }
   }
   return true;
 }
@@ -210,8 +257,10 @@ function loadAll() {
 // when it is not.
 function health() {
   let message = '';
-  if (loadFailed) message = 'The list of saved files could not be read. Nothing was changed - restart WhatsBackUp.';
+  if (loadFailed && reloadFirst) message = 'The list of saved files could not be read, and its backup copy cannot be opened right now. Nothing was changed. WhatsBackUp keeps trying by itself; until then nothing new is saved.';
+  else if (loadFailed) message = 'The list of saved files could not be read. Nothing was changed - restart WhatsBackUp.';
   else if (recovery && recovery.fromCopy) message = 'The list of saved files was damaged and was restored from an earlier copy. The newest items may be missing from the Library - their files are still in the media folder.';
+  else if (recovery && recovery.copyAside) message = 'The list of saved files was damaged and its backup copy could not be read. Nothing was deleted: both are kept in the data folder, and the files themselves are still in the media folder.';
   else if (recovery) message = 'The list of saved files was damaged and no earlier copy was found. The files themselves are still in the media folder.';
   else if (damagedCount) message = damagedCount === 1 ? 'One entry in the list of saved files could not be read.' : damagedCount + ' entries in the list of saved files could not be read.';
   return { ok: !loadFailed && !recovery, records: records.length, damagedLines: damagedCount, loadFailed, recovered: recovery ? { ...recovery } : null, message };
@@ -246,6 +295,21 @@ function keepDamagedLines() {
   catch (e) { console.warn('[store] damaged index lines could not be put aside:', e.message); }
   damaged = [];
 }
+// A copy much larger than the list holds entries the list has lost, or that were
+// cleared from it. It is not known which, so before the copy is replaced its
+// lines go to one file of their own, added to those of an earlier time.
+function keepLargerCopy(bak) {
+  const file = sideFile('.larger.ndjson'), lines = (name) => fs.readFileSync(name, 'utf8').split('\n').filter((l) => l.trim());
+  let held = [];
+  try { held = lines(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const known = new Set(held), copy = lines(bak), more = copy.filter((l) => !known.has(l));
+  if (!more.length) return;
+  const fd = fs.openSync(file + '.tmp', 'w');
+  try { fs.writeFileSync(fd, held.concat(more).join('\n') + '\n'); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  fs.renameSync(file + '.tmp', file);
+  console.warn(`[store] the earlier copy of the index (${copy.length} entries) is much larger than the index is now, so its entries were kept in ${file}`);
+}
 // The file about to be replaced is kept as index.ndjson.bak - at most once an
 // hour, and only when it was read as a whole index, so a damaged or emptied
 // file never takes the place of a good copy.
@@ -257,6 +321,8 @@ function keepPreviousCopy() {
     try { at = fs.statSync(bak).mtimeMs; } catch (_) {}
     const age = Date.now() - at;
     if (at && age >= 0 && age < BAK_EVERY_MS) return;
+    const held = at ? fs.statSync(bak).size : 0;
+    if (held > LARGER_BYTES && held > 2 * fs.statSync(cfg.INDEX_FILE).size) keepLargerCopy(bak);
     fs.copyFileSync(cfg.INDEX_FILE, bak + '.tmp');
     const now = new Date();
     try { fs.utimesSync(bak + '.tmp', now, now); } catch (_) {}   // a copy keeps the original's date on Windows
@@ -280,10 +346,15 @@ function rewriteIndex() {
   keepPreviousCopy();
   fs.renameSync(tmp, cfg.INDEX_FILE);
   needsNewline = false;
+  reloadFirst = false;
   indexSound = records.length > 0;
 }
 
 function addRecord(rec) {
+  // One new line in an empty or damaged file would make it look like a whole,
+  // short list at the next start, and the copy beside it would not be used.
+  if (reloadFirst && loadFailed && require('./settings').copyRefused(bakFile())) throw new Error(WAITING);
+  if (reloadFirst && (!loadAll(loadFailed ? 0 : 5) || reloadFirst)) throw new Error(loadFailed ? WAITING : UNREADABLE);
   if (seen.has(rec.id)) return false;
   // A failed append must remain retryable; never mark an unsaved row as held.
   // After a torn line (or a failed append, which may have left part of one)

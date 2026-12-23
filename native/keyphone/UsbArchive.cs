@@ -179,8 +179,19 @@ namespace Keyphone
                 FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, Block, FileOptions.SequentialScan);
         }
 
+        // Photos are filed by this date. A copy without it is still complete.
+        private static void KeepDate(string file, Func<DateTime?> modified)
+        {
+            try
+            {
+                var date = modified?.Invoke();
+                if (date?.Year >= 1990 && date <= DateTime.UtcNow.AddDays(1)) File.SetLastWriteTimeUtc(file, date.Value);
+            }
+            catch (Exception) { }
+        }
+
         internal async Task<bool> SaveAsync(string[] parts, long length,
-            Func<CancellationToken, Task<Stream>> openRead, CancellationToken token)
+            Func<CancellationToken, Task<Stream>> openRead, CancellationToken token, Func<DateTime?> modified = null)
         {
             token.ThrowIfCancellationRequested();
             if (length < 0 || parts == null || parts.Length < 2) throw new InvalidDataException();
@@ -240,6 +251,7 @@ namespace Keyphone
                     if (AlreadySaved(staging, older.FullName, token)) return false;
                 staging.Flush(true);
                 staging.Dispose();
+                KeepDate(temporary, modified);
                 string target = original;
                 int version = 1;
                 while (File.Exists(target) || Directory.Exists(target))

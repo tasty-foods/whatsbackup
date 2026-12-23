@@ -3,7 +3,11 @@ const path = require('node:path'), fs = require('node:fs');
 const auth = require('../src/google-photos/picker-auth');
 const directory = require('../public/phone-directory');
 const { randomUUID } = require('node:crypto');
-const { readPeople, postCard } = require('./contact-books');
+const { readPeople, postCard, refused, setAside } = require('./contact-books');
+
+// How numbers and names were read for the stored list: by this app and by the
+// phone service, which can be replaced separately.
+const baselineOf = info => '2.' + (info.contactFormat || 1);
 
 // Only the Windows main process has this vault. No Google tokens or phone
 // contacts pass through the archive server, the AI index or the MCP.
@@ -26,9 +30,16 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     if (!safeStorage.isEncryptionAvailable()) throw textError('Windows secure storage is unavailable.');
     const encrypted = safeStorage.encryptString(JSON.stringify(next));
     const temp = file + '.tmp';
-    fs.writeFileSync(temp, encrypted, { mode: 0o600 });
+    fs.writeFileSync(temp, encrypted, { mode: 0o600, flush: true });
     fs.renameSync(temp, file);
     vault = next;
+  }
+  // True only when the saved link can never be opened again. A busy file or
+  // locked Windows storage can still recover.
+  function unreadable() {
+    if (vault !== undefined || !fs.existsSync(file) || !safeStorage.isEncryptionAvailable()) return false;
+    const sealed = fs.readFileSync(file);
+    try { JSON.parse(safeStorage.decryptString(sealed)); return false; } catch (_) { return true; }
   }
   function state() {
     let saved = read();
@@ -81,8 +92,8 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
       ...(data ? { body: JSON.stringify(data) } : {}),
     });
     if (!response.ok) {
-      if (response.status === 403) throw textError('Enable the People API for your Google desktop client and grant Contacts access.');
-      throw textError(data ? 'Check the contact in Google before trying again.' : 'Google Contacts could not refresh. Reconnect and try again.');
+      throw Object.assign(textError(response.status === 403 ? 'Enable the People API for your Google desktop client and grant Contacts access.' :
+        data ? 'Check the contact in Google before trying again.' : 'Google Contacts could not refresh. Reconnect and try again.'), { status: response.status });
     }
     return auth.readJson(response, 12 * 1024 * 1024);
   }
@@ -119,15 +130,20 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     cachedAt = Date.now();
     return rows;
   }
+  function forget(ids) {
+    store({ ...read(), attempted: read().attempted.filter(k => !ids.includes(k)) });
+  }
   async function add(name, number, google) {
-    if (!directory.safeName(name) || !number || number !== directory.normalize(number, false)) throw textError('Check the name and full international number.');
+    name = directory.safeName(name);
+    if (!name || !number || number !== directory.normalize(number, false)) throw textError('Check the name and full international number.');
     if (directory.group([], google).some(r => r.number === number)) return { existing: true };
     const current = read();
     if (current.attempted?.includes(number)) throw textError('Already submitted. Check Google Contacts before trying to add it again.');
     // Journal *before* POST. A lost reply or slow Google propagation must
     // never cause a second automatic create.
     store({ ...current, attempted: [...(current.attempted || []), number] });
-    const saved = await api('people:createContact', { names: [{ givenName: name }], phoneNumbers: [{ value: number }] });
+    const saved = await api('people:createContact', { names: [{ givenName: name }], phoneNumbers: [{ value: number }] })
+      .catch(e => { if (refused(e.status)) forget([number]); throw e; });
     if (!saved.resourceName) throw textError('Check Google Contacts to verify the result.');
     snapshot = null;
     cache.push({ name, number });
@@ -154,25 +170,37 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     store({ ...current, attempted: [...(current.attempted || []), ...ids] });
     snapshot = null;
     cachedAt = 0;
-    return postCard({ accessToken, fetchImpl, name, numbers, emails });
+    return postCard({ accessToken, fetchImpl, name, numbers, emails, onRefused: () => forget(ids) });
   }
   async function loadPhone(refresh) {
     const s = await keyphone.request(refresh ? 'syncContacts' : 'state');
     if (s?.error || !s?.contactsAt) throw textError('Read your phone contacts over Bluetooth first.');
-    return directory.phonebook((action, data) => keyphone.request(action, data), s);
+    return { phone: await directory.phonebook((action, data) => keyphone.request(action, data), s), baseline: baselineOf(s) };
   }
   async function update() {
     if (!read()?.auto) return;
-    const phone = await loadPhone(true);
+    const { phone, baseline } = await loadPhone(true);
     const google = await list(true);
     const known = new Set(read().seen);
     const rows = directory.group(phone, google).filter(r => r.sources.includes('Phone') && r.number);
+    if (read().baseline !== baseline) {
+      // A contact that looks new here may only have been read wrongly before.
+      // Leave them all for the owner's review, once, before anything is copied.
+      for (const number of read().seen) known.add(directory.normalize(number, true) || number);
+      store({ ...read(), baseline, seen: [...known], review: rows.map(r => r.number).filter(n => !known.has(n)) });
+    }
+    const review = new Set(read().review);
     let needsReview = false, writes = 0;
     for (const r of rows) {
       if (known.has(r.number) || r.sources.includes('Google')) continue;
-      if (r.conflict || r.duplicate || read().attempted.includes(r.number) || writes >= 25) { needsReview = true; continue; }
+      if (review.has(r.number) || r.conflict || r.duplicate || read().attempted.includes(r.number) || writes >= 25) { needsReview = true; continue; }
       writes++;
-      await add(r.name, r.number, google);
+      try { await add(r.name, r.number, google); }
+      catch (e) {
+        // Even a refused contact is not submitted again without the owner.
+        store({ ...read(), review: [...review, r.number] });
+        throw e;
+      }
       known.add(r.number);
     }
     for (const row of rows) if (row.sources.includes('Google')) known.add(row.number);
@@ -207,9 +235,9 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
       }
       if (action === 'add') return await add(input.name, input.number, await list(true));
       if (action === 'auto' && typeof input.enabled === 'boolean') {
-        const phone = input.enabled ? await loadPhone(true) : [];
+        const { phone, baseline } = input.enabled ? await loadPhone(true) : { phone: [] };
         const seen = directory.group(phone).map(r => r.number).filter(Boolean);
-        store({ ...read(), auto: input.enabled, seen, needsReview: false, lastAuto: null });
+        store({ ...read(), auto: input.enabled, baseline, seen, review: [], needsReview: false, lastAuto: null });
         syncError = '';
         return state();
       }
@@ -225,6 +253,6 @@ function createContacts({ home, settings, safeStorage, shell, keyphone, fetchImp
     timer = setInterval(() => request('scheduled'), 15 * 60000);
     timer.unref?.();
   }
-  return { request, start };
+  return { request, start, unreadable, setAside: () => setAside(file) };
 }
 module.exports = { createContacts };

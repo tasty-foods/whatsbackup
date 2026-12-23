@@ -25,11 +25,12 @@
 const planner = require('./plan');
 const retrieve = require('./retrieve');
 const visual = require('./visual');
+const origins = require('./origin');
 
 const CANDIDATES = 30;
 const CACHE_MAX = 80;
 const planCache = new Map();        // day|request -> plan made by the AI
-const judgeCache = new Map();       // request|candidates -> what the AI said of them
+const judgeCache = new Map();       // request|candidates and what they say -> what the AI said of them
 const remember = (cache, key, value) => { if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value); cache.set(key, value); };
 const dayKey = (now) => { const d = new Date(now); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); };
 const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
@@ -202,16 +203,16 @@ async function judge(query, plan, found, { signal }) {
   if (!candidates.length) return null;
   let sendText = false;
   try { sendText = require('../settings').read().aiSendDocumentText === true; } catch (_) { sendText = false; }
-  const key = query.toLowerCase() + '|' + plan.intent + '|' + sendText + '|' + candidates.map((h) => h.key).join(',');
+  const tables = found.tables;
+  const lines = candidates.map((h, i) => {
+    const chat = h.rec ? h.rec.chat : h.row ? h.row.chatName : h.topic ? (tables.byId.get(h.topic.chatId) || {}).name : '';
+    const who = h.row ? (h.row.fromMe ? 'me' : h.row.authorName || '') : h.rec ? (h.rec.dir === 'out' ? 'sent by me' : 'received') : '';
+    return `${i + 1}. [${h.type}${h.ts ? ' ' + ymd(h.ts) : ''}${chat ? ' · ' + chat : ''}${who ? ' · ' + who : ''}] ${evidenceFor(h, found.matcher, sendText)}`;
+  });
+  const key = query.toLowerCase() + '|' + plan.intent + '|' + candidates.map((h) => h.key).join(',') + '|' + lines.join('\n');
   let reply = judgeCache.get(key);
   let cost = 0, model = '', provider = '';
   if (!reply) {
-    const tables = found.tables;
-    const lines = candidates.map((h, i) => {
-      const chat = h.rec ? h.rec.chat : h.row ? h.row.chatName : h.topic ? (tables.byId.get(h.topic.chatId) || {}).name : '';
-      const who = h.row ? (h.row.fromMe ? 'me' : h.row.authorName || '') : h.rec ? (h.rec.dir === 'out' ? 'sent by me' : 'received') : '';
-      return `${i + 1}. [${h.type}${h.ts ? ' ' + ymd(h.ts) : ''}${chat ? ' · ' + chat : ''}${who ? ' · ' + who : ''}] ${evidenceFor(h, found.matcher, sendText)}`;
-    });
     const r = await require('../ai').findCompletion({
       system: JUDGE_SYSTEM,
       user: `Request (${plan.intent === 'question' ? 'a question to answer' : 'things to find'}): ${query}\n${plan.meaning && plan.meaning !== query ? 'Meaning: ' + plan.meaning + '\n' : ''}\nCandidates:\n${lines.join('\n')}`,
@@ -293,9 +294,17 @@ function publicItem(h, m, tables, withSource = false) {
   return out;
 }
 
-function present(found) {
-  const groups = {};
-  for (const [type, list] of Object.entries(found.groups)) groups[type] = list.map((h, i) => publicItem(h, found.matcher, found.tables, found.plan.visual && i < 8));
+// origin: only the pictures of that origin ("real", "ai", "made"), when the photos are shown in full.
+function present(found, { expand = '', origin = '' } = {}) {
+  const groups = {}, images = found.images || [];
+  const from = origins.originsOf(images.map((h) => h.rec)), tally = { real: 0, ai: 0, made: 0 };
+  for (const h of images) tally[from.get(h.id)]++;
+  const picked = expand === 'image' && origins.KINDS.includes(origin);
+  for (const [type, all] of Object.entries(found.groups)) {
+    const list = picked && type === 'image' ? images.filter((h) => from.get(h.id) === origin).slice(0, retrieve.EXPANDED) : all;
+    groups[type] = list.map((h, i) => publicItem(h, found.matcher, found.tables, found.plan.visual && i < 8));
+  }
+  for (const it of groups.image || []) it.origin = from.get(it.id);
   // The best of everything for the top of the page: three of a kind at most.
   const top = [], per = {};
   for (const h of found.ranked) {
@@ -305,7 +314,7 @@ function present(found) {
     top.push(h.key);
     if (top.length >= 8) break;
   }
-  return { groups, counts: { ...found.counts }, total: found.total, top, loose: found.loose, coverage: { ...found.coverage } };
+  return { groups, counts: { ...found.counts }, origins: tally, total: found.total, top, loose: found.loose, coverage: { ...found.coverage } };
 }
 
 /* ---------------- the search ---------------- */
@@ -314,28 +323,35 @@ function present(found) {
 // options.deep   explicitly inspect another batch of unindexed pictures
 // options.offset position of that batch in the eligible unread list
 // options.expand a kind to return in full ("image"), for "show all"
+// options.origin with expand "image": only "real" photos, "ai" pictures or those "made" on a screen
 // options.sort   "newest", "oldest" or "relevance", picked on screen, over what was asked
 // options.emit   called with each step as it finishes
-async function find(raw, { ai: useAi = true, check = true, deep = false, offset = 0, expand = '', sort = '', emit = () => {}, signal = null, now = Date.now() } = {}) {
+async function find(raw, { ai: useAi = true, check = true, deep = false, offset = 0, expand = '', origin = '', sort = '', emit = () => {}, signal = null, now = Date.now() } = {}) {
   const started = Date.now();
   const query = clean(raw);
-  const state = { query, stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: [], answer: '', sources: [], read: 0, notices: [], cost: 0, ai: { used: false, provider: '', model: '' }, ms: 0 };
+  const state = { query, stage: 'none', plan: null, groups: {}, counts: {}, origins: { real: 0, ai: 0, made: 0 }, total: 0, top: [], loose: false, best: [], answer: '', sources: [], read: 0, notices: [], cost: 0, ai: { used: false, provider: '', model: '' }, ms: 0 };
   const stopped = () => !!(signal && signal.aborted);
   const say = (event) => { if (!stopped()) { try { emit(event); } catch (_) { /* the reader went away */ } } };
   const notice = (code, text) => { const n = { code, text }; state.notices.push(n); say({ type: 'notice', ...n }); };
   const finish = () => { state.ms = Date.now() - started; say({ type: 'done', ms: state.ms, cost: round(state.cost * 1000) / 1000, ai: state.ai, stage: state.stage }); return state; };
   const show = (stage, plan, found) => {
-    Object.assign(state, present(found), { stage, plan: planner.publicPlan(plan, found.person) });
-    say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, total: state.total, top: state.top, loose: state.loose, coverage: state.coverage, ms: Date.now() - started });
+    Object.assign(state, present(found, { expand, origin }), { stage, plan: planner.publicPlan(plan, found.person) });
+    say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, origins: state.origins, total: state.total, top: state.top, loose: state.loose, coverage: state.coverage, ms: Date.now() - started });
   };
   if (!query) return finish();
   const ctx = { isChat: retrieve.isChat };
 
   // The words as they stand: on screen before anything is sent anywhere.
   const ordered = (p) => (['newest', 'oldest', 'relevance'].includes(sort) ? { ...p, sort } : p);
-  const local = ordered(planner.localPlan(query, now, ctx));
+  // A date that was read into the request and finds nothing is let go.
+  const look = async (p, options) => {
+    const found = await retrieve.run(p, options);
+    if (found.total || !p.fallback || stopped()) return [p, found];
+    const other = ordered(p.fallback);
+    return [other, await retrieve.run(other, options)];
+  };
+  let [local, found] = await look(ordered(planner.localPlan(query, now, ctx)), { expand });
   let plan = local;
-  let found = await retrieve.run(local, { expand });
   if (stopped()) return state;
   show('words', local, found);
 
@@ -373,9 +389,10 @@ async function find(raw, { ai: useAi = true, check = true, deep = false, offset 
   } else if (read.error && !stopped()) notice('ai-' + whyOf(read.error), WHY[whyOf(read.error)]);
   if (stopped()) return state;
   if (plan !== local || hits) {
-    found = await retrieve.run(plan, { vectors: hits, expand });
+    const stage = plan === local ? 'words' : 'understood';
+    [plan, found] = await look(plan, { vectors: hits, expand });
     if (stopped()) return state;
-    show(plan === local ? 'words' : 'understood', plan, found);
+    show(stage, plan, found);
   }
   // Nothing to read into: a list of everything inside a date or a chat needs no checking.
   if (read.error || (!found.matcher.n && plan.intent !== 'question')) return finish();
@@ -453,6 +470,7 @@ async function hear({ bytes, mimetype } = {}) {
 // seconds: the screen asks again each time it is opened.
 let startCache = null;
 function start() {
+  getReady();
   if (startCache && Date.now() - startCache.at < 8000) return { ...startCache.out, ai: aiState() };
   const out = startNow();
   startCache = { at: Date.now(), out };
@@ -467,8 +485,9 @@ function startNow() {
     capabilities = ai.capabilities();
     out.voice = out.ai.on && !!capabilities.audio;
     out.meaning = !!ai.embedConfig();
-    out.vectors = ai.store.embeddingCount();
     out.canEmbed = !!capabilities.embeddings;
+    // Vectors of a model nobody in the chain has any more find nothing.
+    out.vectors = out.canEmbed && ai.vectorCount ? ai.vectorCount(ai.configFor(capabilities.embeddingsBy).embedModel) : ai.store.embeddingCount();
     // What search by meaning does not cover yet, counted without reading a label.
     const labelled = ['image', 'video', 'document', 'audio', 'chat'].reduce((n, kind) => n + ai.store.labelCount(kind), 0) + ai.store.topicCount();
     out.vectorsTodo = Math.max(0, labelled - out.vectors);
@@ -504,6 +523,23 @@ function startNow() {
   return out;
 }
 
-const reset = () => { planCache.clear(); judgeCache.clear(); languageCache = null; startCache = null; retrieve.forget(); visual.reset(); };
+// The words of every file are read at the first search, seconds of work on a
+// large archive. Only somebody opening this screen asks for it, so they are
+// read then, a moment after the page has fetched the rest of what it shows; a
+// search that comes sooner begins or shares the same reading.
+const READY_AFTER_MS = 800;
+let gettingReady = null;
+function getReady() {
+  if (gettingReady) return;
+  gettingReady = new Promise((r) => { setTimeout(r, READY_AFTER_MS).unref(); }).then(async () => {
+    if (!require('../store').findRecord((rec) => !rec.sample)) return;
+    await require('../content/search').entries();
+    retrieve.tables();
+    origins.ready();
+  }).catch((e) => { console.warn('[find] could not get the search ready:', e.message); })
+    .finally(() => { gettingReady = null; });
+}
+
+const reset = () => { planCache.clear(); judgeCache.clear(); languageCache = null; startCache = null; retrieve.forget(); origins.forget(); visual.reset(); };
 
 module.exports = { find, hear, start, aiState, archiveLanguages, evidenceFor, candidatesOf, reset, JUDGE_SCHEMA, MAX_SPOKEN_BYTES };

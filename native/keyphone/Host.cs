@@ -15,6 +15,30 @@ using System.Web.Script.Serialization;
 
 namespace Keyphone
 {
+    // The name exists as long as one program holds it. An old program can quit and
+    // a previous helper can still be closing, so a refusal is not final.
+    internal sealed class SingleInstance : IDisposable
+    {
+        private readonly string key;
+        private EventWaitHandle held;
+        internal SingleInstance(string key) { this.key = key; }
+
+        internal bool Acquire()
+        {
+            if (held != null) return true;
+            var handle = new EventWaitHandle(false, EventResetMode.AutoReset, key, out bool first);
+            if (first) held = handle;
+            else handle.Dispose();
+            return first;
+        }
+
+        public void Dispose()
+        {
+            held?.Dispose();
+            held = null;
+        }
+    }
+
     // Internal child of the desktop shell. No window, tray, HTTP server, startup
     // registration, or files containing RPC messages. Parent exit closes stdin.
     internal static class Host
@@ -66,13 +90,11 @@ namespace Keyphone
             {
                 var key = @"Local\KeyphoneDesk-" + WindowsIdentity.GetCurrent().User.Value;
                 // Do not let the legacy program run overlapping USB/SMS jobs.
-                bool first = true;
-                using (var signal = test ? null : new EventWaitHandle(false, EventResetMode.AutoReset, key, out first))
+                using (var instance = new SingleInstance(key))
                 using (var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true)))
                 using (var output = TextWriter.Synchronized(new StreamWriter(Console.OpenStandardOutput(),
                     new UTF8Encoding(false)) { AutoFlush = true }))
                 {
-                    if (!first) signal.Dispose();
                     Desk desk = null;
                     var sample = test ? new Sample() : null;
                     var json = new JavaScriptSerializer { RecursionLimit = 10, MaxJsonLength = 16000000 };
@@ -80,7 +102,7 @@ namespace Keyphone
                     {
                         // Previously enabled jobs run while the main WhatsBackUp
                         // window is closed, even if the Phone tab is never opened.
-                        if (!test && first && Directory.Exists(Desk.Home))
+                        if (!test && instance.Acquire() && Directory.Exists(Desk.Home))
                         {
                             try { desk = new Desk(); }
                             catch { /* Report a fixed, content-free error on first use. */ }
@@ -96,7 +118,7 @@ namespace Keyphone
                             {
                                 object result;
                                 if (!command.Valid()) result = new { error = "Invalid phone request." };
-                                else if (!first) result = new { error = "Quit the old Keyphone program and restart WhatsBackUp." };
+                                else if (!test && !instance.Acquire()) result = new { error = "Quit the old Keyphone program and restart WhatsBackUp." };
                                 else if (test) result = sample.Run(command);
                                 else
                                 {

@@ -48,7 +48,7 @@ const OFFICE = {
 function fixDocNames({ dryRun = false } = {}) {
   const out = { dryRun, found: 0, renamed: 0, cloudRenamed: 0, names: [] };
   for (const r of store.listRecords({})) {
-    if (r.kind !== 'document') continue;
+    if (r.kind !== 'document' || store.get(r.id) !== r) continue;   // one of two files with one id: a rename would find the other
     const own = /\.([A-Za-z0-9]{1,6})$/.exec(r.docName || '');
     const want = own ? own[1].toLowerCase() : OFFICE[(r.mimetype || '').split(';')[0].trim()];
     if (!want) continue;                                   // nothing better to call it

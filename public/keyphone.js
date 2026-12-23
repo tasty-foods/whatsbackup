@@ -64,7 +64,7 @@ const KeyphonePhotos = (() => {
       if (ticket === serial) {
         busy = false;
         render(error);
-        if (watching || settingsOpen) timer = setTimeout(refresh, source?.running ? 800 : 5000);
+        if ((watching || settingsOpen) && !document.hidden) timer = setTimeout(refresh, source?.running ? 800 : 5000);
       }
     }
   }
@@ -74,6 +74,10 @@ const KeyphonePhotos = (() => {
     clearTimeout(timer);
     if (watching || settingsOpen) refresh();
   }
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(timer);
+    if (!document.hidden && (watching || settingsOpen)) refresh();
+  });
   for (const button of toggles) button.onclick = () => refresh(!source.enabled);
   for (const button of checks) button.onclick = () => refresh(true);
   el('source-library').onclick = () => { if (closeSettings()) window.openKeyphoneLibrary(); };

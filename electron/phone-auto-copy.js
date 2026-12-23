@@ -9,6 +9,10 @@ const deviceError = 'Check the paired phone. Turn automatic copying off and on t
 const accountError = 'Check the main Google account and refresh your contact lists.';
 const storageError = 'Could not open automatic copy settings in Windows secure storage.';
 class CopyError extends Error {}
+// How numbers were read for the stored list: by this app and by the phone
+// service, which can be replaced separately. Version 2.12.0 ignores and keeps
+// the marker, so the stored version number stays the same.
+const baselineOf = info => '2.' + (info.contactFormat || 1);
 
 // Remember numbers independently of their names, including unnamed, repeated
 // and local entries. A change of locale must not make old numbers look new.
@@ -43,7 +47,7 @@ function createAutoCopy({ home, safeStorage, keyphone, books }) {
   function store(saved) {
     if (!safeStorage.isEncryptionAvailable()) throw new CopyError(storageError);
     const encrypted = safeStorage.encryptString(JSON.stringify(saved));
-    fs.writeFileSync(file + '.tmp', encrypted, { mode: 0o600 });
+    fs.writeFileSync(file + '.tmp', encrypted, { mode: 0o600, flush: true });
     fs.renameSync(file + '.tmp', file);
   }
 
@@ -78,28 +82,39 @@ function createAutoCopy({ home, safeStorage, keyphone, books }) {
         end.contactsAt !== info.contactsAt || end.contacts !== info.contacts || rows.some(row =>
           typeof row?.Name !== 'string' || typeof row.Address !== 'string' || !numberKey(row.Address) ||
           (row.Copies != null && (!Number.isSafeInteger(row.Copies) || row.Copies < 1)))) throw new CopyError(phoneError);
-    return { rows, device: matches[0].id };
+    return { rows, device: matches[0].id, baseline: baselineOf(info) };
   }
 
   async function enable(accountId) {
     if (!safeStorage.isEncryptionAvailable()) throw new CopyError(storageError);
     const email = verifyAccount(await books.request('state'), accountId);
-    const { rows, device } = await phonebook();
+    const { rows, device, baseline } = await phonebook();
     const seen = [...new Set(rows.map(row => numberKey(row.Address)))];
-    store({ version: 1, accountId, email, device, seen, review: [], deferred: false });
+    store({ version: 1, baseline, accountId, email, device, seen, review: [], deferred: false });
   }
 
   async function copyNew(accountId) {
-    const saved = read();
+    let saved = read();
     if (!saved) return;
     if (saved.accountId !== accountId) throw new CopyError(accountError);
-    const { rows } = await phonebook(saved.device);
-    const seen = new Set(saved.seen), review = new Set(saved.review);
+    const { rows, baseline } = await phonebook(saved.device);
+    const seen = new Set(saved.seen);
+    let review = new Set(saved.review);
     const current = new Set(), blocked = new Set();
     for (const row of rows) {
       const key = numberKey(row.Address);
       if (current.has(key) || row.Copies > 1) blocked.add(key);
       current.add(key);
+    }
+    if (saved.baseline !== baseline) {
+      // A number that looks new here may only have been read wrongly before.
+      // Leave all of them for the owner's review, once, before anything can be
+      // copied. The old keys stay, so that 2.12.0 would not see them as new.
+      for (const key of saved.seen) seen.add(numberKey(key));
+      review = new Set(saved.review.map(numberKey));
+      for (const key of current) if (!seen.has(key)) { seen.add(key); review.add(key); }
+      saved = { ...saved, baseline, seen: [...seen], review: [...review], deferred: false };
+      store(saved);
     }
     const additions = [...current].filter(key => !seen.has(key));
     if (!additions.length && !review.size && !saved.deferred) return;

@@ -15,7 +15,9 @@ const PhoneThreads = (() => {
   function number(address) {
     const value = text(address);
     if (!formatted.test(value)) return '';
-    const digits = value.replace(/^(\+32|0032)\s*\(0\)/, '$1').replace(/[\s().-]/g, '').replace(/^00/, '+');
+    // The same rule as PhoneDirectory for a 0 that is only dialled inside the country.
+    const digits = value.replace(/^((?:\+|00)(?!39|378|379|225|242)[1-9]\d{0,2})[\s.-]*\(0\)/, '$1').replace(/[\s().-]/g, '').replace(/^00/, '+')
+      .replace(/^\+?320(?=(?:4\d{8}|[1-9]\d{7})$)/, '+32');
     return /^\+?[1-9]\d{7,14}$/.test(digits) ? '+' + digits.replace(/^\+/, '') : '';
   }
 
@@ -55,7 +57,7 @@ const PhoneThreads = (() => {
       // Some library versions fill 'number' with the hidden ID's own digits.
       // Those digits are never a phone number.
       const phone = fromId || fromBook;
-      if (!phone || (lid(c.id) && phone.slice(1) === c.id.split('@')[0])) continue;
+      if (!phone || (lid(c.id) && text(c.number).replace('+', '') === c.id.split('@')[0])) continue;
       for (const alias of [c.id, c.lid]) {
         if (!lid(alias)) continue;
         if (lids.has(alias) && lids.get(alias) !== phone) {
@@ -108,9 +110,15 @@ const PhoneThreads = (() => {
     const directoryNames = new Map(bookRows.map(r => [r.number, r.name]));
     const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
     const inBelgium = timeZone === 'Europe/Brussels' || /-BE(?:-|$)/i.test(locale);
-    const international = new Set();
+    const international = new Set(), written = new Map();
     for (const m of messages) {
-      if (/^(?:\+|00)/.test(text(m.Address))) international.add(number(m.Address));
+      const address = text(m.Address);
+      if (!/^(?:\+|00)/.test(address)) continue;
+      const phone = number(address), dialled = number(address.replace(/[()]/g, ''));
+      international.add(phone);
+      // A phone can list "+44 (0)20" without the brackets elsewhere. Only the same
+      // digits in this archive show that. A plain 0 by itself is never dropped.
+      if (phone && dialled !== phone) unique(written, dialled, phone);
     }
     const known = phone => international.has(phone) || names.has(phone) || byNumber.has(phone);
     const groups = new Map(), seen = new Set();
@@ -121,6 +129,7 @@ const PhoneThreads = (() => {
       seen.add(id);
       const address = text(m.Address);
       let phone = number(address);
+      phone = written.get(phone) || phone;
       const digits = formatted.test(address) ? address.replace(/[\s().-]/g, '') : '';
       // A bare local number could belong to another country entirely. Do not
       // manufacture a '+' destination without a matching international record.

@@ -14,6 +14,8 @@ namespace Keyphone
         {
             ConnectReply();
             SmsSending();
+            PhonebookNumbers();
+            PhonebookNames();
             PhonebookTransfer();
             CountOnly();
             ParseListing();
@@ -149,6 +151,18 @@ namespace Keyphone
                     "Missing item discards previous body");
                 var next = wire.Client.ReadAsync("1B", CancellationToken.None).GetAwaiter().GetResult();
                 Check(next.SequenceEqual(new byte[] { 11 }), "Continue after missing item");
+            }
+            // One text the phone cannot produce does not end the session either.
+            foreach (byte code in new byte[] { 0xc0, 0xcc, 0xd0 })
+            {
+                using (var wire = new Session(code,0,8, 0x05,0,5,0,0, 0xa0,0,7, 0x49,0,4,11))
+                {
+                    Check(wire.Client.ReadAsync("1A", CancellationToken.None).GetAwaiter().GetResult() == null, "Skip an unreadable text");
+                    Check(wire.Client.ReadAsync("1B", CancellationToken.None).GetAwaiter().GetResult()
+                        .SequenceEqual(new byte[] { 11 }), "Continue after an unreadable text");
+                }
+                using (var wire = new Session(code,0,3))
+                    Reject<IOException>(() => wire.Count(), "Only a single text can be skipped");
             }
             using (var wire = new Session(0xc4,0,3))
                 Reject<IOException>(() => wire.Count(), "Missing folder");

@@ -53,6 +53,9 @@ mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); colo
 .fn-member.kept { border-color: var(--warn); }
 .fn-member .th { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; cursor: zoom-in; background: var(--panel2); }
 .fn-member .th.file { display: grid; place-items: center; font-size: 36px; color: var(--muted); }
+.th-open { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+.fn-member .th-open:focus-visible { outline-offset: -2px; }
+.fn-mark .th-open { width: auto; flex: none; border-radius: 8px; }
 .fn-member .star { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px; }
 .fn-member.suggested .star { background: var(--accent2); color: var(--on-accent, #fff); }
 .fn-member.kept .star { background: var(--warn-soft); color: var(--warn); }

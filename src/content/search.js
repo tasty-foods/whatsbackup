@@ -1,5 +1,6 @@
 'use strict';
 const { titleFor } = require('../../public/content-names');
+const { labelReader, breather } = require('./label-data');
 const normalize = text => String(text || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const STOP = new Set('a an the this that these those my me show find search looking look for with of in on at to is are was were it its which picture pictures photo photos image images video videos document documents file files please i want have has containing contains showing shows there and where can you by'.split(' '));
 const SYNONYMS = [ ['cupboard','cupboards','cabinet','cabinets','kast','kasten','armoire'], ['closed','shut','gesloten','ferme'], ['open','opened','ouverte','ouvert'], ['invoice','invoices','factuur','facturen','facture'], ['receipt','receipts','bon','ticket'], ['sofa','couch','settee'], ['wood','wooden','timber'], ['steel','stainless','inox'], ['red','rood','rouge'], ['blue','blauw','bleu'] ];
@@ -89,8 +90,11 @@ async function refresh() {
   const catalog = typeof store.catalogRevision === 'function' ? store.catalogRevision() : null;
   const revision = ai.revision();
   if (cache && catalog != null && cache.catalog === catalog && cache.revision === revision) return cache.rows;
+  // A long first build lets capture and the dashboard in now and then.
+  const readLabel = labelReader(ai), breathe = breather();
   const old = cache || { byId: new Map(), stamps: new Map() };
   const records = cache && catalog != null && cache.catalog === catalog ? cache.records : store.listRecords({}).filter(r => !r.sample);
+  await breathe();
   // Which labels exist now, and when each was written, without their text.
   const kinds = ['image', 'video', 'document', 'audio'];
   const stamps = new Map();
@@ -104,7 +108,7 @@ async function refresh() {
   }
   const byId = new Map();
   const rows = [];
-  let built = 0;
+  await breathe();
   for (const rec of records) {
     const s = stamps.get(rec.id);
     const stamp = s ? s.stamp : '';
@@ -114,10 +118,9 @@ async function refresh() {
     if (prev && prev.stamp === stamp && prev.meta === meta) entry = prev;
     else {
       let label = null;
-      if (s) label = changed ? changed.get(rec.id) : ((ai.getLabel(s.kind, rec.id) || {}).label || null);
+      if (s) label = changed ? changed.get(rec.id) : readLabel(s.kind, rec.id);
       entry = { id: rec.id, kind: rec.kind, passages: passages(rec, label), stamp, meta };
-      // A long first build lets capture and the dashboard in now and then.
-      if (++built % 500 === 0) await new Promise(r => setImmediate(r));
+      await breathe();
     }
     byId.set(rec.id, entry);
     rows.push(entry);

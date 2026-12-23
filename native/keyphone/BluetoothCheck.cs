@@ -40,25 +40,6 @@ namespace Keyphone
         public override string ToString() => Name;
     }
 
-    // These flags represent advertised services only. No content session is opened.
-    internal sealed class CheckResult
-    {
-        public bool FileAccess { get; }
-        public bool MessageAccess { get; }
-        public bool ObjectPush { get; }
-        public bool? SmsSupport { get; }
-        public int ServiceCount { get; }
-
-        internal CheckResult(bool fileAccess, bool messageAccess, bool objectPush, bool? smsSupport, int serviceCount)
-        {
-            FileAccess = fileAccess;
-            MessageAccess = messageAccess;
-            ObjectPush = objectPush;
-            SmsSupport = smsSupport;
-            ServiceCount = serviceCount;
-        }
-    }
-
     internal static class BluetoothCheck
     {
         internal sealed class Capabilities
@@ -77,49 +58,6 @@ namespace Keyphone
         public static async Task<PairedDevice[]> ListAsync()
         {
             return await RunAsync(ListPairedAsync, 12, "Windows couldn't list paired devices. Check Bluetooth and try again.");
-        }
-
-        public static async Task<CheckResult> InspectAsync(string id)
-        {
-            return await RunAsync(async token =>
-            {
-                // Revalidate the selection in case the device was unpaired while the window was open.
-                var paired = await ListPairedAsync(token);
-                if (!paired.Any(d => d.Id == id))
-                    throw new CheckFailure("Choose a paired device and try again.");
-
-                using (var device = await BluetoothDevice.FromIdAsync(id).AsTask(token))
-                {
-                    if (device == null)
-                        throw new CheckFailure("Windows couldn't open the device. Check Bluetooth access and pairing.");
-
-                    var discovery = await device.GetRfcommServicesAsync(BluetoothCacheMode.Uncached).AsTask(token);
-                    var services = discovery.Services;
-                    try
-                    {
-                        if (discovery.Error == BluetoothError.ConsentRequired)
-                            throw new CheckFailure("Allow Bluetooth access in Windows and try again.");
-                        if (discovery.Error != BluetoothError.Success || services == null)
-                            throw new CheckFailure("No live response. Keep the phone nearby with Bluetooth on and try again.");
-
-                        var fileId = RfcommServiceId.ObexFileTransfer.Uuid;
-                        var pushId = RfcommServiceId.ObexObjectPush.Uuid;
-                        var messageId = RfcommServiceId.FromShortId(0x1132).Uuid;
-                        var servers = services.Where(s => s.ServiceId.Uuid == messageId).ToArray();
-                        return new CheckResult(
-                            services.Any(s => s.ServiceId.Uuid == fileId),
-                            servers.Length != 0,
-                            services.Any(s => s.ServiceId.Uuid == pushId),
-                            await ReadSmsSupportAsync(servers, BluetoothCacheMode.Uncached, false, token),
-                            services.Count);
-                    }
-                    finally
-                    {
-                        if (services != null)
-                            foreach (var service in services) service.Dispose();
-                    }
-                }
-            }, 30, "Windows couldn't check the device. Check Bluetooth access and try again.");
         }
 
         private static async Task<PairedDevice[]> ListPairedAsync(CancellationToken token)
@@ -163,7 +101,7 @@ namespace Keyphone
                                 Phone = map.Length != 0 || pbap || device.ClassOfDevice.MajorClass == BluetoothMajorClass.Phone,
                                 Phonebook = services.Length == 0 ? (bool?)null : pbap,
                                 ContactPush = services.Length == 0 ? (bool?)null : push,
-                                SmsUpload = await ReadSmsSupportAsync(map, BluetoothCacheMode.Cached, true, token)
+                                SmsUpload = await ReadSmsSupportAsync(map, BluetoothCacheMode.Cached, token)
                             };
                         }
                         finally
@@ -178,7 +116,7 @@ namespace Keyphone
         }
 
         private static async Task<bool?> ReadSmsSupportAsync(RfcommDeviceService[] servers,
-            BluetoothCacheMode mode, bool requireUpload, CancellationToken token)
+            BluetoothCacheMode mode, CancellationToken token)
         {
             if (servers.Length == 0) return null;
             // Both flags must come from the same MAP instance. Any unknown
@@ -192,7 +130,7 @@ namespace Keyphone
                     var attributes = await server.GetSdpRawAttributesAsync(mode).AsTask(token);
                     attributes.TryGetValue(0x0316, out var types);
                     attributes.TryGetValue(0x0317, out var features);
-                    var sms = requireUpload ? ParseSmsUpload(types, features, out _) : ParseSmsSupport(types, out _);
+                    var sms = ParseSmsUpload(types, features, out _);
                     if (sms == true) return true;
                     if (sms == null) result = null;
                 }

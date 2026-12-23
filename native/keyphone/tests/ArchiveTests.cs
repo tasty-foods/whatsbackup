@@ -16,6 +16,8 @@ namespace Keyphone
             RunIsolated(CheckArchive);
             RunIsolated(CheckNames);
             RunIsolated(CheckDelivery);
+            RunIsolated(CheckTimeZone);
+            RunIsolated(CheckShortPages);
             RunIsolated(CheckPhonebook);
         }
 
@@ -63,6 +65,124 @@ namespace Keyphone
                 Item("4", attributes: "delivery_status='read'").Delivery == "unknown", "Receipt values restricted to MAP");
         }
 
+        // A phone lists every text at another wall time after a journey or a clock change.
+        private static async Task CheckTimeZone(string home)
+        {
+            var archive = new SmsArchive(home);
+            const string alice = "sender_addressing='Alice' recipient_addressing='Bob' sender_name='SYNTHETIC Alice'";
+            const string original = "20261220T103000";
+            var phone = new Phone { Inbox = new[] { Item("1"), Item("2", time: "20261220T235907") }, Sent = new[] { Item("3") } };
+            Check(await phone.Copy(archive) == 3, "first copy");
+            var ids = archive.Search("", 0, 10).Select(m => m.Id + m.Time).ToArray();
+            phone.Reads.Clear();
+            foreach (var hours in new[] { 1, -5.5, 14, -12, 26, 0.25 })
+            {
+                Func<string, string> shift = time => DateTime.ParseExact(time, "yyyyMMdd'T'HHmmss", null).AddHours(hours).ToString("yyyyMMdd'T'HHmmss");
+                phone.Inbox = new[] { Item("1", time: shift(original), attributes: alice), Item("2", time: shift("20261220T235907")) };
+                phone.Sent = new[] { Item("3", time: shift(original)) };
+                Check(await phone.Copy(archive) == 0 && phone.Reads.Count == 0, "same texts after a shift of " + hours + " hours");
+                archive = new SmsArchive(home);
+                Check(archive.Search("", 0, 10).Select(m => m.Id + m.Time).SequenceEqual(ids), "saved texts keep their time and identity");
+            }
+            Check(archive.Search("", 0, 10).Count(m => m.Name == "SYNTHETIC Alice") == 1, "names still arrive after a shift");
+
+            // Anything less certain is another text and is copied.
+            const string carol = "sender_addressing='Carol' recipient_addressing='Carol'";
+            foreach (var other in new[] { Item("1", time: "20261220T113000", attributes: carol), Item("1", time: "20261220T113001"),
+                Item("1", time: "20261220T104000"), Item("1", time: "20261221T124500"), Item("4", time: "20261220T113000") })
+            {
+                phone.Inbox = new[] { other };
+                phone.Sent = Array.Empty<MapItem>();
+                Check(await phone.Copy(archive) == 1, "different text " + other.Handle + " " + other.Timestamp);
+            }
+            phone.Inbox = Array.Empty<MapItem>();
+            phone.Sent = new[] { Item("1", time: "20261220T123000", attributes: "sender_addressing='Alice' recipient_addressing='Alice'") };
+            Check(await phone.Copy(archive) == 1 && archive.Count == 9, "the other direction is another text");
+
+            // Two texts in one listing are two texts, whichever comes first.
+            phone.Sent = Array.Empty<MapItem>();
+            phone.Inbox = new[] { Item("5", time: "20261220T100000"), Item("5", time: "20261220T110000") };
+            Check(await phone.Copy(archive) == 2 && await phone.Copy(archive) == 0, "both new");
+            phone.Inbox = new[] { Item("6", time: "20261220T100000") };
+            Check(await phone.Copy(archive) == 1, "one saved");
+            phone.Inbox = new[] { Item("6", time: "20261220T110000"), Item("6", time: "20261220T100000") };
+            Check(await phone.Copy(archive) == 1 && await phone.Copy(archive) == 0, "saved text listed after a newer one");
+            Check(await phone.Copy(archive, "PHONE-B") == 2, "another phone never matches");
+
+            // A text arriving during the listing pushes an entry onto the next page as well.
+            phone.Inbox = new[] { Item("8", time: "20261220T100000") };
+            Check(await phone.Copy(archive) == 1, "saved before the shift");
+            phone.Inbox = new[] { Item("8", time: "20261220T110000"), Item("8", time: "20261220T110000"), Item("8", time: "20261220T110000") };
+            Check(await phone.Copy(archive) == 0, "one shifted text listed repeatedly");
+
+            // An explicit offset identifies the moment, whatever the wall time.
+            phone.Inbox = new[] { Item("7", time: "20261220T100000+0100") };
+            Check(await phone.Copy(archive) == 1, "saved with an offset");
+            phone.Inbox = new[] { Item("7", time: "20261220T040000-0500") };
+            Check(await phone.Copy(archive) == 0, "same moment in another zone");
+            phone.Inbox = new[] { Item("7", time: "20261220T110000+0100") };
+            Check(await phone.Copy(archive) == 1, "one hour later in the same zone");
+        }
+
+        // Some phones return fewer rows than asked for although there are more.
+        private static async Task CheckShortPages(string home)
+        {
+            Func<int, int, MapItem[]> items = (from, n) => Enumerable.Range(from, n).Select(i => Item(i.ToString("X"))).ToArray();
+            Func<Phone> create = () => new Phone { Inbox = items(1, 250), Sent = items(1001, 130), Cap = 100 };
+            int next = 0;
+            Func<SmsArchive> empty = () => new SmsArchive(Directory.CreateDirectory(Path.Combine(home, "a" + ++next)).FullName);
+            try
+            {
+                var phone = create();
+                phone.Total = folder => folder == "inbox" ? 250 : 130;
+                var archive = empty();
+                Check(await phone.Copy(archive) == 380 && archive.Count == 380 && archive.LastSyncUtc != null &&
+                    phone.Counts == 2 && phone.Lists == 5, "read on until the reported total");
+                Check(await phone.Copy(archive) == 0 && phone.Reads.Count == 380, "repeat reads no bodies");
+
+                // Whatever goes wrong with the count, the backup ends as it does without one.
+                foreach (Func<string, int> total in new Func<string, int>[] { null, folder => { throw new IOException("SYNTHETIC"); },
+                    folder => { throw new OperationCanceledException(); }, folder => 100, folder => 0 })
+                {
+                    phone = create();
+                    phone.Total = total;
+                    archive = empty();
+                    Check(await phone.Copy(archive) == 200 && archive.LastSyncUtc != null && phone.Lists == 2, "unusable count changes nothing");
+                }
+                // A total can include items that are never listed.
+                phone = create();
+                phone.Inbox = items(1, 40);
+                phone.Sent = Array.Empty<MapItem>();
+                phone.Total = folder => 45;
+                Check(await phone.Copy(empty()) == 40 && phone.Lists == 3 && phone.Counts == 1, "empty page ends the folder");
+                phone.Lists = 0;
+                phone.OnList = (folder, offset) => { if (offset == 40) throw new IOException("SYNTHETIC"); };
+                archive = empty();
+                Check(await phone.Copy(archive) == 40 && archive.LastSyncUtc != null, "nothing after the listed texts");
+                phone = create();
+                phone.Repeat = true;
+                phone.Total = folder => 5000;
+                Check(await phone.Copy(empty()) == 200 && phone.Lists == 4, "a phone that ignores offsets ends after one repeated page");
+
+                phone = create();
+                phone.Total = folder => 250;
+                phone.OnList = (folder, offset) => { if (offset == 200) throw new IOException("SYNTHETIC"); };
+                archive = empty();
+                await ExpectFailure(phone.Copy(archive), "connection lost between further pages");
+                Check(archive.Count == 300 && archive.LastSyncUtc == null, "keeps what was read");
+                using (var stop = new CancellationTokenSource())
+                {
+                    phone = create();
+                    phone.Total = folder => { stop.Cancel(); throw new OperationCanceledException(); };
+                    archive = empty();
+                    try { await phone.Copy(archive, cancel: stop.Token); throw new Exception("Expected cancellation."); }
+                    catch (OperationCanceledException) { }
+                    Check(archive.Count == 200 && archive.LastSyncUtc == null, "cancelled during the count");
+                }
+            }
+            finally { foreach (var folder in Directory.GetDirectories(home)) Directory.Delete(folder, true); }
+        }
+
         private static void RunIsolated(Func<string, Task> test)
         {
             string directory = Path.Combine(Path.GetTempPath(), "KeyphoneArchiveTests-" + Guid.NewGuid().ToString("N"));
@@ -108,6 +228,10 @@ namespace Keyphone
             internal Func<string, byte[]> Reply = h => Message("SYNTHETIC ARCHIVE TEXT");
             internal int Lists;
             internal bool Repeat;
+            internal int Cap = int.MaxValue;
+            internal int Counts;
+            internal Func<string, int> Total;
+            internal Action<string, int> OnList;
 
             internal Task<int> Copy(SmsArchive archive, string id = "PHONE-A", Action<int> progress = null,
                 CancellationToken cancel = default(CancellationToken))
@@ -115,12 +239,17 @@ namespace Keyphone
                 return archive.SyncFromAsync(id, cancel, progress, (folder, offset, limit, token) =>
                 {
                     Lists++;
+                    OnList?.Invoke(folder, offset);
                     var rows = folder == "inbox" ? Inbox : Sent;
-                    return Task.FromResult<IReadOnlyList<MapItem>>(rows.Skip(Repeat ? 0 : offset).Take(limit).ToArray());
+                    return Task.FromResult<IReadOnlyList<MapItem>>(rows.Skip(Repeat ? 0 : offset).Take(Math.Min(Cap, limit)).ToArray());
                 }, (handle, token) =>
                 {
                     Reads.Add(handle);
                     return Task.FromResult(Reply(handle));
+                }, Total == null ? (Func<string, CancellationToken, Task<int>>)null : (folder, token) =>
+                {
+                    Counts++;
+                    return Task.FromResult(Total(folder));
                 });
             }
         }

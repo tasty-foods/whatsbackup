@@ -109,7 +109,7 @@ namespace Keyphone
         // The tests supply in-memory listing and read functions. The app always uses one MAP session.
         internal async Task<int> SyncFromAsync(string deviceId, CancellationToken token, Action<int> progress,
             Func<string, int, int, CancellationToken, Task<IReadOnlyList<MapItem>>> list,
-            Func<string, CancellationToken, Task<byte[]>> read)
+            Func<string, CancellationToken, Task<byte[]>> read, Func<string, CancellationToken, Task<int>> count = null)
         {
             if (string.IsNullOrWhiteSpace(deviceId)) throw new ArchiveError("Choose a paired phone first.");
             token.ThrowIfCancellationRequested();
@@ -117,10 +117,107 @@ namespace Keyphone
             {
                 current = Load();
                 var known = current.Messages.ToDictionary(m => m.Key, StringComparer.Ordinal);
+                var earlier = known.Values.ToLookup(m => m.Key.Substring(0, m.Key.LastIndexOf('|') + 1), StringComparer.Ordinal);
                 var updates = new Dictionary<string, LocalSms>(StringComparer.Ordinal);
                 var pending = new List<LocalSms>();
+                var listed = new HashSet<string>(StringComparer.Ordinal);
+                var moved = new List<Func<Task>>();
                 int copied = 0;
                 int skipped = 0;
+                // Enrich previously saved texts from the regular listing.
+                // Never fetch a known body just to look for a name.
+                void Enrich(string key, MapItem item, string name)
+                {
+                    var next = known[key].WithMetadata(name, item.Delivery);
+                    if (next != known[key]) known[key] = updates[key] = next;
+                }
+                async Task CopyText(MapItem item, string folder, string key, string address, string name)
+                {
+                    var time = FormatTime(item.Timestamp);
+                    if (time == null) { skipped++; return; }
+                    var bytes = await read(item.Handle, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    string[] header;
+                    var body = ExtractText(bytes, item.Type, out header);
+                    if (body == null) { skipped++; return; }
+                    if (name.Length == 0) name = SmsParticipant.FromHeader(header, folder == "inbox", address);
+                    var sms = new LocalSms(key, time, folder, address, body);
+                    pending.Add(sms);
+                    var enriched = sms.WithMetadata(name, item.Delivery);
+                    known.Add(key, enriched);
+                    if (enriched != sms) updates[key] = enriched;
+                    copied++;
+                    progress?.Invoke(copied);
+                }
+                async Task CopyPage(string folder, IReadOnlyList<MapItem> items)
+                {
+                    foreach (var item in items)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (string.IsNullOrWhiteSpace(item.Type)) { skipped++; continue; }
+                        if (!IsSms(item.Type)) continue;
+                        string handle = deviceId + "|" + item.Handle.ToUpperInvariant().PadLeft(16, '0') + "|";
+                        string key = handle + item.Timestamp;
+                        bool incoming = folder == "inbox";
+                        string address = incoming ? item.Sender : item.Recipient;
+                        string name = SmsParticipant.Clean(incoming ? item.SenderName : item.RecipientName, address);
+                        LocalSms previous;
+                        if (known.TryGetValue(key, out previous))
+                        {
+                            listed.Add(key);
+                            if (previous.Direction == folder && previous.Address == address) Enrich(key, item, name);
+                            continue;
+                        }
+                        // A time zone or clock change lists the same text at another wall time.
+                        // Decide after the whole folder: if the saved time is listed as well,
+                        // or was already matched, these are two texts.
+                        var shifted = earlier[handle].Where(m => m.Direction == folder && m.Address == address &&
+                            SameMoment(m.Key.Substring(handle.Length), item.Timestamp)).Select(m => m.Key).ToArray();
+                        Func<Task> copy = () => CopyText(item, folder, key, address, name);
+                        if (shifted.Length == 0) await copy().ConfigureAwait(false);
+                        else moved.Add(() =>
+                        {
+                            if (!listed.Add(key)) return Task.CompletedTask;
+                            var same = shifted.FirstOrDefault(listed.Add);
+                            if (same == null) return copy();
+                            Enrich(same, item, name);
+                            return Task.CompletedTask;
+                        });
+                    }
+                }
+                async Task CopyMoved()
+                {
+                    foreach (var decide in moved)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await decide().ConfigureAwait(false);
+                    }
+                    moved.Clear();
+                }
+                // Some phones return fewer rows than asked for although there are more.
+                // Go on after the received rows. False ends the backup where it is.
+                async Task<bool> CopyRest(string folder, int rows, HashSet<string> pageStarts)
+                {
+                    int total;
+                    try { total = await count(folder, token).ConfigureAwait(false); }
+                    catch (Exception) when (!token.IsCancellationRequested) { return false; }
+                    for (bool more = false; rows < total && rows <= ushort.MaxValue; more = true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        IReadOnlyList<MapItem> items;
+                        // The total can include items that are never listed. Until a further
+                        // page has arrived, a refusal only means that there is none.
+                        try { items = await list(folder, rows, PageSize, token).ConfigureAwait(false); }
+                        catch (Exception) when (!more && !token.IsCancellationRequested) { return false; }
+                        if (items.Count == 0 || items.Count > PageSize ||
+                            !pageStarts.Add(items[0].Handle + "|" + items[0].Timestamp)) break;
+                        await CopyPage(folder, items).ConfigureAwait(false);
+                        rows += items.Count;
+                        if (pending.Count != 0) Save(pending, current.LastSync, updates);
+                    }
+                    await CopyMoved().ConfigureAwait(false);
+                    return true;
+                }
                 try
                 {
                     using (var phone = list == null ? await MapClient.OpenAsync(deviceId, token).ConfigureAwait(false) : null)
@@ -129,12 +226,15 @@ namespace Keyphone
                         {
                             list = phone.ListAsync;
                             read = phone.ReadAsync;
+                            count = phone.CountAsync;
                         }
+                        var ends = new List<Func<Task<bool>>>();
                         foreach (string folder in new[] { "inbox", "sent" })
                         {
                             // Walk all metadata, even past known pages. Older imported messages
                             // can appear anywhere. Only request bodies for missing identities.
                             var pageStarts = new HashSet<string>(StringComparer.Ordinal);
+                            int rows = 0;
                             for (int offset = 0; ; offset += PageSize)
                             {
                                 token.ThrowIfCancellationRequested();
@@ -144,46 +244,26 @@ namespace Keyphone
                                 if (items.Count > PageSize || (items.Count == PageSize &&
                                     !pageStarts.Add(items[0].Handle + "|" + items[0].Timestamp)))
                                     throw new ArchiveError("The phone returned an inconsistent message list. Try again.");
-                                foreach (var item in items)
+                                await CopyPage(folder, items).ConfigureAwait(false);
+                                rows += items.Count;
+                                if (items.Count < PageSize)
                                 {
-                                    token.ThrowIfCancellationRequested();
-                                    if (string.IsNullOrWhiteSpace(item.Type)) { skipped++; continue; }
-                                    if (!IsSms(item.Type)) continue;
-                                    string key = deviceId + "|" + item.Handle.ToUpperInvariant().PadLeft(16, '0') + "|" + item.Timestamp;
-                                    bool incoming = folder == "inbox";
-                                    string address = incoming ? item.Sender : item.Recipient;
-                                    string name = SmsParticipant.Clean(incoming ? item.SenderName : item.RecipientName, address);
-                                    LocalSms previous;
-                                    if (known.TryGetValue(key, out previous))
+                                    if (items.Count != 0)
                                     {
-                                        // Enrich previously saved texts from the regular listing.
-                                        // Never fetch a known body just to look for a name.
-                                        if (previous.Direction == folder && previous.Address == address)
-                                        {
-                                            var next = previous.WithMetadata(name, item.Delivery);
-                                            if (next != previous) known[key] = updates[key] = next;
-                                        }
-                                        continue;
+                                        pageStarts.Add(items[0].Handle + "|" + items[0].Timestamp);
+                                        ends.Add(() => CopyRest(folder, rows, pageStarts));
                                     }
-                                    var time = FormatTime(item.Timestamp);
-                                    if (time == null) { skipped++; continue; }
-                                    var bytes = await read(item.Handle, token).ConfigureAwait(false);
-                                    token.ThrowIfCancellationRequested();
-                                    string[] header;
-                                    var body = ExtractText(bytes, item.Type, out header);
-                                    if (body == null) { skipped++; continue; }
-                                    if (name.Length == 0) name = SmsParticipant.FromHeader(header, incoming, address);
-                                    var sms = new LocalSms(key, time, folder, address, body);
-                                    pending.Add(sms);
-                                    var enriched = sms.WithMetadata(name, item.Delivery);
-                                    known.Add(key, enriched);
-                                    if (enriched != sms) updates[key] = enriched;
-                                    copied++;
-                                    progress?.Invoke(copied);
+                                    break;
                                 }
-                                if (items.Count < PageSize) break;
                                 if (pending.Count != 0) Save(pending, current.LastSync, updates);
                             }
+                            await CopyMoved().ConfigureAwait(false);
+                        }
+                        // Last, because a phone that does not support the count ends the session.
+                        if (count != null)
+                        {
+                            if (pending.Count != 0) Save(pending, current.LastSync, updates);
+                            foreach (var rest in ends) if (!await rest().ConfigureAwait(false)) break;
                         }
                     }
                     token.ThrowIfCancellationRequested();
@@ -214,15 +294,30 @@ namespace Keyphone
             string.Equals(type, "SMS_GSM", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(type, "SMS_CDMA", StringComparison.OrdinalIgnoreCase);
 
-        private static string FormatTime(string stamp)
+        private static DateTimeOffset? ParseTime(string stamp)
         {
-            // Keep the phone's wall time for display. The key retains the original UTC offset.
             if (stamp.Length == 20) stamp = stamp.Insert(18, ":");
             DateTimeOffset value;
-            if (!DateTimeOffset.TryParseExact(stamp,
+            return DateTimeOffset.TryParseExact(stamp,
                 new[] { "yyyyMMdd'T'HHmmss", "yyyyMMdd'T'HHmmsszzz", "yyyyMMdd'T'HHmmss'Z'" },
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out value)) return null;
-            return value.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out value) ? value : (DateTimeOffset?)null;
+        }
+
+        // Keep the phone's wall time for display. The key retains the original UTC offset.
+        private static string FormatTime(string stamp) =>
+            ParseTime(stamp)?.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+
+        // Zones differ by whole quarters of an hour, at most 26 hours apart. With an
+        // offset on both sides the moment itself is known and has to be equal.
+        private static bool SameMoment(string saved, string listed)
+        {
+            var a = ParseTime(saved);
+            var b = ParseTime(listed);
+            if (a == null || b == null) return false;
+            const int WallTime = 15;
+            if (saved.Length > WallTime && listed.Length > WallTime) return a == b;
+            var shift = (a.Value.DateTime - b.Value.DateTime).Duration();
+            return shift <= TimeSpan.FromHours(26) && shift.Ticks % TimeSpan.FromMinutes(15).Ticks == 0;
         }
 
         internal static string ExtractText(byte[] bytes, string type) => ExtractText(bytes, type, out _);

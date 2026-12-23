@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const cfg = require('./config');
 const store = require('./store');
+const { PART } = require('./cloud-io');
 
 const PROBE_TTL_MS = 30 * 1000;       // how often to re-check that the drive is there
 // A "yes, it is on the cloud" is trusted until the next full sweep has looked
@@ -41,6 +42,8 @@ let reconnectedAt = 0;                // when the drive last came back; "yes" an
 let nudgeTimer = null;
 let periodic = null;
 const arrivals = new Set();
+const shortHere = new Map();          // id -> told: cut short on this PC while the cloud copy is whole
+let partsChecked = false;             // abandoned part files are looked for once per start
 let pendingImportSweep = false;
 
 const log = (...a) => console.log('[backup]', ...a);
@@ -68,29 +71,27 @@ function newCloudRelative(rec) {
   return require('./storage-layout').cloudRelative(rec, layout, evidence);
 }
 
+// Whether any item counts this cloud file as its own.
+function hasOwner(relative) {
+  if (require('./cloud-catalog').shared(relative, '')) return true;
+  const all = store.everyRecord ? store.everyRecord() : store.listRecords({});
+  return all.some(r => typeof r.cloudFile === 'string' && !path.relative(path.resolve('/', r.cloudFile), path.resolve('/', relative)));
+}
+
 // A content title may coincide with someone else's file. Exclusively create
 // the copy, or adopt a previous interrupted copy only if every byte matches.
 async function copyContent(rec, source) {
   const catalog = require('./cloud-catalog');
   const relative = newCloudRelative(rec), destination = path.join(cfg.CLOUD_ROOT, relative);
-  const { hashFile, prepareParent } = require('./cloud-io');
+  const { copyNew, prepareParent } = require('./cloud-io');
   await prepareParent(cfg.CLOUD_ROOT, destination);
   const before = await fs.promises.stat(source);
   if (!before.isFile() || !before.size) throw Error('The original is empty or unavailable.');
-  let created = true;
-  try {
-    await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    created = false;
-    const existing = await fs.promises.lstat(destination);
-    if (!existing.isFile() || existing.size !== before.size || await hashFile(source) !== await hashFile(destination)) {
-      throw Error('Another file already uses this cloud name. Both originals were kept.');
-    }
-  }
+  const result = await copyNew(source, destination, () => hasOwner(relative));
+  if (result === 'taken') throw Error('Another file already uses this cloud name. Both originals were kept.');
   const after = await fs.promises.stat(source), copied = await fs.promises.stat(destination);
   if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || copied.size !== before.size) throw Error('The source changed during copying. Both files were kept.');
-  catalog.remember([rec.id], relative, created);
+  catalog.remember([rec.id], relative, result === 'copied');
   if (relative !== newCloudRelative(rec)) labelReady(rec.id);
   return { file: destination, size: copied.size };
 }
@@ -98,7 +99,7 @@ async function copyContent(rec, source) {
 // A saved description arrived after an automatically named copy. Work only
 // on that item. Both halves of the rename survive drive loss or a restart.
 async function refineContent(rec) {
-  const catalog = require('./cloud-catalog'), { prepareParent, inside, hashFile } = require('./cloud-io');
+  const catalog = require('./cloud-catalog'), { prepareParent, inside, hashFile, copyNew } = require('./cloud-io');
   let row = catalog.row(rec.id);
   if (!row?.automatic) return;
   const root = await fs.promises.realpath(cfg.CLOUD_ROOT), dirty = row.dirty;
@@ -119,18 +120,13 @@ async function refineContent(rec) {
     await prepareParent(cfg.CLOUD_ROOT,dst);
     const digest = row.digest || await hashFile(src);
     if (!row.next_path) catalog.stage(rec.id,next,digest);
-    try {
-      const times = await fs.promises.stat(src);
-      await fs.promises.copyFile(src,dst,fs.constants.COPYFILE_EXCL);
+    const times = await fs.promises.stat(src);
+    if (await copyNew(src, dst, () => hasOwner(next)) === 'copied') {
       catalog.own(rec.id);
       await fs.promises.utimes(dst,times.atime,times.mtime);
-    }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!row.next_owned) {
-        catalog.finish(rec.id,dirty);
-        throw Error('Another file already uses the proposed name. Both files were kept.');
-      }
+    } else if (!row.next_owned) {
+      catalog.finish(rec.id,dirty);
+      throw Error('Another file already uses the proposed name. Both files were kept.');
     }
     if (await hashFile(await original(next)) !== digest || await hashFile(src) !== digest) {
       throw Error('The cloud copy changed while being named. Both files were kept.');
@@ -157,10 +153,11 @@ async function refineContent(rec) {
   if (newerName) labelReady(rec.id);
   known.delete(rec.id);
 }
-function pathsFor(rec) {
+function localPathsFor(rec) {
   const local = rec.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : ['image','sticker'].includes(rec.kind) ? [cfg.IMAGES_DIR] : [cfg.FILES_DIR];
-  return [...new Set([...local.filter(Boolean).map(dir => path.join(dir, rec.filename)), ...cloudPathsFor(rec)])];
+  return local.filter(Boolean).map(dir => path.join(dir, rec.filename));
 }
+const pathsFor = (rec) => [...new Set([...localPathsFor(rec), ...cloudPathsFor(rec)])];
 async function existingCloudPathFor(rec) {
   for (const file of cloudPathsFor(rec)) { try { if ((await fs.promises.stat(file)).isFile()) return file; } catch (_) {} }
   return null;
@@ -187,10 +184,12 @@ async function available() {
 // The size a cloud copy must match is the file we would copy from. The
 // record's size is what the message said on arrival; a re-download can
 // change the bytes, and then a perfect copy would be called missing for ever.
-async function expectedSize(rec) {
-  const src = await localPathFor(rec);
-  if (src && cloudPathsFor(rec).some(p => path.resolve(p).toLowerCase() === path.resolve(src).toLowerCase())) return rec.size || 0;
-  if (src) { try { return (await fs.promises.stat(src)).size; } catch (_) {} }
+async function expectedSize(rec, cloud) {
+  const there = new Set(cloud.map(p => path.resolve(p).toLowerCase()));
+  for (const p of localPathsFor(rec)) {
+    if (there.has(path.resolve(p).toLowerCase())) continue;
+    try { const st = await fs.promises.stat(p); if (st.isFile()) return st.size; } catch (_) {}
+  }
   return rec.size || 0;
 }
 
@@ -212,13 +211,20 @@ async function onCloud(rec, { fresh = false } = {}) {
       } catch (e) { if (!notThere(e)) return hit.on; }
     }
   }
-  let on = false, file = null, size = 0, tried = 0, unsure = 0;
-  for (const p of cloudPathsFor(rec)) {
+  let on = false, file = null, size = 0, tried = 0, unsure = 0, want = null;
+  const cloud = cloudPathsFor(rec);
+  for (const p of cloud) {
     tried++;
     let st;
     try { st = await fs.promises.stat(p); } catch (e) { if (!notThere(e)) unsure++; continue; }
-    const want = await expectedSize(rec);
-    if (st.isFile() && st.size > 0 && (!want || st.size === want)) { on = true; file = p; size = st.size; break; }
+    if (want === null) want = await expectedSize(rec, cloud);
+    // The file here lost its end after it was copied: the cloud copy is the one
+    // that is still as it was saved, and it is not replaced by less.
+    const short = st.size === rec.size && want < rec.size;
+    if (st.isFile() && st.size > 0 && (!want || short || st.size === want)) {
+      if (!short) shortHere.delete(rec.id); else if (!shortHere.has(rec.id)) shortHere.set(rec.id, false);
+      on = true; file = p; size = st.size; break;
+    }
   }
   if (!on && tried && unsure === tried) return hit ? hit.on : false;
   if (!on && hit && hit.on) {
@@ -284,6 +290,15 @@ async function readStatus({ ids = true } = {}) {
   };
 }
 
+// Part files whose item was renamed before its copy could be tried again. Only
+// in the folders this archive's copies are in, and only under names it makes.
+async function clearAbandonedParts(recs) {
+  partsChecked = true;
+  const folders = new Set(recs.map(r => known.get(r.id)?.file).filter(Boolean).map(file => path.dirname(file)));
+  const removed = await require('./cloud-io').removeAbandonedParts(folders, name => / - [0-9a-f]{16}(?:\.|$)/.test(name) || !!store.hasFilename?.(name), Date.now());
+  if (removed) log(`${removed} unfinished cop${removed === 1 ? 'y' : 'ies'} from an earlier run removed`);
+}
+
 // Copy everything that is only here, while the drive is there. Never moves,
 // never deletes: a second copy is the point.
 async function sweep({ reason = 'manual', ids = null } = {}) {
@@ -305,20 +320,32 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
     state.done = 0; state.total = recs.length;
     let i = 0;
     const pending = cfg.CLOUD_LAYOUT === 'content' ? require('./cloud-catalog').pending() : null;
+    // Clean up can set an item aside, or delete it, while this pass is under way.
+    const gone = (r) => r.purged || (store.isHidden ? store.isHidden(r.id) : store.hiddenIds().has(r.id));
     for (const r of recs) {
       state.done++;
+      if (gone(r)) continue;
       if (pending?.has(r.id)) {
         try { await refineContent(r); }
         catch (error) {
+          if (gone(r)) continue;
           state.failed++; state.lastError = error.message;
           probe.at = 0; if (!await available()) break;
           continue;
         }
       }
-      if (await onCloud(r, { fresh: true })) continue;
+      if (await onCloud(r, { fresh: true })) {
+        if (shortHere.get(r.id) === false) {
+          shortHere.set(r.id, true);
+          state.failed++; state.lastError = 'A file on this PC is incomplete. Its whole copy in the cloud folder was kept.';
+          log('incomplete on this PC, whole in the cloud folder:', r.filename);
+        }
+        continue;
+      }
       const src = await localPathFor(r);
       if (!src || cloudPathsFor(r).some(file => path.relative(file, src) === '')) {
         // The file may be missing only because the drive just went away.
+        if (gone(r)) continue;
         probe.at = 0;
         if (!await available()) break;
         state.failed++; state.lastError = 'An original file is missing. Check your media folder.';
@@ -333,7 +360,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
           continue;
         }
         const dst = path.join(cfg.CLOUD_ROOT, newCloudRelative(r));
-        temporary = dst + '.whatsbackup-part';
+        temporary = dst + PART;
         if (path.resolve(src) === path.resolve(dst)) throw new Error('The cloud file is incomplete and no separate local copy is available.');
         await fs.promises.mkdir(path.dirname(dst), { recursive: true });
         await fs.promises.copyFile(src, temporary);
@@ -346,6 +373,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         known.set(r.id, { on: true, at: Date.now(), file: dst, size: want });
       } catch (e) {
         try { if (temporary) await fs.promises.rm(temporary, { force: true }); } catch (_) {}
+        if (gone(r)) continue;
         state.failed++; state.lastError = e.message;
         // The drive going away mid-sweep looks like a run of failures; stop
         // rather than fail every remaining item one by one.
@@ -355,6 +383,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
       // Yield now and then so a big first sweep does not stall the server.
       if (++i % 25 === 0) await new Promise((res) => setImmediate(res));
     }
+    if (!ids && !partsChecked && state.done === recs.length) await clearAbandonedParts(recs);
   } finally {
     state.running = false;
     if (typeof process !== 'undefined' && process.parentPort) {

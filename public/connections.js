@@ -3,7 +3,7 @@
 // desktop IPC bridge; no credential is put in a URL, localStorage or HTTP body.
 window.Connections = (() => {
   const $ = id => document.getElementById(id);
-  let active = false, timer = null, refreshing = false, gmailDirty = false, lastGmailImport = null, lastPhotosImport = null, lastPickerImport = null, latestPicker = null;
+  let active = false, timer = null, refreshing = false, gmailDirty = false, setupShown = false, lastGmailImport = null, lastPhotosImport = null, lastPickerImport = null, latestPicker = null;
   const desktop = window.desktop?.available ? window.desktop : null;
   const feedbackUntil = new Map();
   const post = (url, body = {}) => requestJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -12,6 +12,7 @@ window.Connections = (() => {
     if (feedback) feedbackUntil.set(id, Date.now() + 8000);
     const node = $(id); if (node) { node.textContent = text; node.className = (error ? 'bad-text' : 'muted') + ' small'; }
   }
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.dataset.reduceMotion === 'true';
   const date = value => value ? new Date(value).toLocaleString() : '';
   async function action(button, fn, statusId) {
     if (button.disabled) return;
@@ -47,7 +48,7 @@ window.Connections = (() => {
       <div class="row wrap"><button id="gp-picker-check" class="btn small hidden" type="button">Check selection</button><button id="gp-picker-setup" class="btn small" type="button">Google connection setup</button></div>
       <p class="muted small">Only the items you select are accessible. Up to 2,000 items per selection and 2 GB per downloaded file. Google photo downloads omit location metadata; videos are Google’s high-quality transcoded downloads. Use Takeout below when you need the full export and original files.</p>`;
     heading.after(picker, takeoutDetails); host.append(experimental);
-    const googleSetup = () => { const details = $('gmail-setup'); if (details) details.open = true; $('gmail-client-id')?.focus(); $('gmail-sec')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+    const googleSetup = () => { const details = $('gmail-setup'); if (details) details.open = true; $('gmail-client-id')?.focus(); $('gmail-sec')?.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' }); };
     $('gp-picker-setup').onclick = googleSetup;
     $('gp-picker-connect').onclick = event => action(event.currentTarget, async () => {
       if (!latestPicker?.configured) { googleSetup(); return; }
@@ -198,7 +199,8 @@ window.Connections = (() => {
     $('gmail-disconnect').disabled = !!state.busy || !state.linked || $('gmail-disconnect').dataset.working === 'true';
     $('gmail-stop').classList.toggle('hidden', !state.busy); $('gmail-stop').disabled = !!state.stopping;
     $('gmail-stop').textContent = state.status === 'connecting' ? 'Cancel sign-in' : 'Stop import';
-    if (!state.configured) $('gmail-setup').open = true;
+    // Once per visit, so that it can be closed again.
+    if (!state.configured && !setupShown) { setupShown = true; $('gmail-setup').open = true; }
     if (run?.finishedAt && !state.busy && run.finishedAt !== lastGmailImport) { lastGmailImport = run.finishedAt; if (run.saved) { fillSourceWhere(); refreshCounts(); } }
   }
 
@@ -234,7 +236,7 @@ window.Connections = (() => {
       if (results[1].status === 'fulfilled') renderGmail(results[1].value); else note('gmail-status', 'Gmail status is unavailable. Update and restart the desktop app.', true);
     } finally { refreshing = false; }
   }
-  function start() { if (active) return; active = true; loadOptions(); refreshCounts(); refresh(); timer = setInterval(() => { if (active) refresh(); }, 2500); }
+  function start() { if (active) return; active = true; setupShown = false; loadOptions(); refreshCounts(); refresh(); timer = setInterval(() => { if (active) refresh(); }, 2500); }
   function stop() { active = false; clearInterval(timer); timer = null; if ($('gmail-client-secret')) $('gmail-client-secret').value = ''; }
   setupPhotos(); setupGmail();
   const shortcuts=document.createElement('nav');shortcuts.className='source-shortcuts row wrap';shortcuts.setAttribute('aria-label','Jump to a source');

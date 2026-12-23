@@ -9,14 +9,14 @@
 const CONNECT_GRACE_MS = 5 * 60 * 1000;   // starting or signing in: the engine's own start watchdog allows 4 minutes
 const RETRY_GRACE_MS = 3 * 60 * 1000;     // a dropped link reconnects by itself; stay quiet this long
 const LINK_ALERT_MS = 10 * 60 * 1000;     // still not connected: tell the owner
-const FAILED_STARTS = 3;                  // engine exits in a row without ever getting ready
+const FAILED_STARTS = 3;                  // engine exits in a row without a good start
 
 const OK = 'tray-ok.ico', OFF = 'tray-off.ico', WARN = 'tray-warn.ico';
 const quiet = (label, icon) => ({ label, icon, alertKey: null });
 const warn = (label, alertKey = null) => ({ label, icon: WARN, alertKey });
 
 // engineUp      the engine process is running and its dashboard answers
-// failedStarts  engine exits in a row before it was ready
+// failedStarts  engine exits in a row before it was ready, or soon after
 // slowStart     the engine has been starting for minutes
 // unresponsive  the engine stopped answering its health check
 // status        the WhatsApp link, in the engine's own words; undefined when

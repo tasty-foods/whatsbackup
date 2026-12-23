@@ -44,7 +44,7 @@ window.Workspace = (() => {
   }
   function setLibrary(data) {
     library = { favorites:data.favorites || [], views:data.views || [] }; favoriteIds = new Set(library.favorites);
-    renderSavedViews(); if(F.favorite)render(allItems);else onRender();
+    renderSavedViews(); if(F.favorite)renderKeepingPlace(allItems);else onRender();
   }
   function renderSavedViews() {
     const box=node('saved-views'); box.replaceChildren();
@@ -345,36 +345,6 @@ window.Workspace = (() => {
       event.preventDefault();const tab=list[(next+list.length)%list.length];tab.focus();tab.click();
     });
   }
-  // History import: app.js hands every state poll to renderBackfill(), so an
-  // import started from the tray, the schedule or another window shows here
-  // too, and can be stopped. Only installed when app.js has none of its own.
-  if(typeof window.renderBackfill!=='function' && node('btn-backfill-stop')){
-    let seen=false,stopping=false;
-    const say=(text,tone)=>{const box=node('backfill-status');if(!box)return;const span=document.createElement('span');span.className=tone||'';span.textContent=text;box.replaceChildren(span);};
-    window.renderBackfill=bf=>{
-      const start=node('btn-backfill'),stop=node('btn-backfill-stop'),bar=node('backfill-bar');
-      if(!start||!bf)return;
-      if(bf.running){
-        seen=true;start.disabled=true;stop.classList.remove('hidden');stop.disabled=stopping;
-        node('backfill-progress')?.classList.remove('hidden');
-        if(bar)bar.style.width=(bf.totalChats?Math.round((bf.doneChats||0)/bf.totalChats*100):0)+'%';
-        say(stopping?'Stopping after the current chat…':`Scanning chats ${bf.doneChats||0}/${bf.totalChats||0} · ${bf.saved||0} new items found`);
-        return;
-      }
-      stop.classList.add('hidden');
-      if(!seen)return;
-      const stopped=stopping||bf.cancelled;seen=false;stopping=false;start.disabled=false;
-      if(bar)bar.style.width='100%';
-      if(bf.error)say(bf.error,'bad-text');
-      else if(stopped)say(`Import stopped after ${bf.doneChats||0} of ${bf.totalChats||0} chats. What was found is kept. Click Import history now to continue.`,'warn-text');
-      else if(bf.finishedAt)say(`Done - imported ${bf.saved||0} item(s) from ${bf.totalChats||0} chats${bf.skipped?`, ${bf.skipped} skipped (mostly media WhatsApp no longer stores)`:''}.`,'ok-text');
-    };
-    node('btn-backfill-stop').addEventListener('click',async event=>{
-      const button=event.currentTarget;button.disabled=true;stopping=true;say('Stopping after the current chat…');
-      try{const result=await requestJson('/api/backfill/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(result&&result.ok===false)throw new Error(result.message||'The import could not be stopped.');}
-      catch(error){stopping=false;button.disabled=false;say(error.message||'The import could not be stopped.','bad-text');}
-    });
-  }
   const overlays=['settings','lightbox','save-view-dialog','wizard','reels'].map(node).filter(Boolean);
   const syncModal=()=>{
     const open=overlays.some(el=>!el.classList.contains('hidden'));
@@ -389,15 +359,22 @@ window.Workspace = (() => {
   // app.js has already opened the start view remembered on this PC.
   const viewsAtStart = viewChanges;
   onView(currentView);   // the title for that view, which app.js could not set before this module existed
+  let retryTimer = null, tries = 0, loadFailed = false;
   async function init(){
+    clearTimeout(retryTimer);
     try {
       const [settings,data]=await Promise.all([requestJson('/api/settings'),requestJson('/api/library')]);
-      applyPreferences(settings.settings);setLibrary(data);ready=true;
+      loadFailed=false;applyPreferences(settings.settings);setLibrary(data);ready=true;
+      window.noteSettingsRestored?.(settings.settings.settingsRestoredAt);
       // Only when the saved choice differs from what is already showing, and
       // nobody has moved since: opening the same view again loads its data twice.
-      if(viewChanges===viewsAtStart && currentView!==preferences.uiStartView && !window.DashboardResume?.restoring())setView(preferences.uiStartView);
-    }catch(error){toast('Some workspace preferences could not load: '+error.message);}
+      if(!tries && viewChanges===viewsAtStart && currentView!==preferences.uiStartView && !window.DashboardResume?.restoring())setView(preferences.uiStartView);
+    }catch(error){
+      if(!tries)toast('Some workspace preferences could not load: '+error.message);
+      loadFailed=true;if(F.favorite)renderKeepingPlace(allItems);
+      retryTimer=setTimeout(init,Math.min(60000,3000*2**tries++));
+    }
   }
   const whenReady = init();
-  return {toast,setLibrary,scheduleLocation,openLibraryFilters,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,hasSelection:()=>selecting||selected.size>0};
+  return {toast,setLibrary,scheduleLocation,openLibraryFilters,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,load:init,loadFailed:()=>loadFailed,hasSelection:()=>selecting||selected.size>0};
 })();

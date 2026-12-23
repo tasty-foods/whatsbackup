@@ -78,6 +78,9 @@
   let info = null, infoAt = 0, infoLoading = null;   // what can be searched, and what the AI may do
   let state = null;                                  // the search on screen
   let tab = 'all';
+  // Which pictures are shown under Photos: '' for all of them, or one origin.
+  const ORIGINS = [['', 'All'], ['real', 'Real photos'], ['ai', 'AI images'], ['made', 'Screenshots and designs']];
+  let origin = '';
   let order = '';                                    // an order picked on screen; '' is the order asked for
   let seq = 0, live = null, typing = 0;
   const items = new Map();                           // key -> everything on screen that can be opened
@@ -116,7 +119,7 @@
     if (!offset) {
       box.value=''; boxChanged(); clearButton.classList.remove('hidden');
       box.placeholder='Looking for pictures like '+file.name;
-      tab='all'; order=''; desk.reset();
+      tab='all'; origin=''; order=''; desk.reset();
       startEl.classList.add('hidden'); outEl.classList.add('hidden');
     }
     try {
@@ -169,10 +172,10 @@
       const shape = shapeOf({ groups: event.groups || {}, total: event.total || 0 });
       const first = state !== next;
       const same = !!state && !event.plan?.visual && state.query === next.query && state.shape === shape && !outEl.classList.contains('hidden');
-      if (same) next.expanded = state.expanded;
-      Object.assign(next, { shape, coverage:event.coverage, stage: event.stage, plan: event.plan, groups: event.groups || {}, counts: event.counts || {}, total: event.total || 0, top: event.top || [], loose: !!event.loose });
+      if (same) { next.expanded = state.expanded; next.picked = state.picked; } else next.picked = {};
+      Object.assign(next, { shape, coverage:event.coverage, stage: event.stage, plan: event.plan, groups: event.groups || {}, counts: event.counts || {}, origins: event.origins || null, total: event.total || 0, top: event.top || [], loose: !!event.loose });
       state = next;
-      if (tab !== 'all' && !next.counts[tab]) tab = 'all';
+      if (tab !== 'all' && !next.counts[tab]) { tab = 'all'; origin = ''; }
       if (same) { index(); renderUnderstood(); renderNotices(); renderAnswer(); renderTabs(); renderBest(); } else render();
       if (!next.full) setStatus(foundText(next));
       // A connection answer can appear before search finishes. Later result
@@ -199,6 +202,7 @@
     next.done = true;
     if (state !== next) { state = next; render(); } else { renderAnswer(); renderBest(); if (!next.total) renderGroups(); }
     if (next.submitted || next.reply?.services?.length) displayDesk(next);
+    loadOrigin(next);
     if (!next.failed) setStatus(next.appOnly ? (next.verifying ? 'Checking current connections…' : 'Request complete') : foundText(next));
     if (next.submitted && (next.total || next.appOnly)) remember(next.query);
   }
@@ -211,11 +215,12 @@
     if (live) { live.abort(); live = null; }
     const mine = ++seq;
     desk.reset();
-    if (!keep) tab='all';
-    if (!query) { boxChanged(); state = null; tab = 'all'; busy(false); setStatus(''); showStart(); return; }
+    // The same results may come back: what a tab or an origin hid is drawn again.
+    if (!keep) { if (state && (tab !== 'all' || origin)) state.shape = ''; tab='all'; origin=''; }
+    if (!query) { boxChanged(); state = null; tab = 'all'; origin = ''; busy(false); setStatus(''); showStart(); return; }
     const useAi = full && aiWanted();
     const stop = live = new AbortController();
-    const next = { query, began:performance.now(), submitted:full, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, cost: 0, ms: 0, ai: null, done: false, failed: false };
+    const next = { query, began:performance.now(), submitted:full, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, picked: {}, origins: null, cost: 0, ms: 0, ai: null, done: false, failed: false };
     const before = keep && state && state.query === query ? state : null;
     if (before) Object.assign(next, { best: before.best, answer: before.answer, sources: before.sources, read: before.read, checked: before.checked });
     busy(true);
@@ -281,6 +286,9 @@
       await next.verify;
     } catch (error) {
       if (stop.signal.aborted || mine !== seq) return;
+      // Whatever is still on screen from an earlier search is not the answer to this one.
+      next.failed = true;
+      finished(next);
       setStatus(error && error.name === 'TypeError' ? 'The app did not answer. Try again in a moment.' : ((error && error.message) || 'The search failed. Try again in a moment.'), true);
     } finally {
       if (mine === seq) { live = null; busy(false); }
@@ -303,6 +311,28 @@
       button.disabled = false;
       button.textContent = 'Try again';
       setStatus(error.message || 'Could not load the rest.', true);
+    }
+  }
+
+  // The pictures of the chosen origin that the first screenful does not hold.
+  async function loadOrigin(s = state) {
+    const pick = origin;
+    // Not while the request is still being read: finished() asks again.
+    if (!s || !s.done || !s.origins || !pick || s.picked[pick] || s.picking === pick || !s.origins[pick]) return;
+    const here = s.expanded.image || s.groups.image || [];
+    if (here.filter((it) => it.origin === pick).length >= s.origins[pick]) return;
+    s.picking = pick; s.pickFailed = '';
+    if (state === s) renderGroups();
+    try {
+      const data = await post('/api/find', { q: s.archive||s.query, ai: s.full, check: false, expand: 'image', origin: pick, sort: order });
+      s.picked[pick] = (data.groups && data.groups.image) || [];
+    } catch (error) {
+      if (state === s) setStatus(error.message || 'Could not load the rest.', true);
+      s.pickFailed = pick;
+    } finally {
+      if (s.picking === pick) s.picking = '';
+      // Also for a later search that shares these pictures; and what was not drawn can still be opened.
+      if (state && state.picked === s.picked) { if (origin === pick) render(); else index(); }
     }
   }
 
@@ -461,7 +491,8 @@
     const chosen = order || (s.plan && (s.plan.sort === 'newest' || s.plan.sort === 'oldest') ? s.plan.sort : 'relevance');
     const option = (value, name) => '<option value="' + value + '"' + (chosen === value ? ' selected' : '') + '>' + name + '</option>';
     tabsEl.innerHTML = (present.length > 1 ? button('all', 'All', s.total) + present.map((t) => button(t.type, t.name, s.counts[t.type])).join('') : '')
-      + '<label class="find-sort">Order <select id="find-order" class="txt">' + option('relevance', 'Best match') + option('newest', 'Newest first') + option('oldest', 'Oldest first') + '</select></label>';
+      + '<label class="find-sort">Order <select id="find-order" class="txt">' + option('relevance', 'Best match') + option('newest', 'Newest first') + option('oldest', 'Oldest first') + '</select></label>'
+      + (s.origins && s.counts.image && (everything() || tab === 'image') ? originsHtml(s, tab === 'image' ? origin : '') : '');
   }
 
   function bestHtml(s) {
@@ -482,19 +513,32 @@
     if (!list.length) return '';
     return '<section class="find-group find-best"><header><h3>' + heading + '</h3></header><div class="find-rows">' + list.map((it) => rowHtml(it, reasons.get(it.key))).join('') + '</div></section>';
   }
+  // One click from everything to only real photos, or only what AI made.
+  function originsHtml(s, pick) {
+    const n = (key) => (key ? s.origins[key] : s.counts.image) || 0;
+    if (n('') < 2 && !pick) return '';
+    return '<div class="find-chips find-origins" role="group" aria-label="Which pictures to show">'
+      + ORIGINS.filter(([key]) => key !== 'made' || n(key) || pick === key).map(([key, name]) => '<button class="find-chip" type="button" data-origin="' + (key || 'all') + '" aria-pressed="' + (pick === key) + '"'
+        + (n(key) || pick === key ? '' : ' disabled') + '>' + name + '<i>' + num(n(key)) + '</i></button>').join('') + '</div>';
+  }
   function groupHtml(s, t, whole) {
-    const all = (whole && s.expanded[t.type]) || s.groups[t.type] || [];
-    const total = s.counts[t.type] || 0;
+    const pick = whole && t.type === 'image' && s.origins ? origin : '';
+    const about = pick === 'real' || pick === 'ai' ? '<p class="find-small find-about">AI images are the ones ChatGPT or Gemini made, copies of those, and files an AI maker named. An AI picture someone else sent you can still be under Real photos.</p>' : '';
+    const loaded = (whole && s.expanded[t.type]) || s.groups[t.type] || [];
+    const all = pick ? s.picked[pick] || loaded.filter((it) => it.origin === pick) : loaded;
+    const total = (pick ? s.origins[pick] : s.counts[t.type]) || 0;
     const list = whole ? all : all.slice(0, t.preview);
     const body = t.tiles ? '<div class="find-grid">' + list.map(tileHtml).join('') + '</div>' : '<div class="find-rows">' + list.map((it) => rowHtml(it)).join('') + '</div>';
     const more = !whole && total > list.length ? '<button class="find-link" type="button" data-tab="' + t.type + '">Show all ' + num(total) + '</button>' : '';
     let foot = '';
-    if (whole && total > all.length) {
-      foot = s.expanded[t.type]
+    if (pick && total > all.length && !s.picked[pick]) {
+      foot = s.pickFailed === pick ? '<button class="btn small" type="button" data-origin="' + pick + '">Show all ' + num(total) + '</button>' : '<p class="find-small">Loading the rest…</p>';
+    } else if (whole && total > all.length) {
+      foot = pick || s.expanded[t.type]
         ? '<p class="find-small">Showing the first ' + num(all.length) + ' of ' + num(total) + '. Add a word, a name or a date to narrow it down.</p>'
         : '<button class="btn small" type="button" data-expand="' + t.type + '">Show all ' + num(total) + '</button>';
     }
-    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(t.name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + body + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
+    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(t.name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + about + (list.length || !pick ? body : '<p class="find-note is-plain">None of these pictures.</p>') + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
   }
   function unreadText() {
     const u = (info && info.unread) || {};
@@ -506,7 +550,9 @@
     return { text: listed(parts), n: (u.images || 0) + (u.videos || 0) + (u.documents || 0) + (u.audio || 0) };
   }
   function emptyHtml(s) {
-    if (s.full && !s.done && !s.failed) return '<div class="find-empty"><h3>Nothing with these exact words</h3><p>The AI is reading your request to look further.</p></div>';
+    // The status line above says what went wrong.
+    if (s.failed) return '<div class="find-empty"><h3>The search did not finish</h3><p>Your files and messages are not affected.</p><button type="button" class="btn" data-search-again>Try again</button></div>';
+    if (s.full && !s.done) return '<div class="find-empty"><h3>Nothing with these exact words</h3><p>The AI is reading your request to look further.</p></div>';
     const tips = [];
     if (!s.full && aiWanted()) tips.push('Press Enter to ask your AI provider.');
     const p = s.plan;
@@ -535,7 +581,7 @@
     const lists = Object.values(state.groups);
     state.partialOnly = !!state.loose && lists.length > 0 && lists.every((list) => list.every((it) => it.partial));
     for (const list of Object.values(state.groups)) for (const it of list) items.set(it.key, it);
-    for (const list of Object.values(state.expanded)) for (const it of list) items.set(it.key, it);
+    for (const list of [...Object.values(state.expanded), ...Object.values(state.picked || {})]) for (const it of list) items.set(it.key, it);
   }
   // What was found and in what order, to tell a new answer from the same one again.
   const shapeOf = (s) => TYPES.map((t) => (s.groups[t.type] || []).map((it) => it.key + '|' + (it.snippet || '') + (it.partial ? '~' : '')).join(',')).join(';') + '#' + s.total;
@@ -544,7 +590,7 @@
     if (!s) { showStart(); return; }
     // The result or the control in use keeps the focus across a redraw.
     const active = document.activeElement && view.contains(document.activeElement) ? document.activeElement : null;
-    const hold = active && active !== box ? (active.dataset.key ? '[data-key="' + CSS.escape(active.dataset.key) + '"]' : active.dataset.tab ? '[data-tab="' + CSS.escape(active.dataset.tab) + '"]' : active.id ? '#' + CSS.escape(active.id) : '') : '';
+    const hold = active && active !== box ? (active.dataset.key ? '[data-key="' + CSS.escape(active.dataset.key) + '"]' : active.dataset.tab ? '[data-tab="' + CSS.escape(active.dataset.tab) + '"]' : active.dataset.origin ? '[data-origin="' + CSS.escape(active.dataset.origin) + '"]' : active.id ? '#' + CSS.escape(active.id) : '') : '';
     const region = hold && active.closest('#find-answer, #find-tabs, #find-results');
     startEl.classList.add('hidden');
     outEl.classList.remove('hidden');
@@ -735,6 +781,8 @@
   /* ---------- speaking ---------- */
   const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   let hearing = null;   // the recording in progress
+  let starting = null;  // the microphone has been asked for and has not answered yet
+  let said = null;      // the recording that is being written out
   function micProblem(error) {
     const name = error && error.name;
     if (name === 'NotAllowedError' || name === 'SecurityError') return 'The microphone is blocked for this app. Allow it under Windows Settings, Privacy & security, Microphone.';
@@ -747,24 +795,36 @@
     if (!h) return;
     hearing = null;
     h.send = send;
+    if (send) said = h;
     clearInterval(h.timer);
     try { if (h.recorder.state !== 'inactive') h.recorder.stop(); else h.finish(); } catch (_) { h.finish(); }
   }
+  // Another screen is open now: nothing there shows that the microphone is on,
+  // and what was said is no longer waited for.
+  function leave() {
+    starting = null;
+    stopHearing(false);
+    if (said) { said.send = false; said.stop.abort(); said = null; }
+  }
   async function hear() {
     if (hearing) { stopHearing(true); return; }
+    if (starting) return;
     if (info && !info.voice) {
       setStatus(aiReady() ? 'No AI provider in your chain writes out speech. OpenAI and Groq do.' : 'Speaking needs the AI switched on: the speech model writes out what you say.', true);
       return;
     }
     let stream;
+    const turn = starting = {};
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }); }
-    catch (error) { setStatus(micProblem(error), true); return; }
+    catch (error) { if (starting === turn) { starting = null; setStatus(micProblem(error), true); } return; }
+    if (starting !== turn) { stream.getTracks().forEach((t) => t.stop()); return; }
+    starting = null;
     const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
     let recorder;
     try { recorder = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined); }
     catch (_) { stream.getTracks().forEach((t) => t.stop()); setStatus('This PC cannot record from the microphone here.', true); return; }
     const chunks = [];
-    const h = hearing = { recorder, send: false, timer: 0, finish: null };
+    const h = hearing = { recorder, send: false, timer: 0, finish: null, stop: new AbortController() };
     // The sound level, for the meter and to stop by itself once you have finished speaking.
     let context = null, analyser = null, samples = null;
     try {
@@ -792,9 +852,10 @@
       busy(true);
       setStatus('Writing out what you said…');
       try {
-        const response = await fetch('/api/find/voice', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob, signal: AbortSignal.timeout(60000) });
+        const response = await fetch('/api/find/voice', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob, signal: AbortSignal.any([h.stop.signal, AbortSignal.timeout(60000)]) });
         let data = {};
         try { data = await response.json(); } catch (_) { data = {}; }
+        h.stop.signal.throwIfAborted();
         if (!response.ok || !data.text) throw new Error(data.error || 'The recording could not be written out. Type the request instead.');
         if (mine !== seq) return;
         box.value = data.text;
@@ -804,8 +865,9 @@
       } catch (error) {
         if (mine !== seq) return;
         busy(false);
+        if (h.stop.signal.aborted) { setStatus(''); return; }
         setStatus(error && error.name === 'TimeoutError' ? 'Writing out the recording took too long. Type the request instead.' : ((error && error.message) || 'The recording could not be written out.'), true);
-      }
+      } finally { if (said === h) said = null; }
     };
     recorder.ondataavailable = (event) => { if (event.data && event.data.size) chunks.push(event.data); };
     recorder.onstop = () => h.finish();
@@ -879,6 +941,9 @@
     if (!text.trim()) { search(''); return; }
     typing = setTimeout(() => search(text), 170);
   });
+  // The engine lets go of the words after five idle minutes. Going back to the
+  // box has them read again before anything is typed.
+  box.addEventListener('focus', () => { if (info && Date.now() - infoAt > 4 * 60 * 1000) loadInfo(true); });
   box.addEventListener('compositionend', () => { clearTimeout(typing); const text = box.value; typing = setTimeout(() => search(text), 170); });
   box.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault();if (!event.repeat) form.requestSubmit();return; }
@@ -909,6 +974,7 @@
     if (button.dataset.key) { open(items.get(button.dataset.key)); return; }
     if (button.dataset.tab) {
       tab = button.dataset.tab;
+      if (tab !== 'image') origin = '';
       renderTabs();
       renderBest();
       renderGroups();
@@ -919,8 +985,19 @@
       if (top < 0) window.scrollTo({ top: Math.max(0, window.scrollY + top - 96), behavior: 'instant' });
       return;
     }
+    if (button.dataset.origin) {
+      origin = button.dataset.origin === 'all' ? '' : button.dataset.origin;
+      // Choosing one means these pictures and nothing else; "All" stays where it is.
+      if (origin) tab = 'image';
+      loadOrigin();
+      renderTabs(); renderBest(); renderGroups();
+      const again = tabsEl.querySelector('[data-origin="' + (origin || 'all') + '"]');
+      if (again) again.focus({ preventScroll: true });
+      return;
+    }
     if (button.dataset.expand) { expand(button.dataset.expand, button); return; }
     if (button.hasAttribute('data-clear-query')) { clearButton.click(); return; }
+    if (button.hasAttribute('data-search-again')) { search(state.query, { full: state.submitted }); return; }
     if (button.dataset.ask) { ask(button.dataset.ask); return; }
     if ('forget' in button.dataset) { prefs.recent = []; savePrefs(); showStart(); return; }
     if (button.dataset.act) act(button);
@@ -942,7 +1019,7 @@
   });
 
   window.addEventListener('resize',()=>{if (box.value && !view.classList.contains('hidden')) boxChanged();});
-  window.Find = { enter, ask, run, focus, refresh: () => loadInfo(true) };
+  window.Find = { enter, leave, ask, run, focus, refresh: () => loadInfo(true) };
   syncAi();
   if (typeof currentView !== 'undefined' && currentView === 'search') enter();
   window.addEventListener('hashchange', openCitation);

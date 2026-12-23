@@ -21,11 +21,13 @@ const settings = require('./settings');
 const messages = require('./messages');
 
 const FOLDER = 'Archive data';
+const NAMES = ['conversations.db', 'index.ndjson', 'library.json', 'quarantine.json', 'quarantine-manifest.ndjson'];
 const EVERY_MS = 24 * 3600 * 1000;
 const CHECK_MS = 30 * 60 * 1000;
 const FIRST_CHECK_MS = 3 * 60 * 1000;
 const RETRY_AFTER_FAIL_MS = 6 * 3600 * 1000;   // a failed daily copy is tried again after this, not every half hour
 const ROTATE_AFTER_MS = 20 * 3600 * 1000;      // the copy in the cloud becomes ".previous" only once it is this old
+const KEEP_LARGER_MS = 30 * 24 * 3600 * 1000;  // how long a much larger copy, replaced on purpose, stays the previous one
 const INDEX_GUARD_BYTES = 64 * 1024;
 
 const state = { running: false, lastAt: 0, lastError: null, failedAt: 0, bytes: 0, files: 0 };
@@ -35,7 +37,10 @@ const log = (...a) => console.log('[archive-backup]', ...a);
 const targetDir = () => (cfg.CLOUD_ROOT ? path.join(cfg.CLOUD_ROOT, FOLDER) : null);
 const enabled = () => !!settings.read().backupConversations;
 const previousOf = (file) => file.replace(/(\.[^.\\/]+)$/, '.previous$1');
+const replacedOf = (file) => file.replace(/(\.[^.\\/]+)$/, '.replaced$1');
 const sizeOf = async (file) => { try { return (await fs.promises.stat(file)).size; } catch (_) { return 0; } };
+// The same, but a drive that does not answer is not a file of nothing.
+const heldBytes = async (file) => { try { return (await fs.promises.stat(file)).size; } catch (e) { if (e.code === 'ENOENT') return 0; throw e; } };
 
 // A consistent copy of the live database. The online backup reads it page by
 // page without holding the engine up; VACUUM INTO is the fallback where the
@@ -60,22 +65,57 @@ async function stage(src, dest) {
   try { const now = new Date(); await fs.promises.utimes(part, now, now); } catch (_) {}
   return part;
 }
+// A virus scan or a sync client can hold a file for a moment.
+async function rename(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await fs.promises.rename(from, to); }
+    catch (e) {
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+// A rename takes the place of the file that has the name, so there is no
+// moment without a copy. Some drives do not allow that, nor does Windows while
+// another program has that file open: then it is moved to a name of its own
+// (".replaced") until the new one is there. Stopped in between, the next run
+// finds it under that name - see settle().
+async function replace(from, to) {
+  try { return await rename(from, to); }
+  catch (e) {
+    const side = replacedOf(to);
+    try { if (!await heldBytes(to)) throw e; await rename(to, side); } catch (_) { throw e; }
+    try { await rename(from, to); }
+    catch (_) { try { await rename(side, to); } catch (_) {} throw e; }
+    await fs.promises.rm(side, { force: true }).catch(() => {});
+  }
+}
+async function settle(file) {
+  const side = replacedOf(file);
+  if (!await heldBytes(side)) return;
+  if (await heldBytes(file)) await fs.promises.rm(side, { force: true });
+  else await rename(side, file);
+}
 // The copy it replaces is kept as ".previous" when it is a day old, so there
 // are always two days - a second run on the same day (or "Copy now" pressed
 // twice) replaces today's copy and leaves yesterday's alone. A much larger
-// copy being replaced on purpose is always kept.
+// copy being replaced on purpose is kept, and stays the previous one for a
+// month or until the archive has grown back. It is put back when the drive fails.
 async function place(part, dest) {
-  let old = null;
+  const previous = previousOf(dest);
+  let old = null, larger = false, aside = false;
   try { old = await fs.promises.stat(dest); } catch (_) {}
   if (old && old.size) {
+    try { const p = await fs.promises.stat(previous); larger = p.size > INDEX_GUARD_BYTES && p.size > 2 * old.size && Date.now() - p.mtimeMs < KEEP_LARGER_MS; } catch (_) {}
     const aged = Date.now() - old.mtimeMs >= ROTATE_AFTER_MS;
     const shrinking = old.size > 2 * (await sizeOf(part));
-    if (aged || shrinking) {
-      await fs.promises.rm(previousOf(dest), { force: true });
-      await fs.promises.rename(dest, previousOf(dest));
-    } else await fs.promises.rm(dest, { force: true });
+    if ((aged || shrinking) && !larger) { await replace(dest, previous); aside = true; }
   }
-  await fs.promises.rename(part, dest);
+  try { await replace(part, dest); }
+  catch (e) {
+    if (aside) { try { await rename(previous, dest); } catch (_) {} }
+    throw e;
+  }
   return sizeOf(dest);
 }
 
@@ -107,6 +147,7 @@ async function run({ force = false, reason = 'manual' } = {}) {
   const temps = [snap], parts = [];
   try {
     await fs.promises.mkdir(dir, { recursive: true });
+    for (const name of NAMES) for (const file of [path.join(dir, name), previousOf(path.join(dir, name))]) await settle(file);
     await snapshotDatabase(snap);
     // A nearly empty archive must not replace a full one: that is what a
     // fresh install on a new PC would do to the very copy it should be

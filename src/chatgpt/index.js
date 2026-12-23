@@ -108,9 +108,18 @@ async function launch({ headed = false } = {}) {
 let closingBrowser = null;
 async function closeBrowser() {
   const b = browser; browser = null;
-  if (b) closingBrowser = (async () => { try { await b.close(); } catch (_) {} })();
+  if (b) closingBrowser = endBrowser(b);
   const pending = closingBrowser;
   if (pending) { await pending; if (closingBrowser === pending) closingBrowser = null; }
+}
+// A Chrome that does not close is ended: waiting for it would leave the import
+// busy, and every later look turned away, until the app is started again.
+const CLOSE_LIMIT_MS = 20 * 1000;
+function endBrowser(b) {
+  return new Promise((resolve) => {
+    const limit = setTimeout(() => { try { b.process().kill(); } catch (_) {} resolve(); }, CLOSE_LIMIT_MS);
+    (async () => { try { await b.close(); } catch (_) {} clearTimeout(limit); resolve(); })();
+  });
 }
 
 async function openPage(b) {
@@ -249,7 +258,11 @@ async function checkLink() {
   } catch (e) {
     state.lastError = e.message; state.status = 'error';
     return false;
-  } finally { await closeBrowser(); finish(); }
+  } finally {
+    await closeBrowser(); finish();
+    // A look that came due meanwhile was turned away; it is not left out.
+    if (!timer || !state.linked) schedule(UNSURE_RETRY_MS);
+  }
 }
 
 /* ---------------- the scan ---------------- */
@@ -262,7 +275,7 @@ async function checkLink() {
 // one failed chat or one failed picture, not a scan that never ends.
 const REQ_TIMEOUT_MS = 45 * 1000;
 const READ_PAUSE_MS = 700;                   // between conversation reads; grows when the server pushes back
-const NO_ANSWER_LIMIT = 5;                   // chats in a row with no answer before the slow search gives up for now
+const NO_ANSWER_LIMIT = 5;                   // chats (or pictures) in a row with no answer before that part is left for the next look
 const CHAT_BUDGET_MS = 90 * 60 * 1000;       // the slow search's share of one look, so the quick lists run every interval
 const UNSURE_RETRY_MS = 30 * 60 * 1000;      // how soon to look again when the sign-in could not be checked
 const NO_STATUS_WAIT_MS = 15 * 1000;         // longest wait after a read that got no answer at all
@@ -396,7 +409,9 @@ async function fetchImage(page, token, fileId) {
   }, token, fileId, REQ_TIMEOUT_MS * 2);
 }
 
-const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'untitled';
+// The cut can fall in the middle of an emoji; the half that is left has no
+// place in a web address and would end the import with an error.
+const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/, '') || 'untitled';
 const stamp = (ms) => {
   const d = new Date(ms || Date.now());
   const p = (n) => String(n).padStart(2, '0');
@@ -451,12 +466,14 @@ function openLedger(takeUploads, takeGenerated) {
 
 // One picture from a conversation, saved now. Returns what became of it:
 // 'saved', 'skipped' (not wanted, or already here), 'gone' (ChatGPT no longer
-// has it — no point asking again) or 'retry' (worth another try next time).
+// has it — no point asking again), 'retry' (worth another try next time) or
+// 'no answer' (the same, but it took its full time or the connection was lost).
+const SLOW_MS = 10 * 1000;
 async function savePart(page, token, part, takeUploads, takeGenerated, run) {
   if (part.role === 'user' ? !takeUploads : !takeGenerated) { run.skipped++; return 'skipped'; }
   const id = 'chatgpt_' + part.fileId;
   if (store.has(id)) { run.skipped++; return 'skipped'; }
-  let got;
+  let got; const asked = Date.now();
   try { got = await fetchImage(page, token, part.fileId); }
   catch (e) { got = { error: e.message }; }
   if (!got || got.error) {
@@ -465,33 +482,37 @@ async function savePart(page, token, part, takeUploads, takeGenerated, run) {
     run.failed++; run.failedImages++; if (!run.firstError) run.firstError = why;
     // Old pictures ChatGPT has since let go of answer 404 or carry no link.
     if (/\b(404|410)\b|no url/.test(why)) { run.gone = (run.gone || 0) + 1; return 'gone'; }
-    return 'retry';
+    if (/^(download|bytes) \d/.test(why)) return / 429$/.test(why) ? 'no answer' : 'retry';
+    return /timed? ?out|closed|destroyed|detached|disconnected/i.test(why) || Date.now() - asked > SLOW_MS ? 'no answer' : 'retry';
   }
-  const ts = part.createTime ? Math.round(part.createTime * 1000) : Date.now();
-  const ext = extFor(got.mime || part.mime, got.name);
-  const filename = `${stamp(ts)}__chatgpt__${safe(part.title)}__${part.fileId.slice(-10)}.${ext}`;
-  const bytes = Buffer.from(got.b64, 'base64');
-  try { fs.writeFileSync(path.join(cfg.IMAGES_DIR, filename), bytes); }
-  catch (e) { run.failed++; run.failedImages++; if (!run.firstError) run.firstError = e.message; return 'retry'; }
-  const rec = {
-    id, ts,
-    // What you sent in is "out", what came back is "in" — the same reading
-    // the gallery already gives the two directions of a chat.
-    dir: part.role === 'user' ? 'out' : 'in',
-    kind: 'image',
-    source: 'chatgpt',
-    chat: part.title || 'ChatGPT',
-    number: '',
-    mimetype: got.mime || part.mime || ('image/' + (ext === 'jpg' ? 'jpeg' : ext)),
-    filename,
-    serve: '/media/images/' + encodeURIComponent(filename),
-    size: bytes.length,
-    // Nothing written in the conversation comes with the photo — not even the
-    // prompt behind it. The card promises only photos, and so does this.
-    caption: '',
-    generated: !!part.generated,
-    cloud: false,
-  };
+  let rec;
+  // One picture that cannot be named or written does not end the import.
+  try {
+    const ts = part.createTime ? Math.round(part.createTime * 1000) : Date.now();
+    const ext = extFor(got.mime || part.mime, got.name);
+    const filename = `${stamp(ts)}__chatgpt__${safe(part.title)}__${part.fileId.slice(-10)}.${ext}`;
+    const bytes = Buffer.from(got.b64, 'base64');
+    rec = {
+      id, ts,
+      // What you sent in is "out", what came back is "in" — the same reading
+      // the gallery already gives the two directions of a chat.
+      dir: part.role === 'user' ? 'out' : 'in',
+      kind: 'image',
+      source: 'chatgpt',
+      chat: part.title || 'ChatGPT',
+      number: '',
+      mimetype: got.mime || part.mime || ('image/' + (ext === 'jpg' ? 'jpeg' : ext)),
+      filename,
+      serve: '/media/images/' + encodeURIComponent(filename),
+      size: bytes.length,
+      // Nothing written in the conversation comes with the photo — not even the
+      // prompt behind it. The card promises only photos, and so does this.
+      caption: '',
+      generated: !!part.generated,
+      cloud: false,
+    };
+    fs.writeFileSync(path.join(cfg.IMAGES_DIR, filename), bytes);
+  } catch (e) { run.failed++; run.failedImages++; if (!run.firstError) run.firstError = e.message; return 'retry'; }
   if (store.addRecord(rec)) {
     run.saved++;
     try { require('../ai').noteNewMedia(rec); } catch (_) {}
@@ -507,6 +528,8 @@ async function scan({ reason = 'manual' } = {}) {
   if (!hasProfile()) { state.status = 'unlinked'; return { ok: false, error: 'not connected' }; }
   begin(); state.status = 'scanning'; state.lastError = null; state.progress = { conversations: 0, of: 0, images: 0, saved: 0 };
   const run = { conversations: 0, images: 0, saved: 0, skipped: 0, failed: 0, failedChats: 0, failedImages: 0, firstError: null, at: Date.now(), reason };
+  const before = (state.lastRun && state.lastRun.unanswered) || [];
+  if (before.length) run.unanswered = before;
   let ledger = null, retryMs = 0;
   const STOPPED = new Error('stopped');
   try {
@@ -529,7 +552,24 @@ async function scan({ reason = 'manual' } = {}) {
     const takeUploads = want.chatgptUploads !== false, takeGenerated = want.chatgptGenerated !== false;
     const searchChats = want.chatgptSearchChats !== false;
     fs.mkdirSync(cfg.IMAGES_DIR, { recursive: true });
-    const seenFiles = new Set();
+    const seenFiles = new Set(), owed = new Set();
+    // At a minute and a half for each picture that never comes, a list of
+    // hundreds would keep a dead connection busy for half a day.
+    let silent = 0, picturesStopped = false;
+    // Pictures that gave no answer at an earlier look, and the chats they are
+    // in, come last: a few of them must not keep everything behind them out.
+    const late = new Set(before);
+    const lateLast = (list, idOf) => [...list].sort((a, b) => before.indexOf(idOf(a)) - before.indexOf(idOf(b)));
+    const noteAnswer = (id, came) => { late.delete(id); if (!came) late.add(id); run.unanswered = [...late].slice(-500); };
+    const take = async (part, chatId) => {
+      const outcome = await savePart(page, token, part, takeUploads, takeGenerated, run);
+      if (outcome === 'no answer') silent++; else if (outcome !== 'skipped') silent = 0;
+      if (outcome === 'no answer' || outcome === 'retry') owed.add(part.fileId);
+      if (silent >= NO_ANSWER_LIMIT && !before.includes(part.fileId)) picturesStopped = true;
+      if (halted()) return;
+      if (outcome === 'no answer' || late.has(part.fileId)) noteAnswer(part.fileId, outcome !== 'no answer');
+      if (chatId && outcome === 'no answer') noteAnswer(chatId, false);
+    };
 
     // 1. The images ChatGPT made, and your latest uploads — straight from the
     //    lists ChatGPT's Library page reads. Seconds, and no chat is opened.
@@ -537,20 +577,21 @@ async function scan({ reason = 'manual' } = {}) {
       state.progress = { phase: 'made', images: 0, saved: 0 };
       const made = await listMadeImages(page, token);
       state.progress.of = made.length;
-      for (const part of made) {
-        if (halted()) break;
+      for (const part of lateLast(made, (p) => p.fileId)) {
+        if (halted() || silent >= NO_ANSWER_LIMIT) break;
         seenFiles.add(part.fileId); run.images++;
-        await savePart(page, token, part, takeUploads, takeGenerated, run);
+        await take(part);
         state.progress.images = run.images; state.progress.saved = run.saved;
       }
     }
     if (takeUploads && !halted()) {
       state.progress = { phase: 'sent', images: run.images, saved: run.saved };
-      for (const part of await listRecentUploads(page, token)) {
-        if (halted()) break;
+      silent = 0;
+      for (const part of lateLast(await listRecentUploads(page, token), (p) => p.fileId)) {
+        if (halted() || silent >= NO_ANSWER_LIMIT) break;
         if (seenFiles.has(part.fileId)) continue;
         seenFiles.add(part.fileId); run.images++;
-        await savePart(page, token, part, takeUploads, takeGenerated, run);
+        await take(part);
         state.progress.images = run.images; state.progress.saved = run.saved;
       }
     }
@@ -568,7 +609,7 @@ async function scan({ reason = 'manual' } = {}) {
     if (searchChats) state.progress = { phase: 'listing', images: run.images, saved: run.saved };
     const convs = searchChats ? await listConversations(page, token) : [];
     ledger = searchChats ? openLedger(takeUploads, takeGenerated) : null;
-    const todo = searchChats ? convs.filter((c) => !ledger.isDone(c)) : [];
+    const todo = searchChats ? lateLast(convs.filter((c) => !ledger.isDone(c)), (c) => c.id) : [];
     run.total = convs.length; run.unchanged = convs.length - todo.length;
     if (searchChats) state.progress = { phase: 'chats', conversations: 0, of: todo.length, total: convs.length, unchanged: run.unchanged, images: run.images, saved: run.saved };
     // Read at a walking pace. Two thousand conversations at full speed is what
@@ -580,12 +621,14 @@ async function scan({ reason = 'manual' } = {}) {
     // row with no answer, when the page is gone, when its time is up or when
     // Stop is pressed. The ledger remembers what was read; the next look goes on.
     let noAnswerInARow = 0, endedWhy = null;
+    silent = 0;
     const startedChats = Date.now();
     const pageGone = () => (typeof page.isClosed === 'function' && page.isClosed())
       || (typeof b.isConnected === 'function' ? !b.isConnected() : b.connected === false);
     for (const c of todo) {
       if (halted()) { endedWhy = 'stopped'; break; }
-      if (pageGone() || noAnswerInARow >= NO_ANSWER_LIMIT) { endedWhy = 'no answer'; break; }
+      if (silent >= NO_ANSWER_LIMIT && !picturesStopped) break;   // only the late ones are left
+      if (pageGone() || noAnswerInARow >= NO_ANSWER_LIMIT || silent >= NO_ANSWER_LIMIT) { endedWhy = 'no answer'; break; }
       if (Date.now() - startedChats > CHAT_BUDGET_MS) { endedWhy = 'time'; break; }
       // The switch can be turned off in Settings while this runs.
       if (settings.read().chatgptSearchChats === false) { endedWhy = 'switched off'; break; }
@@ -627,18 +670,23 @@ async function scan({ reason = 'manual' } = {}) {
         noAnswerInARow = 0;
         // Its pictures, now — so whatever stops this scan, they are kept.
         let complete = true;
-        for (const part of got) {
-          if (seenFiles.has(part.fileId)) continue;
-          seenFiles.add(part.fileId);
-          run.images++;
-          if ((await savePart(page, token, part, takeUploads, takeGenerated, run)) === 'retry') complete = false;
+        for (const part of lateLast(got, (p) => p.fileId)) {
+          if (!seenFiles.has(part.fileId)) {
+            if (silent >= NO_ANSWER_LIMIT) { complete = false; break; }
+            seenFiles.add(part.fileId);
+            run.images++;
+            await take(part, c.id);
+          }
+          // Failed now, or already in one of the lists above.
+          if (owed.has(part.fileId)) complete = false;
         }
-        if (complete) ledger.markDone(c);
+        if (complete) { ledger.markDone(c); if (late.has(c.id)) noteAnswer(c.id, true); }
       }
       state.progress.conversations = run.conversations; state.progress.images = run.images; state.progress.saved = run.saved;
       await pauseFor(pause);
     }
     if (!endedWhy && halted()) endedWhy = 'stopped';
+    if (!endedWhy && picturesStopped) endedWhy = 'no answer';
     if (ledger) ledger.flush();
     if (endedWhy === 'stopped') run.cancelled = true;
     if (endedWhy) run.ended = endedWhy;
@@ -649,7 +697,8 @@ async function scan({ reason = 'manual' } = {}) {
     state.status = 'linked';
     log(`scan (${reason}): ${searchChats ? run.conversations + ' of ' + run.total + ' chats searched (' + run.unchanged + ' unchanged since last time)' : 'chats not searched'}, ${run.images} images, ${run.saved} new, ${run.skipped} already had, ${run.failed} failed${run.gone ? ' (' + run.gone + ' no longer on ChatGPT)' : ''}${run.lastReadError ? ' (last: ' + run.lastReadError + ')' : ''}`);
     if (run.conversations && run.failedChats > run.conversations / 2) state.lastError = run.failed + ' of ' + run.conversations + ' chats could not be read' + (run.lastReadError ? ' — ' + run.lastReadError : '') + '. It will try again on the next look.';
-    if (endedWhy === 'no answer') state.lastError = 'ChatGPT stopped answering after ' + run.conversations + ' chat' + (run.conversations === 1 ? '' : 's') + '. The search continues on the next look.';
+    if (picturesStopped) state.lastError = 'ChatGPT\'s pictures stopped arriving. The rest is tried again on the next look.';
+    else if (endedWhy === 'no answer') state.lastError = 'ChatGPT stopped answering after ' + run.conversations + ' chat' + (run.conversations === 1 ? '' : 's') + '. The search continues on the next look.';
     return { ok: true, ...run };
   } catch (e) {
     // Stopped on purpose: nothing went wrong, and what was saved is kept.
@@ -686,7 +735,7 @@ function schedule(retryMs) {
   const hours = Math.max(1, Math.min(168, parseInt(s.chatgptScanHours, 10) || 6));
   const delay = retryMs > 0 ? Math.min(retryMs, hours * 3600 * 1000) : hours * 3600 * 1000;
   state.nextScanAt = Date.now() + delay;
-  timer = setTimeout(() => { scan({ reason: 'scheduled' }); }, delay);
+  timer = setTimeout(() => { timer = null; scan({ reason: 'scheduled' }); }, delay);
   if (timer.unref) timer.unref();
 }
 

@@ -10,6 +10,7 @@ const PEOPLE = 'https://people.googleapis.com/v1/';
 const IDENTITY = 'https://openidconnect.googleapis.com/v1/userinfo';
 const CONTACT_FIELDS = 'names,phoneNumbers,emailAddresses';
 const fail = display => Object.assign(new Error(display), { display });
+const vaultError = 'Could not open your saved Google accounts. Connect Google again.';
 const distinct = values => [...new Set(values.filter(Boolean))];
 const folded = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
 const headers = token => ({ Authorization: 'Bearer ' + token });
@@ -20,11 +21,15 @@ function checkedCard({ name, numbers = [], emails = [] }) {
     values.every(v => typeof v === 'string' && v.length <= 254 && check(v));
   if (!directory.safeName(name) || !valid(numbers, n => directory.normalize(n, false)) ||
     !valid(emails, email) || !(numbers.length + emails.length)) throw fail('Check the name, international numbers and email addresses.');
-  return { name: name.trim(), numbers: distinct(numbers.map(n => directory.normalize(n, false))), emails: distinct(emails.map(email)) };
+  return { name: directory.safeName(name), numbers: distinct(numbers.map(n => directory.normalize(n, false))), emails: distinct(emails.map(email)) };
 }
 
+// Google gives these answers before it creates anything. After any other failure
+// the contact may exist.
+const refused = status => [400, 401, 403, 429].includes(status);
+
 // The caller must journal the operation before POST. Never retry an ambiguous create.
-async function postCard({ accessToken, fetchImpl = fetch, signal, ...input }) {
+async function postCard({ accessToken, fetchImpl = fetch, signal, onRefused, ...input }) {
   try {
     const { name, numbers, emails } = checkedCard(input);
     if (!accessToken) throw fail('Reconnect Google Contacts.');
@@ -35,6 +40,7 @@ async function postCard({ accessToken, fetchImpl = fetch, signal, ...input }) {
         ...(numbers.length && { phoneNumbers: numbers.map(value => ({ value })) }),
         ...(emails.length && { emailAddresses: emails.map(value => ({ value })) }) }),
     });
+    if (refused(response.status)) onRefused?.();
     if (response.status === 401 || response.status === 403) throw fail('Allow contact editing by reconnecting Google Contacts.');
     if (!response.ok || !(await auth.readJson(response))?.resourceName) throw new Error();
     return { added: true };
@@ -103,6 +109,14 @@ function sameBook(old, saved) {
   return !byId.size;
 }
 
+// Windows can lose the key of a protected file. Keep the file for support and
+// make room for a new one, only when the owner chooses to replace it.
+function setAside(file) {
+  let stamp = Date.now();
+  while (fs.existsSync(file + '.unreadable-' + stamp)) stamp++;
+  fs.renameSync(file, file + '.unreadable-' + stamp);
+}
+
 // Keep credentials, identity checks and the write journal in the main process.
 // Store no address book snapshots on disk. The original phone vault stays independent.
 function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, legacy, pickClient, signIn = auth.startLoopback }) {
@@ -121,15 +135,19 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
   }
   function read() {
     if (!fs.existsSync(file)) return [];
-    const vault = JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));
+    const sealed = fs.readFileSync(file);
+    let vault;
+    try { vault = JSON.parse(safeStorage.decryptString(sealed)); }
+    catch { throw Object.assign(fail(vaultError), { damaged: safeStorage.isEncryptionAvailable() }); }
     if (vault.version !== 1 || !Array.isArray(vault.books)) throw new Error();
     return vault.books;
   }
-  function save(books, book) {
+  function save(books, book, damaged = false) {
     checkClient(book);
     const value = safeStorage.encryptString(JSON.stringify({ version: 1, books }));
     const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, value, { mode: 0o600 });
+    fs.writeFileSync(tmp, value, { mode: 0o600, flush: true });
+    if (damaged) setAside(file);
     fs.renameSync(tmp, file);
   }
   function update(book, fields) {
@@ -165,7 +183,17 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
     cancelled = false;
     if (loginHint && !email(loginHint)) throw fail('Check your Google account email address.');
     if (!safeStorage.isEncryptionAvailable()) throw fail('Windows secure storage is unavailable.');
-    const previous = loginHint && read().find(b => b.email === email(loginHint) && active(b));
+    // A list that can never be opened again does not block a deliberate new link.
+    let damaged;
+    const linked = () => {
+      damaged = false;
+      try { return read(); } catch (e) {
+        if (reconnect || !e.damaged) throw e;
+        damaged = true;
+        return [];
+      }
+    };
+    const previous = loginHint && linked().find(b => b.email === email(loginHint) && active(b));
     if (reconnect && !previous) throw fail('Choose a connected Google account first.');
     // Only the main process may supply the Desktop client. Do not accept
     // credentials, filenames or endpoints in the renderer's request.
@@ -198,9 +226,12 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
         if (other === true && !tokens.scope.split(/\s+/).includes(auth.OTHER_CONTACTS_SCOPE)) {
           throw fail('Google did not allow Other contacts. Grant access or connect with Other contacts off.');
         }
-        const books = read();
-        const match = books.find(b => b.clientId === clientId && !!b.separate === !!connection.separate && b.sub === who.sub);
-        if (books.some(b => b !== match && (b.email === who.email || b.sub === who.sub)) ||
+        const books = linked();
+        // A link from an earlier Google setup is hidden and cannot be removed by
+        // hand. The same verified account takes it over, with its write journal.
+        const match = books.find(b => b.clientId === clientId && !!b.separate === !!connection.separate && b.sub === who.sub) ||
+          books.find(b => !active(b) && b.sub === who.sub);
+        if (books.some(b => b !== match && active(b) && (b.email === who.email || b.sub === who.sub)) ||
             (previous && previous.id !== match?.id)) {
           throw fail('This email belongs to a different linked Google account. Check your accounts first.');
         }
@@ -210,7 +241,7 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
           attempted: match?.attempted || [], other: other === true };
         signal?.throwIfAborted();
         if (cancelled) throw fail('Google sign-in was cancelled.');
-        save([...books.filter(b => b !== match), book], book);
+        save([...books.filter(b => b !== match), book], book, damaged);
         cache.delete(book.id);
       } });
     try {
@@ -226,7 +257,11 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
   async function sources(legacyEmail) {
     const primary = await legacy?.request('state');
     const oldEmail = email(primary?.email) || email(legacyEmail);
-    const books = read().filter(active);
+    let books = [];
+    const errors = primary?.error ? [{ accountId: 'legacy', error: primary.error }] : [];
+    // The phone, WhatsApp and older sources stay available. Any error in this
+    // list keeps contacts from being copied.
+    try { books = read().filter(active); } catch { errors.push({ accountId: 'google', error: vaultError }); }
     // A matched grant upgrades the read path. Preserve the 'legacy' destination
     // and its existing write journal. Never infer an identity from account order.
     const match = primary?.connected && oldEmail && books.find(b => b.email === oldEmail);
@@ -237,7 +272,6 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
       id: book.id, email: book.email, legacy: false, other: book.other, ...(book.separate && { separate: true }) } }));
     if (primary?.connected && !parked) rows.unshift({ book: match, account: {
       id: 'legacy', email: oldEmail, legacy: true, other: !!match?.other } });
-    const errors = primary?.error ? [{ accountId: 'legacy', error: primary.error }] : [];
     const compareId = linkId && !parked && books.length && !books.some(b => b.linkId) && linkId;
     return { rows, errors, accounts: rows.map(r => r.account), compareId };
   }
@@ -310,12 +344,13 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
     if (saved.some(c => c.name && folded(c.name) === folded(card.name))) throw fail('A contact with this name exists. Review it in Google Contacts.');
     if (keys.some(k => book.attempted.includes(k))) throw fail('Already submitted. Check Google Contacts before adding again.');
     update(book, { attempted: [...book.attempted, ...keys] });
-    return postCard({ accessToken: token, fetchImpl, ...card });
+    return postCard({ accessToken: token, fetchImpl, ...card,
+      onRefused: () => update(book, { attempted: book.attempted.filter(k => !keys.includes(k)) }) });
   }
   async function request(action, input = {}) {
     if (action === 'cancel') { cancelled = true; session?.cancel(); return { cancelled: true }; }
     if (action === 'state') {
-      try { return await state(); } catch { return { error: 'Could not open your saved Google accounts.' }; }
+      try { return await state(); } catch { return { error: vaultError }; }
     }
     if (working) return { error: 'Contacts are busy. Try again shortly.' };
     working = true;
@@ -343,4 +378,4 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
   }
   return { request };
 }
-module.exports = { createBooks, postCard, readPeople };
+module.exports = { createBooks, postCard, readPeople, refused, setAside };

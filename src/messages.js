@@ -27,6 +27,12 @@ function noteFailure(e) {
   lastErrorAt = Date.now();
   if (typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('issueMessages');
 }
+// A whole batch is taken back: nothing of it was saved, and that is said.
+function undone(what, e) {
+  try { db.exec('ROLLBACK'); } catch (_) {}
+  noteFailure(e);
+  console.error(`[messages] ${what} could not be saved:`, lastError);
+}
 const health = () => ({ ok: lastErrorAt <= lastOkAt, lastError, lastErrorAt });
 
 function init() {
@@ -39,6 +45,7 @@ function init() {
     fs.mkdirSync(cfg.DATA_DIR, { recursive: true });
     opening = new DatabaseSync(path.join(cfg.DATA_DIR, 'messages.db'));
     setUp(opening);
+    dataVersion = opening.prepare('PRAGMA data_version');
   } catch (e) {
     try { if (opening) opening.close(); } catch (_) {}
     ftsOk = false;
@@ -149,7 +156,7 @@ function setUp(db) {
 function close() {
   if (!db) return;
   try { db.close(); } catch (_) {}
-  db = null; ftsOk = false; chatsCache = null; countsCache = null;
+  db = null; dataVersion = null; ftsOk = false; dirty();
 }
 
 function readMeta(handle, key) {
@@ -164,14 +171,24 @@ const setMeta = (key, value) => writeMeta(init(), key, value);
 
 /* ---------------- chat list cache ----------------
    The dashboard asks for the chat list and the message counts every few
-   seconds. A five-second cache answers those from memory, and any write
-   drops it. */
+   seconds, and on a large archive the list takes a fifth of a second. Both
+   answers are kept until messages were written: through this connection, for
+   which everything that writes the messages table calls dirty(), or by another
+   one, which SQLite's data_version tells. The minute is only a safety net. */
 let chatsCache = null;
 let chatsCacheAt = 0;
 let countsCache = null;
 let countsCacheAt = 0;
-const CHATS_TTL_MS = 5000;
+let dataVersion = null;       // the question to SQLite, prepared once per connection
+let seenVersion = 0;
+const CHATS_TTL_MS = 60000;
 const dirty = () => { chatsCache = null; countsCache = null; };
+// Asked before the table is read: what another connection saves in between is
+// then noticed the next time.
+function noticeOthers() {
+  const now = dataVersion.get().data_version;
+  if (now !== seenVersion) { seenVersion = now; dirty(); }
+}
 
 function addMessage(m) {
   init();
@@ -182,8 +199,8 @@ function addMessage(m) {
       m.id, m.chatId, m.chatName || null, m.ts, m.fromMe ? 1 : 0,
       m.author || null, m.authorName || null, m.type || 'chat', readableBody(m.body), m.mediaKind || null, m.mediaServe || null, m.mediaId || null
     );
-    if (inserted.changes && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('message');
     dirty();
+    if (inserted.changes && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('message');
     lastOkAt = Date.now();
     return true;
   } catch (e) { noteFailure(e); console.error('[messages] a message was not saved:', e.message); return false; }
@@ -234,6 +251,7 @@ function addManyDetailed(list) {
     try { db.exec('ROLLBACK'); } catch (_) {}
     out.saved = 0; out.failed = rows.length; out.fatal = true; out.error = String((e && e.message) || e);
   }
+  if (out.saved) dirty();
   if (rows.length && out.failed === rows.length) out.fatal = true;
   if (out.failed) {
     noteFailure(out.error);
@@ -242,7 +260,6 @@ function addManyDetailed(list) {
       : `[messages] ${out.failed} of ${rows.length} messages in a batch could not be saved:`, out.error);
   } else if (rows.length) lastOkAt = Date.now();
   if (out.saved && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('message', out.saved);
-  if (out.saved) dirty();
   return out;
 }
 // How many of the batch were newly saved. Opening the database is still
@@ -309,6 +326,7 @@ function relinkMedia(records) {
 // wins, the same order a thread is read in.
 function listChats() {
   init();
+  noticeOthers();
   if (chatsCache && Date.now() - chatsCacheAt < CHATS_TTL_MS) return chatsCache;
   chatsCache = db.prepare(`
     SELECT m.chat_id AS chatId, m.chat_name AS chatName, m.ts AS lastTs, m.body AS lastBody,
@@ -460,10 +478,20 @@ function find({ expr, like, chatIds, from, to, fromMe, limit = 80, includeMediaI
   if (expr && ftsOk) {
     try {
       const f = narrow('m.');
+      const cols = `m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
+               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe${includeMediaId ? ', m.media_id AS mediaId' : ''}`;
+      // Without a filter the index alone decides which rows are best, so only
+      // those are read. Rows that rank the same keep the order they were saved in.
+      if (!f.sql) {
+        const best = db.prepare(`
+          SELECT ${cols}, best.rank FROM (SELECT rowid AS place, bm25(messages_fts) AS rank FROM messages_fts
+            WHERE messages_fts MATCH ? ORDER BY bm25(messages_fts), rowid LIMIT ?) best
+          LEFT JOIN messages m ON m.rowid = best.place ORDER BY best.rank, best.place`).all(expr, lim);
+        // An index entry without its message would take the place of a match.
+        if (best.every((row) => row.id != null)) return readableRows(best).filter((row) => row.body);
+      }
       return readableRows(db.prepare(`
-        SELECT m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
-               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe${includeMediaId ? ', m.media_id AS mediaId' : ''},
-               bm25(messages_fts) AS rank
+        SELECT ${cols}, bm25(messages_fts) AS rank
         FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
         WHERE messages_fts MATCH ? ${f.sql}
         ORDER BY rank LIMIT ?`).all(expr, ...f.args, lim)).filter((row) => row.body);
@@ -486,9 +514,13 @@ function find({ expr, like, chatIds, from, to, fromMe, limit = 80, includeMediaI
 // Asked for with every state poll, so it shares the chat list's cache rules.
 function counts() {
   init();
+  noticeOthers();
   if (!countsCache || Date.now() - countsCacheAt >= CHATS_TTL_MS) {
     const m = db.prepare('SELECT COUNT(*) AS c FROM messages').get();
-    const c = db.prepare('SELECT COUNT(DISTINCT chat_id) AS c FROM messages').get();
+    // COUNT(DISTINCT chat_id) reads the whole index; this steps from one chat to the next.
+    const c = db.prepare(`WITH RECURSIVE chat(id) AS (SELECT MIN(chat_id) FROM messages
+      UNION ALL SELECT (SELECT MIN(chat_id) FROM messages WHERE chat_id > chat.id) FROM chat WHERE chat.id IS NOT NULL)
+      SELECT COUNT(id) AS c FROM chat`).get();
     countsCache = { messages: m ? m.c : 0, chats: c ? c.c : 0 };
     countsCacheAt = Date.now();
   }
@@ -595,6 +627,7 @@ function refileSentMessages({ dryRun = false, backupDir = null } = {}) {
     for (const m of moves) out.moved += upd.run(m.to, m.name, m.id).changes;
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} throw e; }
+  dirty();
   for (const from of new Set(moves.map((m) => m.from))) {
     if (db.prepare('SELECT COUNT(*) n FROM messages WHERE chat_id = ?').get(from).n) continue;
     for (const tbl of ['ai_topics', 'ai_topic_cursor']) { try { db.prepare('DELETE FROM ' + tbl + ' WHERE chat_id = ?').run(from); } catch (_) {} }
@@ -607,7 +640,9 @@ function refileSentMessages({ dryRun = false, backupDir = null } = {}) {
 // saved as. Returns how many rows changed.
 function retitleChat(chatId, name) {
   if (!chatId || !name) return 0;
-  return init().prepare('UPDATE messages SET chat_name = ? WHERE chat_id = ? AND (chat_name IS NULL OR chat_name <> ?)').run(name, chatId, name).changes;
+  const n = init().prepare('UPDATE messages SET chat_name = ? WHERE chat_id = ? AND (chat_name IS NULL OR chat_name <> ?)').run(name, chatId, name).changes;
+  if (n) dirty();
+  return n;
 }
 function renameChat(chatId, name) {
   const n = init().prepare('UPDATE messages SET chat_name = ? WHERE chat_id = ?').run(name, chatId).changes;
@@ -652,14 +687,6 @@ function bestNameFor(chatId) {
   const m = /^(\d{8,15})@c\.us$/.exec(String(chatId || ''));
   return m ? '+' + m[1] : null;
 }
-function selfHealNames() {
-  let fixed = 0;
-  for (const id of unknownChatIds()) {
-    const name = bestNameFor(id);
-    if (name) { renameChat(id, name); fixed++; }
-  }
-  return fixed;
-}
 
 /* ---------------- contacts ---------------- */
 function upsertContacts(list) {
@@ -685,7 +712,7 @@ function upsertContacts(list) {
       n++;
     }
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} }
+  } catch (e) { undone('contacts', e); n = 0; }
   return n;
 }
 // A lid id matched to its phone number. Only the number, the name and the lid
@@ -709,7 +736,7 @@ function upsertLidMappings(rows) {
       n++;
     }
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} n = 0; }
+  } catch (e) { undone('phone numbers', e); n = 0; }
   return n;
 }
 const allContacts = () => init().prepare('SELECT * FROM contacts').all();
@@ -737,7 +764,7 @@ function fillAuthorNames(resolve) {
       if (name && name !== r.author) n += stmt.run(name, r.author).changes;
     }
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} }
+  } catch (e) { undone('author names', e); n = 0; }
   if (n) dirty();
   return n;
 }
@@ -762,7 +789,7 @@ function upsertChats(list) {
       n++;
     }
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch (_) {} }
+  } catch (e) { undone('chat list', e); n = 0; }
   return n;
 }
 const getChat = (id) => init().prepare('SELECT * FROM chats WHERE id = ?').get(id) || null;
@@ -784,7 +811,7 @@ function chatsNeedingSync(limit = 60) {
   return db.prepare(`SELECT * FROM chats WHERE last_ts > synced_ts ORDER BY archived ASC, last_ts DESC LIMIT ?`).all(limit);
 }
 
-module.exports = { unknownChatIds, renameChat, retitleChat, retitleChats, renameChats: retitleChats, refileSentMessages, bestNameFor, selfHealNames,
+module.exports = { unknownChatIds, renameChat, retitleChat, retitleChats, renameChats: retitleChats, refileSentMessages, bestNameFor,
   init, close, health, addMessage, addMany, addManyDetailed, updateBody, markRevoked, linkMedia, relinkMedia,
   listChats, getThread, getNewer, around, windowFrom, getById,
   search, find, ftsQuery, counts, allForExport,

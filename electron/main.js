@@ -8,6 +8,7 @@ const { app, BrowserWindow, BaseWindow, Tray, Menu, dialog, ipcMain, shell, sess
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
 const { pathToFileURL, URL: NodeURL } = require('url');
 
 const APP_NAME = 'WhatsBackUp';
@@ -70,7 +71,8 @@ let dashboardReady = Promise.resolve();
 let notificationTarget = null;
 let lastHealthy = true;
 let restartTimer = null;    // pending crash-restart backoff timer, so it can be cancelled
-let portConflict = false;   // engine can't bind the port — surface the dialog only once
+let portConflict = 0;       // the port the engine can't bind — surface the dialog only once for it
+let portQuestion = null;    // aborting it closes that dialog
 
 // What the engine last said about itself, for the tray and the alerts.
 let lastFailures = 0;       // downloads that failed in a row
@@ -80,7 +82,7 @@ let lastLink = null;        // { status, needsRelink, disabled } — the WhatsAp
 let linkDownSince = 0;      // when the link was first seen not ready; 0 while it is ready
 let healthSeen = false;     // this engine has answered a health check since it got ready
 let healthMisses = 0;       // health checks in a row without an answer
-let failedStarts = 0;       // engine exits in a row before it ever got ready
+let failedStarts = 0;       // engine exits in a row before it got ready, or soon after
 let engineStartedAt = 0;
 let slowStart = false;      // the engine has been starting for minutes
 let lastWatchdogRestart = 0;
@@ -92,6 +94,7 @@ const HEALTH_FIRST_MS = 1500;                  // first look at an engine that j
 const HEALTH_MISSES_WARN = 3;                  // unanswered checks before the tray says so
 const HEALTH_MISSES_RESTART = 20;              // ten minutes of silence before the engine is restarted
 const WATCHDOG_GAP_MS = 60 * 60 * 1000;        // and never more often than this
+const SETTLED_MS = 5 * 60 * 1000;              // an engine that lived this long since it got ready had started well
 const START_SLOW_MS = 3 * 60 * 1000;           // not ready after this: say so
 const START_KILL_MS = 15 * 60 * 1000;          // not ready after this: end it, the normal restart takes over
 let dashboardUrl = null;    // where the dashboard lives right now
@@ -176,26 +179,51 @@ function icon(name) {
 const CA_BUNDLE = path.join(HOME, 'system-roots.pem');
 const CA_MAX_AGE = 7 * 24 * 3600 * 1000;
 
+let caRenewing = false;
+
 function refreshCaBundle() {
+  const target = CA_BUNDLE + '.new';
+  const ps = '$out = @(); Get-ChildItem Cert:\\LocalMachine\\Root, Cert:\\CurrentUser\\Root '
+    + '-ErrorAction SilentlyContinue | Sort-Object Thumbprint -Unique | ForEach-Object { '
+    + "$out += '-----BEGIN CERTIFICATE-----'; "
+    + "$out += [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks'); "
+    + "$out += '-----END CERTIFICATE-----' }; "
+    // The path is handed over beside the command, not in it: a user name may
+    // hold a quote, and PowerShell knows several kinds.
+    + 'Set-Content -LiteralPath $env:WB_CA_TARGET -Value $out -Encoding ascii';
+  const command = ['powershell', ['-NoProfile', '-NonInteractive', '-Command', ps],
+    { timeout: 30000, windowsHide: true, env: { ...process.env, WB_CA_TARGET: target } }];
+  // Put in place in one step: an engine that is starting never reads half a file.
+  const place = () => {
+    const size = fs.statSync(target).size;
+    if (size <= 1000) throw new Error('the export came out empty');
+    fs.renameSync(target, CA_BUNDLE);
+    console.log('[ca] exported the system certificate roots (' + Math.round(size / 1024) + ' KB)');
+  };
+  const failed = (e) => {
+    console.error('[ca] could not export system roots:', e.message);
+    try { fs.rmSync(target, { force: true }); } catch (_) {}
+  };
   try {
     fs.mkdirSync(path.dirname(CA_BUNDLE), { recursive: true });
     const st = fs.existsSync(CA_BUNDLE) ? fs.statSync(CA_BUNDLE) : null;
-    if (st && st.size > 1000 && Date.now() - st.mtimeMs < CA_MAX_AGE) return CA_BUNDLE;
-    const ps = '$out = @(); Get-ChildItem Cert:\\LocalMachine\\Root, Cert:\\CurrentUser\\Root '
-      + '-ErrorAction SilentlyContinue | Sort-Object Thumbprint -Unique | ForEach-Object { '
-      + "$out += '-----BEGIN CERTIFICATE-----'; "
-      + "$out += [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks'); "
-      + "$out += '-----END CERTIFICATE-----' }; "
-      // Single-quoted on the PowerShell side: it takes backslashes literally, so
-      // a Windows path needs no escaping — and doubling them would break it.
-      + "Set-Content -LiteralPath '" + CA_BUNDLE + "' -Value $out -Encoding ascii";
-    require('child_process').execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps],
-      { timeout: 30000, windowsHide: true });
-    const after = fs.statSync(CA_BUNDLE);
-    console.log('[ca] exported the system certificate roots (' + Math.round(after.size / 1024) + ' KB)');
+    if (st && st.size > 1000) {
+      // Seconds of work that nobody has to wait for: an old copy will do until then.
+      if (Date.now() - st.mtimeMs >= CA_MAX_AGE && !caRenewing) {
+        caRenewing = true;
+        require('child_process').execFile(...command, (error) => {
+          caRenewing = false;
+          try { if (error) throw error; place(); } catch (e) { failed(e); }
+        });
+      }
+      return CA_BUNDLE;
+    }
+    require('child_process').execFileSync(...command);
+    place();
     return CA_BUNDLE;
   } catch (e) {
-    console.error('[ca] could not export system roots:', e.message);
+    caRenewing = false;
+    failed(e);
     return fs.existsSync(CA_BUNDLE) ? CA_BUNDLE : null;
   }
 }
@@ -224,7 +252,7 @@ function startEngine() {
     // an AI provider stays reachable on a network that inspects HTTPS.
     execArgv: ['--use-system-ca'],
   });
-  let listened = false;        // did this engine ever get ready
+  let listenedAt = 0;          // when this engine got ready; 0 until it did
   const tail = [];             // the last lines it printed, for the log if it dies
   engineStartedAt = Date.now();
   slowStart = false;
@@ -259,11 +287,10 @@ function startEngine() {
       return;
     }
     if (msg.type === 'listening') {
-      listened = true;
+      listenedAt = Date.now();
       if (failedStarts) shellLog('info', 'capture engine is running again on port ' + msg.port);
-      failedStarts = 0;
-      childRestarts = 0;
-      portConflict = false;
+      portConflict = 0;
+      portQuestion?.abort();
       sendAiKey();
       engineListening(msg.port);
       mcp.attach(owner);
@@ -323,10 +350,9 @@ function startEngine() {
     if (msg.type === 'restart-requested') restartEngine();
     if (msg.type === 'port-in-use') {
       shellLog('error', `port ${msg.port} is already in use, so the dashboard cannot start`);
-      if (!portConflict) {
-        portConflict = true;
-        dialog.showErrorBox(APP_NAME,
-          `Port ${msg.port} is already in use, so the dashboard can't start.\n\nClose the other copy of WhatsBackUp or the program that uses this port. Then right-click the WhatsBackUp tray icon and choose Try again now.`);
+      if (portConflict !== msg.port) {
+        portConflict = msg.port;
+        portTaken(msg.port).catch(e => shellLog('error', 'the port question failed: ' + e.message));
       }
     }
   });
@@ -338,12 +364,15 @@ function startEngine() {
     healthSeen = false;
     lastLink = null;            // whatever the old engine said about the link is stale now
     if (quitting || suspended) { shellLog('info', `capture engine stopped (code ${code})`); return; }
-    if (!listened) failedStarts++;
+    // Getting ready proves little: an engine that dies a moment later, every
+    // time, is as broken as one that never starts.
+    const settled = listenedAt > 0 && Date.now() - listenedAt >= SETTLED_MS;
+    if (settled) { failedStarts = 0; childRestarts = 0; } else failedStarts++;
     // Back off so a permanently broken engine doesn't spin the CPU.
     const delay = Math.min(60000, 2000 * Math.pow(2, childRestarts));
     childRestarts++;
     console.error(`[shell] capture engine exited (code ${code}) — restarting in ${Math.round(delay / 1000)}s`);
-    shellLog('error', `capture engine exited (code ${code})${listened ? '' : ' before it was ready'} - restarting in ${Math.round(delay / 1000)}s`);
+    shellLog('error', `capture engine exited (code ${code})${settled ? '' : listenedAt ? ' soon after it was ready' : ' before it was ready'} - restarting in ${Math.round(delay / 1000)}s`);
     if (code !== 0 && tail.length) shellLog('error', 'the last lines the engine printed:\n' + tail.join('\n'));
     announce();
     if (restartTimer) clearTimeout(restartTimer);
@@ -352,6 +381,64 @@ function startEngine() {
     // then would run Chrome onto the session folder mid-copy.
     restartTimer = setTimeout(() => { restartTimer = null; if (!quitting && !suspended) startEngine(); }, delay);
   });
+}
+
+// ---------- the port is taken ----------
+// True only when the answer shows that it is another program. Silence may be a
+// frozen copy of WhatsBackUp, and two engines must never share one WhatsApp session.
+function otherProgramOn(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/', timeout: 3000 }, (res) => {
+      let page = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { page += c; if (page.length > 2e6) req.destroy(); });
+      res.on('end', () => resolve(!/whatsbackup|whatsapp/i.test(page)));
+      res.on('error', () => resolve(false));
+      res.on('close', () => resolve(false));   // after 'end' this changes nothing
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => req.destroy());
+  });
+}
+
+// Why nothing can listen on a port, or null when it is free. EACCES: Windows
+// keeps it for itself (Hyper-V, WSL). A second WhatsBackUp gives EADDRINUSE.
+function portError(port) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', (e) => resolve(e.code || e.message));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(null)));
+  });
+}
+
+// Reserved ranges are a hundred wide and lie side by side, so look well past them.
+async function freePort(from) {
+  const last = Math.min(65535, from + 1000);
+  for (let port = Math.max(1024, from); port <= last; port++) if (!await portError(port)) return port;
+  return null;
+}
+
+async function portTaken(port) {
+  const reserved = await portError(port) === 'EACCES';
+  const message = `Port ${port} is ${reserved ? 'reserved by Windows' : 'already in use'}, so the dashboard can't start.`;
+  const detail = reserved ? 'Restarting Windows can free it.' : 'Close the other copy of WhatsBackUp or the program that uses this port. Then right-click the WhatsBackUp tray icon and choose Try again now.';
+  // A port given from outside goes before the one in Settings, so saving another would not help.
+  const free = !process.env.PORT && (reserved || await otherProgramOn(port)) ? await freePort(port + 1) : null;
+  if (portConflict !== port || quitting) return;
+  if (!free) return dialog.showErrorBox(APP_NAME, message + '\n\n' + detail);
+  const question = portQuestion = new AbortController();
+  const { response } = await dialog.showMessageBox({
+    type: 'error', title: APP_NAME, message,
+    detail: detail + `\n\nOr let WhatsBackUp use port ${free} from now on. You can change it later in Settings.`,
+    buttons: ['Close', `Use port ${free} instead`], defaultId: 0, cancelId: 0, noLink: true, signal: question.signal,
+  });
+  if (response !== 1 || question.signal.aborted || quitting || suspended) return;
+  try { settings.write({ port: free }); }
+  catch (e) { return dialog.showErrorBox(APP_NAME, e.message); }
+  shellLog('info', `the owner chose port ${free} instead of ${port}`);
+  failedStarts = childRestarts = 0;
+  startEngine();
+  updateTray();
 }
 
 let restartWork=null;
@@ -374,6 +461,7 @@ function stopEngine() {
     // engine already died — otherwise a restart timer armed before this call
     // could relaunch it while a migration copies over the session folder.
     suspended = true;
+    failedStarts = childRestarts = 0;             // stopped on purpose: what comes next starts with a clean slate
     if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
     if (!child) return resolve();
     const c = child;
@@ -794,27 +882,34 @@ function sendAiKey() {
 }
 
 // ---------- helpers ----------
-function post(route, body) {
+// One request to the engine. It always settles: null stands for no usable
+// answer, also when the engine dies or freezes halfway one.
+function ask(options, data) {
   return new Promise((resolve) => {
     if (!serverPort) return resolve(null);
-    const data = JSON.stringify(body || {});
-    const req = http.request(
-      { host: '127.0.0.1', port: serverPort, path: route, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } },
-      (res) => { let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (_) { resolve(null); } }); }
-    );
+    const req = http.request({ host: '127.0.0.1', port: serverPort, ...options }, (res) => {
+      let b = '';
+      res.setEncoding('utf8');        // a letter can be split over two chunks
+      res.on('data', (c) => (b += c));
+      res.on('end', () => { try { resolve(JSON.parse(b)); } catch (_) { resolve(null); } });
+      res.on('error', () => resolve(null));
+      res.on('close', () => resolve(null));   // after 'end' this changes nothing
+    });
     req.on('error', () => resolve(null));
-    req.write(data); req.end();
+    req.on('timeout', () => req.destroy());
+    req.end(data);
   });
 }
 
+const POST_TIMEOUT_MS = 5 * 60 * 1000;   // silence, not length: some of these do real work first
+// A timeout of 0 waits for as long as it takes: the owner may be signing in.
+function post(route, body, timeout = POST_TIMEOUT_MS) {
+  const data = JSON.stringify(body || {});
+  return ask({ path: route, method: 'POST', timeout, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } }, data);
+}
+
 function get(route, timeout = 8000) {
-  return new Promise((resolve) => {
-    if (!serverPort) return resolve(null);
-    const req = http.get({ host: '127.0.0.1', port: serverPort, path: route, timeout }, (res) => {
-      let b = ''; res.on('data', (c) => (b += c)); res.on('end', () => { try { resolve(JSON.parse(b)); } catch (_) { resolve(null); } });
-    }).on('error', () => resolve(null));
-    req.on('timeout', () => req.destroy());
-  });
+  return ask({ path: route, timeout });
 }
 
 const notified = new Set();
@@ -880,7 +975,8 @@ function alertText(key) {
 }
 
 function raiseAlert(key) {
-  for (const [other, shown] of alerts) if (other !== key) shown.over = true;
+  // An engine that got ready again is no proof that it stays: the crashes are over when their count is.
+  for (const [other, shown] of alerts) if (other !== key && !(other === 'engine-failing' && failedStarts)) shown.over = true;
   if (!key) return false;
   const text = alertText(key);
   if (!text || !settings.read().notifyOnProblem) return false;
@@ -1119,14 +1215,14 @@ function registerIpc() {
     return {ok:true};
   });
   handle('wb:gmailConnect',async()=>{
-    const result=await post('/api/gmail/connect',{});
+    const result=await post('/api/gmail/connect',{},0);
     if(!result?.ok||!result.authUrl)return result||{ok:false,error:'The capture engine is unavailable.'};
     const url=new URL(result.authUrl);
     if(url.protocol!=='https:'||url.hostname!=='accounts.google.com')return {ok:false,error:'Unexpected Google sign-in address.'};
     await shell.openExternal(url.href);return {ok:true};
   });
   for(const [action,route,key,host]of [['connectGooglePhotos','connect','authUrl','accounts.google.com'],['chooseGooglePhotos','session','pickerUri','photos.google.com']])handle('wb:'+action,async()=>{
-    const result=await post('/api/google-photos/picker/'+route,{});if(!result?.ok||!result[key])return result||{ok:false,error:'The capture engine is unavailable.'};
+    const result=await post('/api/google-photos/picker/'+route,{},0);if(!result?.ok||!result[key])return result||{ok:false,error:'The capture engine is unavailable.'};
     const url=new URL(result[key]);if(url.protocol!=='https:'||url.hostname!==host)return {ok:false,error:'Unexpected Google Photos address.'};
     await shell.openExternal(url.href);return {ok:true};
   });
@@ -1259,6 +1355,7 @@ function registerIpc() {
 
   handle('wb:copyDiagnostics', async () => {
     const d = await get('/api/diagnostics');
+    if (!d || d.ok === false) throw new Error(d?.error || 'The diagnostic report could not be made. Open the logs folder instead.');
     const { clipboard } = require('electron');
     clipboard.writeText(JSON.stringify(d, null, 2));
     return true;

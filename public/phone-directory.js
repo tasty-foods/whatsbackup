@@ -5,13 +5,21 @@
 const PhoneDirectory = (() => {
   const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
   const inBelgium = timeZone === 'Europe/Brussels' || /-BE(?:-|$)/i.test(locale);
-  const safeName = name => typeof name === 'string' && name.trim() && name.length <= 100 &&
-    !/[\p{Cc}\p{Cs}\p{Cf}]/u.test(name) ? name.trim() : '';
+  // Hebrew and Arabic names often carry invisible direction marks. Persian,
+  // Indic and emoji names need joiners. Anything else hidden can disguise a name.
+  const safeName = name => {
+    const text = typeof name === 'string' && name.length <= 100 ? name.replace(/[\u061c\u200e\u200f]/g, '').trim() : '';
+    return /[^\s\u200c\u200d]/.test(text) && !/[\p{Cc}\p{Cs}]|(?![\u200c\u200d])\p{Cf}/u.test(text) ? text : '';
+  };
   const fold = name => name.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
   function normalize(raw, belgian = inBelgium) {
     const input = String(raw || '').trim();
     if (!/^\+?[\d .()-]+$/.test(input)) return '';
-    const n = input.replace(/^(\+32|0032)\s*\(0\)/, '$1').replace(/[\s.()-]/g, '').replace(/^00/, '+');
+    // The phone service has the same rule: "+44 (0)20" shows a 0 that is only dialled inside
+    // the country. Italy, San Marino, the Vatican, Ivory Coast and Congo dial it from abroad too.
+    // Without brackets only a Belgian number is certain: it never starts with 0 after +32.
+    const n = input.replace(/^((?:\+|00)(?!39|378|379|225|242)[1-9]\d{0,2})[\s.-]*\(0\)/, '$1').replace(/[\s.()-]/g, '').replace(/^00/, '+')
+      .replace(/^\+320(?=(?:4\d{8}|[1-9]\d{7})$)/, '+32');
     if (/^\+[1-9]\d{7,14}$/.test(n)) return n;
     return belgian && /^0(?:4\d{8}|[1-9]\d{7})$/.test(n) ? '+32' + n.slice(1) : '';
   }

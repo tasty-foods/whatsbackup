@@ -104,10 +104,22 @@ const MONTH = table({
   10: 'november, nov, novembre, noviembre, נובמבר, נאוועמבער',
   11: 'december, dec, decembre, dezember, diciembre, דצמבר, דעצעמבער',
 });
-// Month names that are also ordinary words: a month only beside a year or
-// after "in", "from", "since".
+// Month names that are also ordinary words: a month only beside a year or a
+// day, or after "in", "from", "since".
 const MONTH_UNSURE = set('may mar mei mai mars jan sep dec');
+// Of those, the ones a number is also put before: "2 mars bars", "3 jan boxes".
+const MONTH_COUNTED = set('may mar mei mai mars jan');
 const MONTH_LEAD = set('in from of during since until van uit sinds tot en dans depuis im seit de desde ב מ מאז אין פון זינט');
+// Of those, the ones that lead up to a person just as well.
+const NAME_LEAD = set('from of van de מ פון');
+// What a sentence goes on with once a day has been named.
+const DATE_TAIL = set('from with about to at by for in on since until van met over naar aan bij voor sinds tot von mit uber bei fur seit bis avec chez pour sur con sobre para עם על מ פון מיט וועגן צו');
+// "between 3 may and 5 june", "3 mei tot 5 juni"
+const BETWEEN = set('between tussen zwischen entre בין צווישן');
+const AND = set('and en und et y ו און');
+const UNTIL = set('to until till tot bis au hasta עד ביז');
+// Words that make the date after them something else than the day meant.
+const DATE_EDGE = set('since until till before after by sinds tot voor na vanaf seit bis vor nach ab depuis avant apres jusqu desde hasta antes despues מאז עד לפני אחרי זינט ביז פאר נאך');
 
 const TIME = table({
   today: 'today, vandaag, aujourd hui, heute, hoy, היום, היינט',
@@ -126,9 +138,16 @@ const SORT = table({
 });
 
 const DIRECTION = table({
-  out: 'sent, i sent, we sent, verstuurd, verzonden, gestuurd, envoye, envoyes, gesendet, geschickt, enviado, שלחתי, ששלחתי, געשיקט',
-  in: 'received, i got, we got, ontvangen, gekregen, erhalten, empfangen, bekommen, recibido, קיבלתי, שקיבלתי, באקומען',
+  out: 'i sent, we sent, he enviado, hemos enviado, שלחתי, ששלחתי',
+  in: 'i got, we got, he recibido, hemos recibido, קיבלתי, שקיבלתי',
 });
+// The same without saying who: "the parcel was sent" is not something the
+// owner sent. They count when the owner is named shortly before them.
+const DIRECTION_WORD = table({
+  out: 'sent, verstuurd, verzonden, gestuurd, envoye, envoyes, gesendet, geschickt, enviado, געשיקט',
+  in: 'received, ontvangen, gekregen, erhalten, empfangen, bekommen, recibido, באקומען',
+});
+const SELF = set('i we ik wij ich wir j nous איך מיר אני אנחנו');
 
 // "from Van Dam", "met Lotte", "פון משה": the words after it may name a chat.
 const PERSON_LEAD = set('from with van met avec von mit con עם מאת פון מיט ביי');
@@ -141,4 +160,17 @@ const SPAN_UNIT = table({
   month: 'month, months, maand, maanden, monat, monate, monaten, mois, mes, meses, חודש, חודשים, חדשים',
 });
 
-module.exports = { STOP, NEGATE, QUESTION, KIND, DOC_TYPE_WORD, docTypeWords, MONTH, MONTH_UNSURE, MONTH_LEAD, TIME, SORT, DIRECTION, PERSON_LEAD, SPAN_LEAD, SPAN_UNIT, LOGO, ISOLATE, ASSET_WORDS };
+// Days of the week, Sunday first as the calendar counts them. Read only
+// beside a word for "last": "the sunday market" is something to look for.
+const WEEKDAY = table({
+  0: 'sunday, zondag, dimanche, sonntag, domingo',
+  1: 'monday, maandag, lundi, montag, lunes',
+  2: 'tuesday, dinsdag, mardi, dienstag, martes',
+  3: 'wednesday, woensdag, mercredi, mittwoch, miercoles',
+  4: 'thursday, donderdag, jeudi, donnerstag, jueves',
+  5: 'friday, vrijdag, vendredi, freitag, viernes',
+  6: 'saturday, zaterdag, samedi, samstag, sabado',
+});
+const LAST_AFTER = set('dernier pasado');
+
+module.exports = { STOP, NEGATE, QUESTION, KIND, DOC_TYPE_WORD, docTypeWords, MONTH, MONTH_UNSURE, MONTH_COUNTED, MONTH_LEAD, NAME_LEAD, DATE_TAIL, BETWEEN, AND, UNTIL, DATE_EDGE, WEEKDAY, LAST_AFTER, TIME, SORT, DIRECTION, DIRECTION_WORD, SELF, PERSON_LEAD, SPAN_LEAD, SPAN_UNIT, LOGO, ISOLATE, ASSET_WORDS };

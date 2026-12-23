@@ -2,9 +2,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { COPYFILE_EXCL } = require('node:fs').constants;
 const { cloudRelative } = require('./storage-layout');
-const { inside, prepareParent, hashFile } = require('./cloud-io');
+const { inside, prepareParent, hashFile, compareCopy, copyNew } = require('./cloud-io');
 
 const layouts = new Set(['content', 'flat', 'source-date']);
 const key = file => process.platform === 'win32' ? file.toLowerCase() : file;
@@ -17,6 +16,35 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
   let state = { running:false, done:0, total:0, failed:0, cancelled:false, message:'', canUndo:false };
   let cancel = false, planning = false, lastPreview, expiry;
   fs.access(journal).then(() => { state.canUndo = true; }, () => {});
+
+  // Up to 2.12.0 a file was copied straight to its new name, so a move that was
+  // cut off left part of it there, a conflict ever after. The journal knows the
+  // moves that were begun and never confirmed.
+  async function unconfirmed() {
+    let raw = '';
+    try { raw = await fs.readFile(journal, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const latest = new Map();
+    for (const line of raw.split('\n')) {
+      try { const row = JSON.parse(line); if (row.moveId) latest.set(row.moveId, row); } catch (_) {}
+    }
+    return new Set([...latest.values()].filter(row => row.owned === false).map(row => key(row.from) + '\0' + key(row.to)));
+  }
+  // Whether any item counts this cloud file as its own, be it only by the name
+  // it was saved under. `ids` are the items that are on their way there.
+  function owned(file, ids) {
+    const relative = path.relative(cfg.CLOUD_ROOT, file), wanted = key(relative), name = key(path.basename(file));
+    if (catalog.shared(relative, '')) return true;
+    return (store.everyRecord ? store.everyRecord() : store.listRecords({})).some(rec =>
+      (typeof rec.cloudFile === 'string' && key(path.normalize(rec.cloudFile)) === wanted) ||
+      (!ids.includes(rec.id) && key(String(rec.filename)) === name && ['flat', 'source-date'].some(layout => key(cloudRelative(rec, layout)) === wanted)));
+  }
+  // Only such a leftover may be replaced: nobody's, and the start of the file
+  // that was being copied, followed by nothing or only zeros.
+  async function isLeftover({ from, to, ids }, begun, root) {
+    if (!(await begun).has(key(from) + '\0' + key(to))) return false;
+    if (!(await stat(to))?.isFile() || !inside(root, await fs.realpath(to)) || owned(to, ids)) return false;
+    return await compareCopy(from, to) === 'start';
+  }
 
   async function plan(layout) {
     if (!layouts.has(layout)) throw Error('Choose a valid cloud folder layout.');
@@ -39,6 +67,7 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
       }
     }
     const entries = [...bySource.values()], found = [];
+    let begun;
     let next = 0, conflicts = 0;
     async function inspect() {
       while (next < entries.length) {
@@ -46,7 +75,7 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
         if (!entry.sharedConflict && key(from) === key(to)) continue;
         const info = await stat(from);
         if (!info) continue;
-        if (entry.sharedConflict || !info.isFile() || !inside(root, await fs.realpath(from)) || await stat(to)) {
+        if (entry.sharedConflict || !info.isFile() || !inside(root, await fs.realpath(from)) || (await stat(to) && !await isLeftover(entry, begun ||= unconfirmed(), root))) {
           conflicts++; continue;
         }
         found.push({ from, to, ids, size:info.size, mtime:info.mtimeMs });
@@ -156,12 +185,14 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
               throw Error('File changed after preview. It was left in place.');
             }
             const destination = await stat(to);
+            let leftover = false;
             if (destination) {
               if (!path.relative(await fs.realpath(from), await fs.realpath(to))) throw Error('Two paths refer to the same file. It was left in place.');
               if (undo && destination.isFile() && inside(root,await fs.realpath(to)) && await hashFile(from) === row.hash && await hashFile(to) === row.hash) {
                 remember(); await fs.unlink(from); state.done++; continue;
               }
-              throw Error('Destination already exists. Both files were left in place.');
+              leftover = !undo && await isLeftover(row, unconfirmed(), root);
+              if (!leftover) throw Error('Destination already exists. Both files were left in place.');
             }
             await prepareParent(folder, to);
             const hash = row.hash || await hashFile(from);
@@ -169,7 +200,9 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
               Object.assign(row, { hash, moveId:randomUUID(), owned:false });
               await fs.appendFile(journal, JSON.stringify(row) + '\n'); state.canUndo = true;
             }
-            await fs.copyFile(from,to,COPYFILE_EXCL);
+            if (await copyNew(from, to, () => !leftover || owned(to, row.ids)) !== 'copied') {
+              throw Error('Destination already exists. Both files were left in place.');
+            }
             if (!undo) { row.owned = true; await fs.appendFile(journal, JSON.stringify(row) + '\n'); }
             if (await hashFile(to) !== hash || await hashFile(from) !== hash) throw Error('File changed during copying. Both copies were kept.');
             await fs.utimes(to,info.atime,info.mtime);

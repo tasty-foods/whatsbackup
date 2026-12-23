@@ -9,6 +9,9 @@ const PreviewFormat = require('../../public/preview-format');
 // Keep readers warm while browsing or indexing in bursts, then release their
 // V8 heaps and decoders. An unreferenced worker alone still occupies memory.
 const READER_IDLE_MS = 15000;
+// Ending a reader does not end the ffmpeg it started, and takes ffmpeg's own
+// time limit with it. The reader is told to be done this much earlier.
+const READER_MARGIN_MS = 2000;
 function lane(timeout) {
   let worker, active, idleTimer, sequence = 0;
   const queue = [];
@@ -56,7 +59,7 @@ function lane(timeout) {
       const current = worker;
       current.ref();
       active.timer = setTimeout(() => retire(current, Object.assign(new Error('File reading timed out. Make cloud files available offline and retry.'), { code: 'FILE_UNAVAILABLE' })), timeout);
-      current.postMessage({ ...active.task, id: active.id });
+      current.postMessage({ ...active.task, id: active.id, endsAt: Date.now() + timeout - READER_MARGIN_MS });
     } catch (error) {
       if (worker) retire(worker, error); else finish(error);
     }

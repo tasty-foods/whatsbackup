@@ -17,6 +17,37 @@ namespace Keyphone
         public static void Run()
         {
             TestSubmission().GetAwaiter().GetResult();
+            TestInstance();
+            TestCapabilityChecks();
+        }
+
+        // Handles with a random name. The real one belongs to an installed helper.
+        private static void TestInstance()
+        {
+            string key = @"Local\KeyphoneTests-" + Guid.NewGuid().ToString("N");
+            using (var old = new EventWaitHandle(false, EventResetMode.AutoReset, key))
+            using (var waiting = new SingleInstance(key))
+            {
+                Check(!waiting.Acquire() && !waiting.Acquire(), "refuse while another program runs");
+                Check(!old.WaitOne(0), "never signal the other program");
+                old.Dispose();
+                Check(waiting.Acquire() && waiting.Acquire(), "start once the other program quits, without a restart");
+                using (var second = new SingleInstance(key))
+                {
+                    Check(!second.Acquire(), "only one at a time");
+                    waiting.Dispose();
+                    Check(second.Acquire(), "released on exit");
+                }
+            }
+        }
+
+        private static void TestCapabilityChecks()
+        {
+            var now = new DateTime(2026, 12, 23, 10, 0, 0, DateTimeKind.Utc);
+            Check(!Desk.CheckAgain(null, now, true, false, true), "known answers are kept");
+            Check(Desk.CheckAgain(null, now, true, null, true) && Desk.CheckAgain(now.AddMinutes(-1), now, null, null, null), "unknown answers are looked up");
+            Check(!Desk.CheckAgain(now.AddSeconds(-59), now, null, null, null), "at most once a minute");
+            Check(Desk.CheckAgain(now.AddHours(1), now, null, null, null), "a clock set back does not stop it");
         }
 
         private static async Task TestSubmission()

@@ -15,6 +15,7 @@
 //   exact    [text, …]          numbers, codes and quoted words, as written
 //   kinds    ['image', …]       only these kinds of thing (empty: everything)
 //   docType, person, dir, from, to (ms, to exclusive), sort, intent, meaning
+//   fallback  the plan to search with when this one finds nothing, if any
 const contentSearch = require('../content/search');
 const L = require('./lexicon');
 
@@ -128,12 +129,25 @@ function timeSpan(code, now) {
   }
 }
 
+// Midnight at the start of that day, or 0 when the calendar has no such day.
+function dayAt(year, month, day) {
+  const d = new Date(year, month, day);
+  return year >= 1000 && d.getMonth() === month && d.getDate() === day ? d.getTime() : 0;
+}
+
 /* ---------------- the local reader ---------------- */
-// ctx.isChat(name): whether these normalized words name a saved chat.
-function localPlan(raw, now = Date.now(), ctx = {}) {
+// ctx.isChat(name, whole): whether these normalized words name a saved chat;
+// `whole` asks for one called by this very word, not one it only begins.
+const localPlan = (raw, now, ctx) => readHere(raw, now, ctx).plan;
+// The plan, and the words its date was read from when it can be read no other
+// way (none for a bare "december", a bare year, or "since 3 may").
+function readHere(raw, now = Date.now(), ctx = {}) {
   const query = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 500);
   const plan = blank(query);
-  if (!query) return plan;
+  let dateWords = [];
+  if (!query) return { plan, dateWords };
+  // Whether the words before a date leave it the day meant.
+  const plain = (before) => !L.DATE_EDGE.has(before[before.length - 1]) && !before.slice(-3).some((t) => L.NEGATE.has(t));
 
   // Words in quotes are matched as written.
   let rest = query.replace(/"([^"]{2,80})"|“([^”]{2,80})”|„([^“”]{2,80})[“”]|«([^»]{2,80})»/g, (m, a, b, c, d) => {
@@ -141,11 +155,13 @@ function localPlan(raw, now = Date.now(), ctx = {}) {
     if (phrase) plan.exact.push(phrase);
     return ' ';
   });
-  // A date written in figures.
-  rest = rest.replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b/g, (m, y, mo, d, d2, mo2, y2) => {
-    const date = y ? new Date(+y, +mo - 1, +d) : new Date(+y2, +mo2 - 1, +d2);
-    if (Number.isNaN(date.getTime()) || plan.from) return m;
-    plan.from = date.getTime(); plan.to = plan.from + DAY;
+  // A date written in figures: the day first, unless only the month can be.
+  // One that does not exist is not a date, and is looked for as it is typed.
+  rest = rest.replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b/g, (m, y, mo, d, d2, mo2, y2, offset, whole) => {
+    const from = y ? dayAt(+y, +mo - 1, +d) : dayAt(+y2, +mo2 - 1, +d2) || (+mo2 > 12 && dayAt(+y2, +d2 - 1, +mo2));
+    if (!from || plan.from) return m;
+    plan.from = from; plan.to = from + DAY;
+    if (plain(normalize(whole.slice(0, offset)).split(' '))) dateWords = normalize(m).split(' ');
     return ' ';
   });
   // A reference: letters and figures joined by dashes, or a long number.
@@ -168,41 +184,106 @@ function localPlan(raw, now = Date.now(), ctx = {}) {
       if (map.has(phrase) && found(map.get(phrase), i, n) !== false) take(i, n);
     }
   };
-  const setSpan = (span) => { if (!span || plan.from || plan.to) return false; [plan.from, plan.to] = span; return true; };
+  // The date is read from tokens i to i + n; `sure` when nothing else is meant.
+  const setSpan = (span, i, n, sure = true) => {
+    if (!span || plan.from || plan.to) return false;
+    [plan.from, plan.to] = span;
+    if (sure && plain(tokens.slice(0, i))) dateWords = tokens.slice(i, i + n);
+    return true;
+  };
 
   // "last 3 weeks"
   for (let i = 0; i + 2 < tokens.length; i++) {
     if (!free(i, 3) || !L.SPAN_LEAD.has(tokens[i]) || !/^\d{1,3}$/.test(tokens[i + 1]) || !L.SPAN_UNIT.has(tokens[i + 2])) continue;
     const unit = { day: DAY, week: 7 * DAY, month: 30 * DAY }[L.SPAN_UNIT.get(tokens[i + 2])];
     const d = new Date(now), today = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    if (setSpan([today - parseInt(tokens[i + 1], 10) * unit, now + 1])) take(i, 3);
+    if (setSpan([today - parseInt(tokens[i + 1], 10) * unit, now + 1], i, 3)) take(i, 3);
   }
-  scan(L.TIME, 3, (code) => setSpan(timeSpan(code, now)));
-  // "March 2026", "in maart", "12 mars 2025"
+  scan(L.TIME, 3, (code, i, n) => setSpan(timeSpan(code, now), i, n));
+  // "last sunday", "vorige zondag", "dimanche dernier": the one before today.
   for (let i = 0; i < tokens.length; i++) {
-    if (!free(i, 1) || !L.MONTH.has(tokens[i])) continue;
-    const month = parseInt(L.MONTH.get(tokens[i]), 10);
+    if (!free(i, 1) || !L.WEEKDAY.has(tokens[i])) continue;
+    const at = L.SPAN_LEAD.has(tokens[i - 1]) && free(i - 1, 1) ? i - 1 : L.LAST_AFTER.has(tokens[i + 1]) && free(i + 1, 1) ? i : -1;
+    if (at < 0) continue;
+    const d = new Date(now), back = (d.getDay() - L.WEEKDAY.get(tokens[i]) + 7) % 7 || 7;
+    const midnight = (days) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - days).getTime();
+    if (setSpan([midnight(back), midnight(back - 1)], at, 2)) take(at, 2);
+  }
+  // "March 2026", "in maart", "12 mars 2025", "last december": the month at
+  // this word, or null. Some months are also ordinary words, or what a chat is
+  // called: those count only beside something that says so.
+  const isNamed = (word) => typeof ctx.isChat === 'function' && !!ctx.isChat(word, true);
+  const numberAt = (i) => i >= 0 && free(i, 1) && /^\d{1,2}$/.test(tokens[i]) && +tokens[i] >= 1 && +tokens[i] <= 31;
+  const rangeAfter = (i, start) => L.UNTIL.has(tokens[i]) || (L.AND.has(tokens[i]) && L.BETWEEN.has(tokens[start - 1]));
+  function monthAt(i) {
+    const word = tokens[i], before = tokens[i - 1];
+    if (!free(i, 1) || !L.MONTH.has(word)) return null;
+    const month = parseInt(L.MONTH.get(word), 10);
     const yearAfter = free(i + 1, 1) && /^(?:19|20)\d{2}$/.test(tokens[i + 1]);
-    const led = i > 0 && L.MONTH_LEAD.has(tokens[i - 1]);
-    if (L.MONTH_UNSURE.has(tokens[i]) && !yearAfter && !led) continue;
-    const day = i > 0 && free(i - 1, 1) && /^\d{1,2}$/.test(tokens[i - 1]) && +tokens[i - 1] >= 1 && +tokens[i - 1] <= 31 ? +tokens[i - 1] : 0;
+    const named = isNamed(word), n = yearAfter ? 2 : 1, next = tokens[i + n];
+    // "2 mars bars" goes on with a thing, "photos 2 mars from Lotte" does not.
+    const ends = !(named || L.MONTH_COUNTED.has(word)) || yearAfter || !free(i + n, 1) || L.KIND.has(next) || L.DOC_TYPE_WORD.has(next) || L.DATE_TAIL.has(next)
+      || (rangeAfter(i + n, i - 1) && numberAt(i + n + 1) && L.MONTH.has(tokens[i + n + 2]));
+    const last = L.SPAN_LEAD.has(before) && ends;
+    const led = last || (L.MONTH_LEAD.has(before) && !(named && L.NAME_LEAD.has(before)));
+    const counted = numberAt(i - 1) && ends && !yearAfter && (named || L.MONTH_UNSURE.has(word));
+    const numbered = numberAt(i - 1) && ends && !(counted && ctx.asWords);
+    if ((named || L.MONTH_UNSURE.has(word)) && !yearAfter && !led && !numbered) return null;
     let year = yearAfter ? +tokens[i + 1] : new Date(now).getFullYear();
-    // A month still to come this year means the one that has been.
-    if (!yearAfter && new Date(year, month, 1).getTime() > now) year--;
+    let day = numbered ? +tokens[i - 1] : 0;
+    // "31 november" is no day: that month. 29 february is one in a leap year.
+    if (day && !dayAt(yearAfter ? year : 2024, month, day)) day = 0;
+    if (!yearAfter) {
+      // What is still to come this year means the one that has been, and
+      // "last december", said in december, the one before.
+      if (last && !day && month === new Date(now).getMonth()) year--;
+      while (new Date(year, month, day || 1).getTime() > now || (day && !dayAt(year, month, day))) year--;
+    }
     const span = day ? [new Date(year, month, day).getTime(), new Date(year, month, day + 1).getTime()] : [new Date(year, month, 1).getTime(), new Date(year, month + 1, 1).getTime()];
-    if (!setSpan(span)) continue;
-    take(i, yearAfter ? 2 : 1);
-    if (day) take(i - 1, 1); else if (led && free(i - 1, 1)) take(i - 1, 1);
+    let at = numbered || (led && free(i - 1, 1)) ? i - 1 : i;
+    if (numbered && L.SPAN_LEAD.has(tokens[i - 2]) && free(i - 2, 1)) at = i - 2;
+    return { span, at, end: i + n, day, yearAfter, counted, sure: !!(day || yearAfter || last) };
+  }
+  let counted = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const first = monthAt(i);
+    if (!first) continue;
+    // "between 3 may and 5 june": both days and all between them.
+    const second = first.day && rangeAfter(first.end, first.at) ? monthAt(first.end + 2) : null;
+    if (second && second.day) {
+      const start = new Date(first.span[0]);
+      if (first.span[0] > second.span[0] && !first.yearAfter) start.setFullYear(new Date(second.span[0]).getFullYear() - (start.getMonth() > new Date(second.span[0]).getMonth() ? 1 : 0));
+      if (start.getTime() < second.span[1] && setSpan([start.getTime(), second.span[1]], first.at, second.end - first.at)) {
+        take(first.at, second.end - first.at);
+        if (L.BETWEEN.has(tokens[first.at - 1])) take(first.at - 1, 1);
+        continue;
+      }
+    }
+    if (!setSpan(first.span, first.at, first.end - first.at, first.sure)) continue;
+    take(first.at, first.end - first.at);
+    counted = first.counted;
   }
   // A year by itself.
   for (let i = 0; i < tokens.length; i++) {
     if (!free(i, 1) || !/^(?:19|20)\d{2}$/.test(tokens[i])) continue;
     const y = +tokens[i];
     if (y < 2009 || y > new Date(now).getFullYear() + 1) continue;
-    if (setSpan([new Date(y, 0, 1).getTime(), new Date(y + 1, 0, 1).getTime()])) take(i, 1);
+    if (setSpan([new Date(y, 0, 1).getTime(), new Date(y + 1, 0, 1).getTime()], i, 1, L.MONTH_LEAD.has(tokens[i - 1]))) take(i, 1);
   }
+  // A second date in the request: the first alone is not what is meant.
+  if (tokens.some((t, i) => !used[i] && (L.MONTH.has(t) || L.WEEKDAY.has(t) || L.TIME.has(t) || /^(?:19|20)\d{2}$/.test(t)))) dateWords = [];
   scan(L.SORT, 3, (order) => { if (plan.sort !== 'relevance') return false; plan.sort = order; return true; });
   scan(L.DIRECTION, 2, (dir) => { if (plan.dir) return false; plan.dir = dir; return true; });
+  // "sent": by the owner when "I" or "we" stands shortly before it, or when
+  // the request opens with it ("received videos"). Otherwise it only says that
+  // somebody did, and is neither a filter nor a word to look for.
+  let unsaid = '';
+  scan(L.DIRECTION_WORD, 1, (dir, i) => {
+    const mine = tokens.slice(Math.max(0, i - 7), i).some((t) => L.SELF.has(t));
+    const opens = used.slice(0, i).every(Boolean) && [1, 2].some((n) => { const next = tokens.slice(i + 1, i + 1 + n).join(' '); return L.KIND.has(next) || L.DOC_TYPE_WORD.has(next); });
+    if (!mine && !opens) unsaid = unsaid || dir; else if (!plan.dir) plan.dir = dir;
+    return true;
+  });
   // "from Van Dam": a chat only when a chat has that name.
   if (typeof ctx.isChat === 'function') {
     for (let i = 0; i < tokens.length && !plan.person; i++) {
@@ -211,7 +292,7 @@ function localPlan(raw, now = Date.now(), ctx = {}) {
         if (!free(i + 1, n)) continue;
         const words = tokens.slice(i + 1, i + 1 + n);
         // "van de bestelbus": an article is nobody's name. A name has a word of its own.
-        if (!words.some((w) => w.length >= 3 && !L.STOP.has(w))) continue;
+        if (!words.some((w) => w.length >= 3 && (!L.STOP.has(w) || (L.MONTH.has(w) && isNamed(w))))) continue;
         const name = words.join(' ');
         if (!ctx.isChat(name)) continue;
         plan.person = name; take(i, n + 1); break;
@@ -242,12 +323,18 @@ function localPlan(raw, now = Date.now(), ctx = {}) {
     (negate ? plan.exclude : plan.groups).push(widen(known));
     negate = false;
   }
+  if (!hasWords(plan) && !hasFilters(plan)) plan.dir = unsaid;
   // Nothing but small words ("what is it"): they are searched for after all.
   if (!hasWords(plan) && !hasFilters(plan)) plan.groups = tokens.filter((t) => t.length >= 3).slice(0, MAX_GROUPS).map((t) => widen([t]));
   plan.groups = plan.groups.slice(0, MAX_GROUPS);
   plan.exclude = plan.exclude.slice(0, 4);
   plan.exact = [...new Set(plan.exact)].slice(0, 6);
-  return visualPlan(plan);
+  // The words that only lead up to a date say nothing about it.
+  dateWords = dateWords.filter((w) => L.MONTH.has(w) || !(L.STOP.has(w) || L.SPAN_LEAD.has(w) || L.LAST_AFTER.has(w) || L.MONTH_LEAD.has(w)));
+  const read = visualPlan(plan);
+  // "room 12 jan" is a day, or those words when nothing about a room is from it.
+  if (counted) read.fallback = readHere(raw, now, { ...ctx, asWords: true }).plan;
+  return { plan: read, dateWords };
 }
 
 /* ---------------- the AI reader ---------------- */
@@ -317,10 +404,12 @@ function groupsOf(value) {
 }
 const KIND_ALIASES = { voice: 'audio', 'voice note': 'audio', audio: 'audio', recording: 'audio', photo: 'image', picture: 'image', person: 'contact', people: 'contact', conversation: 'chat', file: 'document', project: 'album' };
 
-// The model's answer as a plan. Whatever it left out or got wrong falls back
-// to what the local reader made of the same words.
+// The model's answer as a plan. A filter it left empty is its answer: it knew
+// that "stretch film" is no video and that Jan is a person. Only a date nobody
+// can mistake is put back, and never one whose words it used for something
+// else; `fallback` is then its own plan, for when that date finds nothing.
 function fromAi(json, raw, now = Date.now(), ctx = {}) {
-  const local = localPlan(raw, now, ctx);
+  const { plan: local, dateWords } = readHere(raw, now, ctx);
   const j = json && typeof json === 'object' ? json : {};
   const plan = blank(local.query);
   plan.ai = true;
@@ -343,7 +432,12 @@ function fromAi(json, raw, now = Date.now(), ctx = {}) {
   // An answer with nothing in it: the local reading stands.
   if (!hasWords(plan) && !hasFilters(plan)) return local;
   plan.isolate = j.isolate === true;
-  return visualPlan(plan, local);
+  const asked = [...(Array.isArray(j.concepts) ? j.concepts : []), ...(Array.isArray(j.exclude) ? j.exclude : []), j.exact, j.person_spellings].flatMap((g) => list(g, 12));
+  const usedWords = new Set(normalize([...asked, plan.person].join(' ')).split(' '));
+  if (plan.from || plan.to || !dateWords.length || dateWords.some((w) => usedWords.has(w))) return visualPlan(plan, local);
+  const own = visualPlan({ ...plan }, local);
+  plan.from = local.from; plan.to = local.to;
+  return { ...visualPlan(plan, local), fallback: own };
 }
 
 // What the screen shows of a plan: no synonym lists, just what was understood.

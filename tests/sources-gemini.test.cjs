@@ -3,18 +3,19 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const CLOSE_LIMIT = 20000;             // the one wait a test ends by hand
 
 // The Gemini connector in a context of its own: no browser, no sign-in, no
 // network, no real folders.
-function load({ prefs = { geminiEnabled: true, geminiScanHours: 6 }, seen = 'in', items = [], held = [], extra = '' } = {}) {
+function load({ prefs = { geminiEnabled: true, geminiScanHours: 6 }, seen = 'in', items = [], held = [], extra = '', disk = {} } = {}) {
   const records = [], histories = [], removed = [], timers = [];
   let closed = 0;
   const ctx = {
     module: { exports: {} }, console: { log() {} }, Buffer, AbortController, process,
-    setTimeout: (fn, ms) => { const timer = { ms, fn, unref() {} }; timers.push(timer); if (ms < 3600000 / 2) fn(); return timer; },
+    setTimeout: (fn, ms) => { const timer = { ms, fn, unref() {} }; timers.push(timer); if (ms < 3600000 / 2 && ms !== CLOSE_LIMIT) fn(); return timer; },
     clearTimeout: timer => { if (timer) timer.cleared = true; },
     require: name => {
-      if (name === 'fs') return { existsSync: () => !removed.length, mkdirSync() {}, writeFileSync() {}, readFileSync() { throw new Error('no file'); }, rmSync: file => removed.push(file) };
+      if (name === 'fs') return { existsSync: () => !removed.length, mkdirSync() {}, writeFileSync() {}, renameSync() {}, readFileSync() { throw new Error('no file'); }, rmSync: file => removed.push(file), ...disk };
       if (name === '../paths') return { GEMINI_DIR: 'profile' };
       if (name === '../config') return { IMAGES_DIR: 'images', DATA_DIR: 'data' };
       if (name === '../settings') return { read: () => prefs };
@@ -22,6 +23,7 @@ function load({ prefs = { geminiEnabled: true, geminiScanHours: 6 }, seen = 'in'
       if (name === '../source-history') return { read: () => null, write: (_name, run) => histories.push({ ...run }) };
       if (name === '../ai') return { noteNewMedia() {} };
       if (name === '../backup') return { nudge() {} };
+      if (name === '../cloud-io') return require('../src/cloud-io');
       return require(name);
     },
     fixtureSeen: seen, fixtureItems: items, noteClosed: () => { closed++; },
@@ -102,6 +104,19 @@ test('Gemini: a picture set aside in Clean up is not saved again under its new a
   assert.equal(f.records.length, 0);
 });
 
+test('Gemini: a picture whose writing is cut off never stays under the name of a finished one', async () => {
+  const files = new Map(), items = [{ token: 'tokenAAAAAAAAAA', base: 'x' }]; let cut = true;
+  const f = load({ items, extra: " fetchImage = async () => ({ bytes: Buffer.from('a whole picture'), mime: 'image/png', modified: 1000 });", disk: {
+    writeFileSync: (file, bytes) => { if (!String(file).startsWith('images')) return; if (cut) { files.set(file, 'a wh'); throw new Error('EIO: the drive went away'); } files.set(file, String(bytes)); },
+    renameSync: (from, to) => { files.set(to, files.get(from)); files.delete(from); }, rmSync: file => files.delete(file) } });
+  assert.equal((await f.api.scan()).failed, 1);
+  assert.deepEqual([...files], []); assert.equal(f.records.length, 0);
+  // Google gives the same picture another address, and so another name, each time.
+  cut = false; items[0].token = 'tokenBBBBBBBBBB';
+  assert.equal((await f.api.scan()).saved, 1);
+  assert.deepEqual([...files], [[path.join('images', f.records[0].filename), 'a whole picture']]);
+});
+
 test('Gemini: a library that suddenly reads as empty is an error, not "nothing new", and keeps the sign-in', async () => {
   const f = load({ items: [] });
   require('node:vm').runInContext("state.lastRun = { images: 40, at: 1 };", f.ctx);
@@ -129,4 +144,76 @@ test('Gemini: a browser close that Stop started is waited for before the profile
   f.ctx.releaseClose();
   await first; await second;
   assert.equal(secondDone, true);
+});
+
+test('Gemini: a look that came due while the sign-in was being checked is planned again, and a check moves no other look', async () => {
+  const f = load({ prefs: { geminiEnabled: true, geminiScanHours: 48 } });
+  f.api.schedule();
+  const due = f.timers.at(-1), planned = f.api.getState().nextScanAt;
+  await f.api.checkLink();
+  assert.equal(f.timers.at(-1), due, 'nothing came due: the plan stays as it was');
+  assert.equal(f.api.getState().nextScanAt, planned); assert.ok(!due.cleared);
+
+  vm.runInContext("waitForSignIn = () => new Promise((resolve) => { answer = () => resolve('in'); });", f.ctx);
+  const check = f.api.checkLink();
+  await new Promise(setImmediate);
+  due.fn();                                                    // finds the connector busy
+  await new Promise(setImmediate);
+  f.ctx.answer(); await check;
+  assert.notEqual(f.timers.at(-1), due);
+  assert.equal(f.timers.at(-1).ms, 30 * 60 * 1000, 'soon, not two days later');
+  assert.ok(f.api.getState().nextScanAt > Date.now());
+});
+
+test('Gemini: a Chrome that does not close is ended after a while, so the import does not stay busy for ever', async () => {
+  const f = load();
+  const source = fs.readFileSync(path.join(__dirname, '../src/gemini/index.js'), 'utf8');
+  vm.runInContext(source.match(/async function closeBrowser\(\) \{[\s\S]*?\n\}/)[0], f.ctx);
+  f.ctx.killed = 0;
+  vm.runInContext('browser = { close: () => new Promise(() => {}), process: () => ({ kill: () => { killed++; } }) };', f.ctx);
+  let done = false;
+  const closing = vm.runInContext('closeBrowser()', f.ctx).then(() => { done = true; });
+  await new Promise(setImmediate);
+  assert.equal(done, false); assert.equal(f.ctx.killed, 0);
+  const limit = f.timers.at(-1);
+  assert.equal(limit?.ms, CLOSE_LIMIT);
+  limit.fn(); await closing;
+  assert.equal(f.ctx.killed, 1);
+  // One that closes, or fails to, is left alone and leaves no timer behind.
+  for (const close of ['async () => {}', "async () => { throw new Error('gone'); }", "() => { throw new Error('gone'); }"]) {
+    vm.runInContext('browser = { close: ' + close + ', process: () => ({ kill: () => { killed++; } }) };', f.ctx);
+    await vm.runInContext('closeBrowser()', f.ctx);
+    assert.equal(f.timers.at(-1).cleared, true);
+  }
+  assert.equal(f.ctx.killed, 1);
+});
+
+test('Gemini: a smaller copy is taken only when Google refuses the full size, not when the full size did not come this time', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/gemini/index.js'), 'utf8');
+  const base = 'https://lh3.googleusercontent.com/gg/tok1';
+  // What each size answers: a status, an error, or the picture itself.
+  const look = async (answers) => {
+    const asked = [];
+    const f = load({ items: [{ token: 'tok1', base }], held: [{ id: 'gemini_old', source: 'gemini', hash: require('node:crypto').createHash('sha1').update('ORIGINAL').digest('hex') }] });
+    f.ctx.chrome = { userAgent: async () => 'x', newPage: async () => ({ setDefaultTimeout() {}, setExtraHTTPHeaders: async () => {}, close: async () => { asked.push('closed'); }, goto: async (url) => {
+      const size = url.slice(base.length), a = answers[size]; asked.push(size);
+      if (a instanceof Error) throw a;
+      return { ok: () => typeof a === 'string', status: () => (typeof a === 'string' ? 200 : a), headers: () => ({ 'content-type': 'image/png' }), buffer: async () => Buffer.from(a) };
+    } }) };
+    vm.runInContext(source.match(/async function fetchImage\([\s\S]*?\n\}/)[0].replace('async function fetchImage', 'fetchImage = async function') + '; launch = async () => chrome;', f.ctx);
+    return { run: await f.api.scan(), asked, records: f.records };
+  };
+  // The full size of a picture already here: nothing to save.
+  assert.equal((await look({ '=s0': 'ORIGINAL' })).run.skipped, 1);
+  for (const trouble of [new Error('Navigation timeout of 60000 ms exceeded'), new Error('net::ERR_CONNECTION_RESET at ' + base), 500, 503, 429]) {
+    const r = await look({ '=s0': trouble, '=d': trouble, '=w2048-h2048': 'SMALLER', '': 'SMALLEST' });
+    assert.equal(r.records.length, 0, 'no second, smaller copy of it'); assert.equal(r.run.failed, 1, 'counted, and tried again at the next look');
+    assert.deepEqual(r.asked, ['=s0', 'closed']);
+  }
+  for (const refusal of [403, 404, 400]) {
+    // The "=d" address offers a download, which Chrome does not open as a page.
+    const r = await look({ '=s0': refusal, '=d': new Error('net::ERR_ABORTED at ' + base), '=w2048-h2048': 'SMALLER' });
+    assert.equal(r.records.length, 1); assert.equal(r.records[0].size, 7); assert.equal(r.run.failed, 0);
+  }
+  assert.equal((await look({ '=s0': 403, '=d': 403, '=w2048-h2048': 403, '': 403 })).run.failed, 1);
 });

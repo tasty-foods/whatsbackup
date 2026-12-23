@@ -12,6 +12,62 @@ namespace Keyphone
 {
     internal static partial class MapTests
     {
+        private static string ParsedNumber(string value)
+        {
+            var rows = new List<PhoneContact>();
+            PhoneContact.ParsePage(Encoding.UTF8.GetBytes("BEGIN:VCARD\r\nFN:Example\r\nTEL:" + value + "\r\nEND:VCARD\r\n"), rows);
+            return rows.Count == 0 ? "" : rows.Single().Address;
+        }
+
+        private static void PhonebookNumbers()
+        {
+            // tests/phone-fix-brackets.test.cjs reads the same table for the desktop app.
+            var shared = File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "keyphone", "tests", "numbers.txt"));
+            Check(shared.Length > 30, "shared number table");
+            foreach (var row in shared.Concat(new[] {
+                // The domestic 0 in brackets is not dialled after a country code.
+                "+32 (0)470 12 34 56=+32470123456", "+32(0)470123456=+32470123456", "0032 (0)3 123 45 67=+3231234567",
+                "tel:+31 (0)6 12345678=+31612345678", "+44-(0)20-7946-0018=+442079460018", "+353.(0)1.234.5678=+35312345678",
+                // These countries dial that 0 from abroad as well.
+                "+39 (0)6 698 1234=+39066981234", "+225 (0)7 12 34 56 78=+2250712345678",
+                // Brackets elsewhere are only punctuation.
+                "(0470) 12 34 56=0470123456", "(0)470 12 34 56=0470123456", "+1 (202) 555-0123=+12025550123", "+32 470 (0)12345=+32470012345",
+                // Punctuation other phones and copied numbers use.
+                "0470/12.34.56=0470123456", "03/123 45 67=031234567", "+32 470/12.34.56=+32470123456", "0032 3/123.45.67=+3231234567",
+                "+49 6221/123456=+496221123456", "0470\u00a012\u202f34\u200956=0470123456", "\u202a+32 470 12 34 56\u202c=+32470123456",
+                "\u2066\u200e+32\u2011470\u2013123456\u2069=+32470123456", "+1 202\u2212555\u20100123=+12025550123",
+                // Unchanged from before.
+                "+32470123456=+32470123456", "0470123456=0470123456", "0032470123456=+32470123456", "1234=1234", "112=112",
+                "+320470123456=+320470123456", "+390612345678=+390612345678", "+972 54-123-4567=+972541234567",
+                // Two numbers, an extension or a network code is never joined into a number.
+                "031234567/68=", "03/1234567/8=", "031234567/031234568=", "021234/021235=", "112/113=", "+32470123456/7=", "/0470123456=", "0470/=",
+                "+32 3 123 45 67 p12=", "031234567,12=", "031234567;12=", "031234567w12=", "031234567x12=", "031234567 ext. 12=",
+                "*100#=", "#31#0470123456=", "*21*0470123456#=", "0470+123456=", "\u0660\u0664\u0667\u0660\u0661\u0662\u0663\u0664\u0665\u0666=",
+                "12=", "Alex=", "\u200e=",
+            }))
+            {
+                int split = row.LastIndexOf('=');
+                var got = ParsedNumber(row.Substring(0, split));
+                Check(got == row.Substring(split + 1), "Phonebook number " + row + ", got " + got);
+            }
+        }
+
+        // One damaged or unusually folded name must not stop the whole import.
+        private static void PhonebookNames()
+        {
+            Func<string, byte[]> latin = s => Encoding.GetEncoding(28591).GetBytes(s);
+            Func<string, string> utf8 = s => Encoding.GetEncoding(28591).GetString(Encoding.UTF8.GetBytes(s));
+            Func<string, string> card = fields => "BEGIN:VCARD\r\n" + fields + "\r\nEND:VCARD\r\n";
+            var rows = new List<PhoneContact>();
+            var hebrew = utf8("שלום");
+            Check(PhoneContact.ParsePage(latin(card("FN:Before\r\nTEL:+12025550121") +
+                card("FN:Ren\xe9\r\nTEL:+12025550122") + card("FN:Ren\xe9\r\nN:Levy;Anna;;;\r\nTEL:+12025550123") +
+                card("FN:" + hebrew.Substring(0, 3) + "\r\n " + hebrew.Substring(3) + "\r\nTEL:+12025550124") +
+                card("FN:Example\r\nTEL:+1202\xff5550125") + card("FN:After\r\nTEL:+12025550126")), rows) == 6, "read every card");
+            Check(rows.Select(r => r.Name + "=" + r.Address).SequenceEqual(new[] { "Before=+12025550121", "=+12025550122",
+                "Anna Levy=+12025550123", "שלום=+12025550124", "After=+12025550126" }), "blank only what cannot be read");
+        }
+
         private static void PhonebookTransfer()
         {
             var device = new PairedDevice("private-id-A", "Phone");

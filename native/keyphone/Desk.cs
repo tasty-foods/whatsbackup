@@ -33,7 +33,7 @@ namespace Keyphone
         private bool contactBusy;
         private string deviceName = "";
         private volatile Phonebook directory;
-        private DateTime? lastAttempt;
+        private DateTime? lastAttempt, capabilitiesAt;
         private int progress;
         private CancellationTokenSource sync;
 
@@ -54,16 +54,22 @@ namespace Keyphone
         // MapClient refreshes Windows' service discovery during normal backups.
         private async Task RefreshCapabilitiesAsync(string id)
         {
+            lock (gate) capabilitiesAt = DateTime.UtcNow;
             var advertised = await BluetoothCheck.CachedAsync(id);
             lock (gate)
             {
                 if (disposed || device != id || advertised == null) return;
                 deviceName = advertised.Name;
-                smsUpload = advertised.SmsUpload;
-                phonebook = advertised.Phonebook;
-                contactPush = advertised.ContactPush;
+                // The phone never changes here, so no answer does not undo an earlier one.
+                smsUpload = advertised.SmsUpload ?? smsUpload;
+                phonebook = advertised.Phonebook ?? phonebook;
+                contactPush = advertised.ContactPush ?? contactPush;
             }
         }
+
+        // Windows often has no answer yet right after sign-in.
+        internal static bool CheckAgain(DateTime? last, DateTime now, params bool?[] answers) =>
+            answers.Any(a => a == null) && (last == null || (now - last.Value).Duration() >= TimeSpan.FromMinutes(1));
 
         // Keep the original Windows device identity even if another phone
         // subsequently uses its name. Only explicit enrollment selects a phone.
@@ -213,9 +219,17 @@ namespace Keyphone
             var bluetoothFiles = SavedFiles(Files, false).Count();
             var fileCount = bluetoothFiles + SavedFiles(UsbFiles, true).Count();
             var usbStatus = usb.Snapshot();
+            string unknown = null;
+            lock (gate)
+                if (!disposed && device != null && CheckAgain(capabilitiesAt, DateTime.UtcNow, smsUpload, phonebook, contactPush))
+                {
+                    unknown = device;
+                    capabilitiesAt = DateTime.UtcNow;
+                }
+            if (unknown != null) _ = RefreshCapabilitiesAsync(unknown);
             lock (gate) return new {
                 paired = device != null, deviceName, automatic, working, result, failed, progress, smsUpload, sending = submission.Sending,
-                phonebook, contactPush, contactBusy, contacts = directory.Rows.Length, contactsAt = directory.Imported?.ToString("o"),
+                phonebook, contactPush, contactBusy, contacts = directory.Rows.Length, contactFormat = PhoneContact.Format, contactsAt = directory.Imported?.ToString("o"),
                 lastAttempt = lastAttempt?.ToString("o"), lastSync = archive.LastSyncUtc?.ToString("o"),
                 messages = archive.Count, files = fileCount, bluetoothFiles, receiving, transfer, pc = Environment.MachineName,
                 usb = usb.Enabled, usbPaired = usb.Paired, usbStatus, whatsbackup = PhotosShared()
@@ -253,6 +267,7 @@ namespace Keyphone
                     var snapshot = new Phonebook(rows, DateTime.UtcNow);
                     snapshot.Save(Home, device);
                     lock (gate) directory = snapshot;
+                    _ = RefreshCapabilitiesAsync(device);
                 }
             }
             finally { lock (gate) contactBusy = false; }

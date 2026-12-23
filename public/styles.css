@@ -180,6 +180,9 @@ body {
 .bubble .b-text { white-space: pre-wrap; }
 .bubble .b-meta { font-size: 10.5px; color: var(--muted); text-align: right; margin-top: 2px; }
 .bubble.out .b-meta { color: #9fe8cf; }
+/* Media that opens is a button that looks like the plain element it was. */
+.bubble .b-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+.bubble button.b-media { display: block; width: 100%; }
 .bubble .b-media { margin: 2px 0 4px; border-radius: 6px; overflow: hidden; cursor: pointer; max-width: 260px; }
 .bubble .b-media img { width: 100%; display: block; aspect-ratio: 4 / 3; object-fit: cover; }
 .bubble .b-mediatag { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-style: italic; padding: 14px 20px; background: rgba(0,0,0,.2); border-radius: 6px; }
@@ -418,6 +421,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 
 .reel-failed { color: #f3b0b0; font-size: 14px; text-align: center; padding: 0 24px; }
 
+.reels:focus { outline: none; }
 .reels-bar {
   position: absolute; top: 0; left: 0; right: 0; z-index: 2;
   display: flex; align-items: center; gap: 12px; padding: 14px 18px;
@@ -540,6 +544,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .chain-row .st.blind { background: var(--panel2); color: var(--muted); }
 .chain-row button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .chain-row button:hover { color: var(--bad); }
+.chain-row .drop { padding-block: 2px; margin-block: -1px; }
 
 .chain-row input.chain-model { background: var(--bg); border: 1px solid var(--stroke-control, var(--line)); color: var(--text);
   border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 12.5px; min-width: 0; }
@@ -731,6 +736,9 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .source-heading { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; width: 100%; }
 .source-heading h3 { font-size: 15px; margin: 0; }
 .source-card p { font-size: 13px; color: var(--muted); flex: 1; }
+/* At least 24px high to click. The margin gives the space back, so nothing around them moves. */
+#gp-takeout-details > summary, #gp-browser-details > summary, #gmail-setup > summary { padding-block: 1.5px; margin-block: -1.5px; }
+#ver-badge { border-block: 2px solid transparent; margin-block: -2px; background-clip: padding-box; border-radius: 4px / 6px; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .seg, .settabs { max-width: 100%; overflow-x: auto; }
 #save-status { overflow-wrap: anywhere; }

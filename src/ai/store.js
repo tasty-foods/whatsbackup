@@ -13,6 +13,7 @@ let revision = 0;
 // Bumped on every write to an album, project or theme and to who is in it, so
 // the dashboard can tell "nothing moved" without reading the lists again.
 let groupsRev = 0;
+let topicsRev = 0;          // moves with every topic written or taken out
 // Label writes counted per kind. A chat label is written every few messages;
 // the pass that looks for versions of one thing only cares whether a photo or
 // document label changed. The epoch moves when everything may have (a wipe,
@@ -219,12 +220,36 @@ function topicText(t) {
   const arr = (x) => { try { const v = typeof x === 'string' ? JSON.parse(x) : x; return Array.isArray(v) ? v.map(String) : []; } catch (_) { return []; } };
   return [t.title, t.summary, arr(t.keywords).join(' '), arr(t.decisions).join(' ')].filter(Boolean).join('\n');
 }
+// Where each item's words sit in the index. Its kind and id are not indexed
+// there, so finding a row by them read the whole table for every label saved.
+// Read from the index itself at the first change of a session, never stored:
+// an older version may have written to it since. A row is only deleted when it
+// still is that item's; if not (a rolled-back change), or when another program
+// wrote to the archive, the places are read again.
+let indexed = null, indexedOf = null, indexedAt = 0;       // "kind\nid" -> row numbers
+function indexedRows(handle) {
+  const others = handle.prepare('PRAGMA data_version').get().data_version;
+  if (!indexed || indexedOf !== handle || indexedAt !== others) {
+    indexed = new Map();
+    indexedOf = handle; indexedAt = others;
+    for (const r of handle.prepare('SELECT rowid AS n, kind, ref_id FROM ai_fts').all()) {
+      const key = markKey(r.kind, r.ref_id), had = indexed.get(key);
+      if (had) had.push(r.n); else indexed.set(key, [r.n]);
+    }
+  }
+  return indexed;
+}
 function indexText(kind, refId, text) {
   if (!ftsOk) return;
   try {
-    db().prepare('DELETE FROM ai_fts WHERE kind = ? AND ref_id = ?').run(kind, refId);
-    if (text) db().prepare('INSERT INTO ai_fts (kind, ref_id, text) VALUES (?,?,?)').run(kind, refId, text);
-  } catch (_) {}
+    const handle = db(), key = markKey(kind, refId);
+    const drop = handle.prepare('DELETE FROM ai_fts WHERE rowid = ? AND kind = ? AND ref_id = ?');
+    const takeOut = () => (indexedRows(handle).get(key) || []).every((n) => drop.run(n, kind, refId).changes);
+    if (!takeOut()) { indexed = null; takeOut(); }
+    if (text) indexed.set(key, [Number(handle.prepare('INSERT INTO ai_fts (kind, ref_id, text) VALUES (?,?,?)').run(kind, refId, text).lastInsertRowid)]);
+    // Undone with its transaction, the row would be back: its number is kept until then.
+    else if (!handle.isTransaction) indexed.delete(key);
+  } catch (_) { indexed = null; }
 }
 
 /* ---------------- labels ---------------- */
@@ -283,8 +308,10 @@ const labelMark = (kind, refId) => labelMarks().get(markKey(kind, refId)) || nul
 function changedOutside() {
   revision++;
   groupsRev++;
+  topicsRev++;
   epoch++;
   marks = null;
+  indexed = null;
   forgetVectors();
 }
 // One item is gone for good (deleted for ever): nothing the AI wrote about
@@ -498,15 +525,6 @@ function enqueue(type, refId) {
     WHERE ai_jobs.state NOT IN ('queued', 'running')`).run(type, refId, Date.now());
 }
 
-// For work found by a background pass: queue it once. Unlike enqueue() a job
-// that already failed or was skipped is left as it is, so the same set of
-// pictures or the same vector is not tried, and paid for, every ten minutes.
-// Returns true when a new job was added.
-function enqueueNew(type, refId) {
-  return db().prepare(`INSERT INTO ai_jobs (type, ref_id, state, updated_at) VALUES (?,?, 'queued', ?)
-    ON CONFLICT(type, ref_id) DO NOTHING`).run(type, refId, Date.now()).changes > 0;
-}
-
 function enqueueMany(jobs) {
   const handle = db();
   handle.exec('BEGIN IMMEDIATE');
@@ -522,7 +540,11 @@ function enqueueMany(jobs) {
 // (these ids, these types) narrows what one run may take: indexing one file
 // must not pick up the rest of the queue.
 const PRIORITY = { label_chat: 0, label_document: 1, topics_chat: 2, label_image: 3, label_video: 4, transcribe_audio: 5, embed: 6, finals_set: 7 };
-function claim(n, { ids = null, types = null } = {}) {
+// `not` ({ types, jobs }) names what cannot be worked on for now: kinds of
+// work whose model rests, and jobs (by id) that are held back.
+function claim(n, { ids = null, types = null, not = null } = {}) {
+  const barred = new Set((not && not.types) || []), held = JSON.stringify([...((not && not.jobs) || [])]);
+  const free = held === '[]' ? '' : 'AND id NOT IN (SELECT value FROM json_each(?))', heldArg = free ? [held] : [];
   // Without an id selection the queue is read one type at a time, in order,
   // along the (state, type, id) index: the same order as sorting the whole
   // queue, without sorting it for every batch of one to three jobs.
@@ -531,17 +553,17 @@ function claim(n, { ids = null, types = null } = {}) {
     if (wanted && !wanted.length) return [];
     const known = Object.keys(PRIORITY);
     const rows = [];
-    const byType = db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type = ? ORDER BY id LIMIT ?`);
+    const byType = db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type = ? ${free} ORDER BY id LIMIT ?`);
     for (const type of known) {
       if (rows.length >= n) break;
-      if (wanted && !wanted.includes(type)) continue;
-      rows.push(...byType.all(type, n - rows.length));
+      if (barred.has(type) || (wanted && !wanted.includes(type))) continue;
+      rows.push(...byType.all(type, ...heldArg, n - rows.length));
     }
     const others = wanted ? wanted.filter((t) => !known.includes(t)) : null;
     if (rows.length < n && (!wanted || others.length)) {
       const list = others || known;
       rows.push(...db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type ${others ? 'IN' : 'NOT IN'} (${list.map(() => '?').join(',')})
-        ORDER BY id LIMIT ?`).all(...list, n - rows.length));
+        ${free} ORDER BY id LIMIT ?`).all(...list, ...heldArg, n - rows.length));
     }
     const mark = db().prepare(`UPDATE ai_jobs SET state = 'running', updated_at = ? WHERE id = ?`);
     const now = Date.now();
@@ -551,11 +573,13 @@ function claim(n, { ids = null, types = null } = {}) {
   const where = ["state = 'queued'"], args = [];
   for (const [column, values] of [['ref_id', ids], ['type', types]]) {
     if (!values) continue;
-    const list = [...values];
+    const list = [...values].filter((v) => column !== 'type' || !barred.has(v));
     if (!list.length) return [];
     where.push(`${column} IN (${list.map(() => '?').join(',')})`);
     args.push(...list);
   }
+  if (!types && barred.size) { where.push(`type NOT IN (${[...barred].map(() => '?').join(',')})`); args.push(...barred); }
+  if (free) { where.push(free.slice(4)); args.push(held); }
   const rows = db().prepare(`SELECT * FROM ai_jobs WHERE ${where.join(' AND ')} ORDER BY
     CASE type ${Object.entries(PRIORITY).map(([t, p]) => `WHEN '${t}' THEN ${p}`).join(' ')} ELSE 9 END, id LIMIT ?`).all(...args, n);
   const mark = db().prepare(`UPDATE ai_jobs SET state = 'running', updated_at = ? WHERE id = ?`);
@@ -564,15 +588,17 @@ function claim(n, { ids = null, types = null } = {}) {
   return rows;
 }
 
-// More of one type, for work that goes out in one call (vectors).
-function claimType(type, n) {
-  if (n <= 0) return [];
-  const rows = db().prepare(`SELECT * FROM ai_jobs WHERE state = 'queued' AND type = ? ORDER BY id LIMIT ?`).all(type, n);
-  const mark = db().prepare(`UPDATE ai_jobs SET state = 'running', updated_at = ? WHERE id = ?`);
-  const now = Date.now();
-  for (const r of rows) mark.run(now, r.id);
-  return rows;
+// Whether claim() would find anything, without taking it.
+function claimable({ ids = null, types = null, not = null } = {}) {
+  const where = ["state = 'queued'"], args = [];
+  for (const [sql, values] of [['ref_id IN', ids], ['type IN', types], ['type NOT IN', not && not.types], ['id NOT IN', not && not.jobs]]) {
+    if (!values) continue;
+    where.push(`${sql} (SELECT value FROM json_each(?))`);
+    args.push(JSON.stringify([...values]));
+  }
+  return !!db().prepare(`SELECT 1 FROM ai_jobs WHERE ${where.join(' AND ')} LIMIT 1`).get(...args);
 }
+
 // Claimed but not worked on: back to the queue, no attempt counted.
 function releaseJobs(ids) {
   const st = db().prepare(`UPDATE ai_jobs SET state = 'queued' WHERE id = ? AND state = 'running'`);
@@ -689,6 +715,7 @@ function putTopics(chatId, topics, { model, provider } = {}) {
     indexText('topic', id, topicText({ title: t.title, summary: t.summary, keywords: t.keywords, decisions: t.decisions }));
     ids.push(id);
   }
+  topicsRev++;
   return ids;
 }
 const topicsOf = (chatId) => db().prepare('SELECT * FROM ai_topics WHERE chat_id = ? ORDER BY from_ts').all(chatId).map(parseTopic);
@@ -720,6 +747,7 @@ function deleteTopicsOf(chatId) {
   db().prepare('DELETE FROM ai_topics WHERE chat_id = ?').run(chatId);
   db().prepare('DELETE FROM ai_topic_cursor WHERE chat_id = ?').run(chatId);
   groupsRev++;
+  topicsRev++;
 }
 
 /* ---------------- finals ---------------- */
@@ -801,9 +829,11 @@ function searchLabels(q, limit = 100, { mode = 'all' } = {}) {
 function wipe() {
   revision++;
   groupsRev++;
+  topicsRev++;
   epoch++;
   embeddingsRev++;
   marks = null;
+  indexed = null;
   forgetVectors();
   db().exec(`DELETE FROM ai_labels; DELETE FROM ai_group_members; DELETE FROM ai_groups;
              DELETE FROM ai_corrections; DELETE FROM ai_jobs;
@@ -814,12 +844,12 @@ function wipe() {
 module.exports = {
   db, sha1, newId, UNFILED, labelText, onMediaChanged: listener => { mediaChanged = listener; },
   getLabel, isLabelled, putLabel, labelsOfKinds, labelsWithGroups, labelCount, labelByHash, revision: () => revision,
-  groupsRevision: () => groupsRev, kindRevision, embeddingsRevision: () => embeddingsRev, labelFields, labelStamps,
+  groupsRevision: () => groupsRev, topicsRevision: () => topicsRev, kindRevision, embeddingsRevision: () => embeddingsRev, labelFields, labelStamps,
   labelMark, labelMarks, markKey, changedOutside, forget,
   listGroups, groupOf, membersOf, createGroup, renameGroup, aliasesOf, setMember, clearAiMembers,
   pruneEmptyGroups, mergeDuplicateNames, deleteGroup, describeGroup,
   addCorrection, recentCorrections,
-  enqueue, enqueueNew, enqueueMany, claim, claimType, releaseJobs, requeueStale, finishJob, retryJob, parkJob, unpark, jobCounts, queuedByType, clearJobs, clearJobsOfType,
+  enqueue, enqueueMany, claim, claimable, releaseJobs, requeueStale, finishJob, retryJob, parkJob, unpark, jobCounts, queuedByType, clearJobs, clearJobsOfType,
   startRun, updateRun, dropEmptyRun, lastRun, spendSince, spendCapSince,
   putEmbedding, hasEmbedding, embeddingHashes, allEmbeddings, embeddingCount, embeddingModels,
   putTopics, topicsOf, allTopics, getTopic, topicCount, topicCursor, setTopicCursor, setTopicFirst, deleteTopicsOf,

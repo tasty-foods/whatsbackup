@@ -377,14 +377,15 @@ function createUnifiedContacts(call) {
   function connect(input) {
     return run('Choose a Google account in your browser.', async () => {
       field('stop').hidden = false;
-      const ticket = generation;
+      const ticket = generation, copied = data.auto;
       const result = await api('connect', input);
       if (result.cancelled) return 'Sign-in cancelled.';
       if (ticket === generation) {
         field('other').checked = field('personal-other').checked = false;
         field('personal').open = false;
       }
-      return 'Google Contacts connected.';
+      // Replacing an unreadable account list switches copying off.
+      return copied && result.auto === false ? 'Google Contacts connected. Automatic copying is now off.' : 'Google Contacts connected.';
     });
   }
   field('connect').onclick = () => connect({other:field('other').checked});

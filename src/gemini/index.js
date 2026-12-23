@@ -117,9 +117,18 @@ async function launch({ headed = false } = {}) {
 let closingBrowser = null;
 async function closeBrowser() {
   const b = browser; browser = null;
-  if (b) closingBrowser = (async () => { try { await b.close(); } catch (_) {} })();
+  if (b) closingBrowser = endBrowser(b);
   const pending = closingBrowser;
   if (pending) { await pending; if (closingBrowser === pending) closingBrowser = null; }
+}
+// A Chrome that does not close is ended: waiting for it would leave the import
+// busy, and every later look turned away, until the app is started again.
+const CLOSE_LIMIT_MS = 20 * 1000;
+function endBrowser(b) {
+  return new Promise((resolve) => {
+    const limit = setTimeout(() => { try { b.process().kill(); } catch (_) {} resolve(); }, CLOSE_LIMIT_MS);
+    (async () => { try { await b.close(); } catch (_) {} clearTimeout(limit); resolve(); })();
+  });
 }
 
 async function openPage(b, pathname) {
@@ -168,9 +177,6 @@ async function waitForSignIn(page, waitMs = SIGN_IN_WAIT_MS) {
     await pauseFor(1000);
   }
 }
-
-// Kept for anything that only wants yes or no.
-async function signedIn(page) { return (await signInState(page)) === 'in'; }
 
 /* ---------------- linking ---------------- */
 
@@ -267,7 +273,11 @@ async function checkLink() {
   } catch (e) {
     state.lastError = e.message; state.status = 'error';
     return false;
-  } finally { await closeBrowser(); finish(); }
+  } finally {
+    await closeBrowser(); finish();
+    // A look that came due meanwhile was turned away; it is not left out.
+    if (!timer || !state.linked) schedule(UNSURE_RETRY_MS);
+  }
 }
 
 /* ---------------- the scan ---------------- */
@@ -311,7 +321,9 @@ async function listLibrary(page) {
 
 // Open the full-size address in its own tab and take the bytes. Tried at
 // original size first; if a size is refused, the next is a reasonable
-// picture rather than nothing.
+// picture rather than nothing. No answer is not a refusal: a picture already
+// here would come in again as a smaller copy, which has other bytes. That one
+// waits for the next look.
 async function fetchImage(b, base) {
   const page = await b.newPage();
   page.setDefaultTimeout(PAGE_TIMEOUT_MS);
@@ -320,8 +332,10 @@ async function fetchImage(b, base) {
   try {
     for (const suffix of ['=s0', '=d', '=w2048-h2048', '']) {
       let res;
-      try { res = await page.goto(base + suffix, { waitUntil: 'load' }); } catch (_) { continue; }
-      if (!res || !res.ok()) continue;
+      try { res = await page.goto(base + suffix, { waitUntil: 'load' }); }
+      catch (e) { if (/ERR_ABORTED/.test(e && e.message)) continue; return null; }   // aborted: offered as a download
+      if (!res) continue;
+      if (!res.ok()) { if (res.status() >= 500 || res.status() === 429 || res.status() === 408) return null; continue; }
       const type = String(res.headers()['content-type'] || '');
       if (!type.startsWith('image/')) continue;
       const buf = await res.buffer();
@@ -418,8 +432,11 @@ async function scan({ reason = 'manual' } = {}) {
       const ts = got.modified && Number.isFinite(got.modified) ? got.modified : Date.now();
       const ext = extFor(got.mime);
       const filename = `${stamp(ts)}__gemini__Gemini__${it.token.slice(-10)}.${ext}`;
-      try { fs.writeFileSync(path.join(cfg.IMAGES_DIR, filename), got.bytes); }
-      catch (e) { run.failed++; continue; }
+      // The next look saves this picture under another name, so half of one
+      // would stay here for good: it gets its name only once it is whole.
+      const target = path.join(cfg.IMAGES_DIR, filename), part = target + require('../cloud-io').PART;
+      try { fs.writeFileSync(part, got.bytes); fs.renameSync(part, target); }
+      catch (e) { try { fs.rmSync(part, { force: true }); } catch (_) {} run.failed++; continue; }
       const rec = {
         id, ts,
         dir: 'in',                     // Gemini made it; nothing here was sent
@@ -488,7 +505,7 @@ function schedule(retryMs) {
   const hours = Math.max(1, Math.min(168, parseInt(s.geminiScanHours, 10) || 6));
   const delay = retryMs > 0 ? Math.min(retryMs, hours * 3600 * 1000) : hours * 3600 * 1000;
   state.nextScanAt = Date.now() + delay;
-  timer = setTimeout(() => { scan({ reason: 'scheduled' }); }, delay);
+  timer = setTimeout(() => { timer = null; scan({ reason: 'scheduled' }); }, delay);
   if (timer.unref) timer.unref();
 }
 

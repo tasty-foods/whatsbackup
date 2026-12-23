@@ -17,7 +17,7 @@ const arrange = require('./arrange');
 const probeMod = require('./probe');
 const { probe } = probeMod;
 const { PRESETS, costOf, audioCapCostOf } = require('./presets');
-const { AiError } = require('./provider');
+const { AiError, reachable } = require('./provider');
 // Who is resting, for how long, and how fast to ask: see limits.js.
 const limits = require('./limits');
 const appConfig = require('../config');
@@ -92,6 +92,9 @@ let state = {
   current: '',            // what the runner is on, for the progress line
 };
 let cancelRequested = false;
+// Chat jobs of this pass that found the chat up to date. Every new message
+// queues them, and most have nothing to do: that is no run to put on record.
+let upToDate = { done: 0, skipped: 0 };
 // Files a person pointed at for this run ("Index this file", "Transcribe").
 // Asking for one by name overrides the switch that says its kind is not read
 // automatically.
@@ -137,7 +140,17 @@ function capStrike(k, item) {
   capStrikes.delete(k); capOff.set(k, Date.now());
   return true;
 }
-const capOk = (k) => { capStrikes.delete(k); capOff.delete(k); };
+const capOk = (k) => { capStrikes.delete(k); capOff.delete(k); embedMissing.delete(k); };
+// A vector model the provider says it does not know. Once can be a bad moment,
+// and new vectors of another model are found by no search; the third time, an
+// hour apart each, it has been withdrawn, and another provider may take over.
+const embedMissing = new Map();                       // "provider|embed" -> times in a row
+function noteEmbedMissing(c) {
+  const k = c.provider + '|embed', n = (embedMissing.get(k) || 0) + 1;
+  capOff.set(k, Date.now()); embedMissing.set(k, n);
+  if (n >= 3) limits.rest(c.provider, c.embedModel, DAY, limits.WITHDRAWN);
+}
+const withdrawn = (c) => limits.restOf(c.provider, c.embedModel).why === limits.WITHDRAWN;
 
 // The chain: the configured provider first, then each fallback that has a
 // key, and within each provider its chosen model first, then the preset's
@@ -156,9 +169,7 @@ function chainProviders() {
 function remainingBudget() {
   const limit = Number(settings.read().aiMonthlyBudget) || 0;
   if (!limit) return Infinity;
-  const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0);
-  const spent = ai.spendCapSince(start.getTime(), state.running ? state.runId : -1) + Math.max(state.cost || 0, state.costCap || 0);
-  return Math.max(0, limit - spent);
+  return Math.max(0, limit - spentThisMonth());
 }
 
 async function prepareAutoRouting(force = false, preview = false) {
@@ -220,8 +231,30 @@ function candidates(needs = {}) {
     const models = [base.model, ...extra].filter((m, i, a) => m && a.indexOf(m) === i);
     for (const model of models) out.push(model === base.model ? base : { ...base, model, fallback: true });
   }
+  if (needs.needsEmbed) { const home = vectorHome(); if (home) return out.filter((c) => c.embedModel === home.embedModel); }
   return out;
 }
+// Vectors compare only within one model, so new ones are made by the model
+// most of the library is in, as long as someone in the chain has it: a rest or
+// an hour of refusals is waited for. Null when there are none yet, or nobody
+// has their model.
+let vectorRows = { rev: -1, at: 0, rows: [] };
+function vectorModels() {
+  try {
+    const rev = ai.embeddingsRevision(), old = Date.now() - vectorRows.at > 60 * 1000;
+    // Counting reads every vector, and which model leads hardly ever changes.
+    if (rev !== vectorRows.rev && (old || !vectorRows.rows.length)) vectorRows = { rev, at: Date.now(), rows: ai.embeddingModels() };
+  } catch (_) { return []; }
+  return vectorRows.rows;
+}
+function vectorHome() {
+  for (const { model } of vectorModels()) {
+    const who = chainProviders().find((w) => { const c = w && configFor(w); return c && c.embedModel === model && (!c.keyRequired || hasKey(w)) && !withdrawn(c); });
+    if (who) return configFor(who);
+  }
+  return null;
+}
+const vectorCount = (model) => (vectorModels().find((r) => r.model === model) || { c: 0 }).c;
 // Embeddings and speech have their own model; that is the one that rests.
 const restModelOf = (c, needs) => (needs.needsEmbed ? c.embedModel : needs.needsAudio ? c.audioModel : c.model);
 function able(c, needs) {
@@ -243,10 +276,16 @@ function pickProvider(needs = {}) {
 // when nothing in the chain could do it even then (no key, no such ability).
 function nextAvailable(needs = {}) {
   let best = null;
+  const home = needs.needsEmbed && vectorHome();
   for (const c of candidates(needs)) {
-    if (!able(c, needs)) continue;
     const m = restModelOf(c, needs);
-    const r = limits.restOf(c.provider, m);
+    let r = limits.restOf(c.provider, m);
+    if (!able(c, needs)) {
+      // The library's own provider does not take vectors just now: nobody else's will do.
+      const off = home && capOff.get(c.provider + '|embed');
+      if (!off) continue;
+      if (off + CAP_OFF_MS > r.until) r = { until: off + CAP_OFF_MS, why: 'not answering for vectors' };
+    }
     if (!best || r.until < best.until) best = { until: r.until, provider: c.provider, model: m, why: r.why };
   }
   return best;
@@ -326,14 +365,16 @@ function capabilities() {
     if (c.keyRequired && !hasKey(who)) continue;
     if (!visionIsOff(c)) out.vision = true;
     if (c.audioModel && !capIsOff(who + '|audio') && !out.audio) { out.audio = true; out.audioBy = who; }
-    if (c.embedModel && !capIsOff(who + '|embed') && !out.embeddings) { out.embeddings = true; out.embeddingsBy = who; }
+    if (c.embedModel && !capIsOff(who + '|embed') && !withdrawn(c) && !out.embeddings) { out.embeddings = true; out.embeddingsBy = who; }
   }
+  const home = vectorHome();
+  if (home) { out.embeddings = true; out.embeddingsBy = home.provider; }
   return out;
 }
 
 // The few numbers a progress bar needs, without the census and the counts the
 // full status carries (it is asked for every second while a run is going).
-const progress = () => ({ ...state, jobs: ai.jobCounts(), paused: !!settings.read().aiPaused });
+const progress = () => ({ ...state, jobs: ai.jobCounts(), paused: pausedNow() });
 
 function status() {
   const s = settings.read();
@@ -352,7 +393,7 @@ function status() {
     autoRouting: autoRoutingStatus(),
     consent: !!s.aiConsent,
     mode: s.aiMode || 'assist',
-    paused: !!s.aiPaused,
+    paused: pausedNow(s),
     localDocuments,
     coverage: census(),
     analyseImages: s.aiAnalyseImages !== false,
@@ -441,7 +482,7 @@ function estimate() {
   let embedTodo = 0;
   if (s.aiEmbeddings !== false && cap.embeddings) {
     const e = configFor(cap.embeddingsBy);
-    try { embedTodo = embedMod().pending(e.embedModel).length; } catch (_) {}
+    try { embedTodo = embedMod().pending(e.embedModel, { keep: true }).length; } catch (_) {}
   }
   let finalsTodo = 0;
   try { finalsTodo = s.aiFinals !== false ? ai.listFinalSets('pending').length : 0; } catch (_) {}
@@ -542,6 +583,16 @@ const enqueueUnfailed = (type, refId) => ai.db().prepare(`INSERT INTO ai_jobs (t
   ON CONFLICT(type, ref_id) DO UPDATE SET state = 'queued', attempts = 0, error = NULL, updated_at = excluded.updated_at
   WHERE ai_jobs.state IN ('done', 'skipped')`).run(type, refId, Date.now());
 
+// A chat with a new message. A failed one stays failed, or the same refused
+// or cut-off answer is bought again with every message: it gets one more try a
+// week after it failed, three times at most, and then waits for Sort now. The
+// attempts are kept, so they count those tries (a success starts over).
+const CHAT_RETRY_MS = 7 * 24 * 60 * 60 * 1000;
+const enqueueChat = (type, chatId) => ai.db().prepare(`INSERT INTO ai_jobs (type, ref_id, state, updated_at) VALUES (?,?, 'queued', ?)
+  ON CONFLICT(type, ref_id) DO UPDATE SET state = 'queued', attempts = CASE ai_jobs.state WHEN 'error' THEN ai_jobs.attempts ELSE 0 END, error = NULL, updated_at = excluded.updated_at
+  WHERE ai_jobs.state IN ('done', 'skipped') OR (ai_jobs.state = 'error' AND ai_jobs.attempts <= ? AND ai_jobs.updated_at < ?)`)
+  .run(type, chatId, Date.now(), MAX_ATTEMPTS, Date.now() - CHAT_RETRY_MS);
+
 // After the labels: what can only be queued once something is known — sets
 // of versions, and vectors for search by meaning.
 //
@@ -549,7 +600,7 @@ const enqueueUnfailed = (type, refId) => ai.db().prepare(`INSERT INTO ai_jobs (t
 // background a failure stays a failure. Queued again with a clean slate every
 // ten minutes, one set of pictures that could not be judged was judged, and
 // paid for, up to 144 times a day.
-async function queueSecondPass({ retryFailed = false, finals: wantFinals = true, vectors: wantVectors = true } = {}) {
+async function queueSecondPass({ retryFailed = false, finals: wantFinals = true, vectors: wantVectors = true, remake = false } = {}) {
   const s = settings.read();
   const cap = capabilities();
   const add = retryFailed ? ai.enqueue : enqueueUnfailed;
@@ -572,7 +623,7 @@ async function queueSecondPass({ retryFailed = false, finals: wantFinals = true,
   }
   if (wantVectors && s.aiEmbeddings !== false && cap.embeddings) {
     const e = configFor(cap.embeddingsBy);
-    try { for (const p of embedMod().pending(e.embedModel)) { add('embed', p.kind + ':' + p.refId); queued++; } } catch (err) { console.warn('[ai] embedding census failed:', err.message); }
+    try { for (const p of embedMod().pending(e.embedModel, { keep: !remake })) { add('embed', p.kind + ':' + p.refId); queued++; } } catch (err) { console.warn('[ai] embedding census failed:', err.message); }
   }
   return queued;
 }
@@ -583,16 +634,22 @@ function noteNewMedia(rec) {
   if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual') return;
   const kind = label.kindOf(rec);
   if (!kindOn(s, kind)) return;
-  if (kind === 'image' && label.skipReason(rec)) return;
+  if (label.unreadReason(rec)) return;
   ai.enqueue(JOB_FOR_KIND[kind], rec.id);
   kick();
 }
 
+// Chat jobs that are out right now, and whether a message came in meanwhile:
+// the request already left without it, and a running job cannot be queued.
+const chatsOut = new Map();
 function noteNewMessages(chatId) {
   const s = settings.read();
   if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual') return;
-  if (s.aiAnalyseChats !== false) ai.enqueue('label_chat', chatId);
-  if (s.aiTopics !== false) ai.enqueue('topics_chat', chatId);
+  for (const [type, on] of [['label_chat', s.aiAnalyseChats !== false], ['topics_chat', s.aiTopics !== false]]) {
+    if (!on) continue;
+    if (chatsOut.has(type + ':' + chatId)) chatsOut.set(type + ':' + chatId, true);
+    else enqueueChat(type, chatId);
+  }
   kick();                     // as noteNewMedia does; otherwise it waits for the 60s timer
 }
 
@@ -634,6 +691,10 @@ async function runJobOnChain(job, forceYiddish = false) {
   // queue behind it, for good.
   let own = null;
   let textOnly = false;
+  // Providers that gave this very item no answer at all: see gotNoAnswer.
+  const silent = new Set();
+  let lastSilent = null;
+  const wait = (next) => Object.assign(waitError(next, needs), silent.size ? { unanswered: lastSilent, unansweredBy: silent } : {});
   for (;;) {
     // Each timeout costs up to 90 s; after two models have been too slow for
     // this item, it is the item (a long document, say) and it takes its normal
@@ -659,21 +720,21 @@ async function runJobOnChain(job, forceYiddish = false) {
           return { skipped: NO_EYES };
         }
       }
-      throw waitError(next, needs);
+      throw wait(next);
     }
     const lane = cfg.provider + '|' + cfg.restModel;
     if (cfg.automatic) lastAutoChoice = { model: cfg.model, role: cfg.autoRole, reason: cfg.autoReason, task: job.type, at: Date.now() };
-    if (tried.includes(lane)) { if (own) throw own; throw waitError(nextAvailable(needs), needs); }
+    if (tried.includes(lane)) { if (own) throw own; throw wait(nextAvailable(needs)); }
     tried.push(lane);
     let hadUsage = false;
     // "Paid for" means money: a receipt of $0 (a free plan, a local model)
     // leaves the job free to rest and come back like any other. Counted as
     // paid, a free-plan job that was rate-limited after its first of several
     // calls failed for good instead of waiting for the quota.
-    const onUsage = (receipt) => { recordUsage(receipt); if ((receipt.costCap || receipt.cost || 0) > 0) hadUsage = true; };
+    const onUsage = (receipt) => { recordUsage(receipt); settleCost(item); if ((receipt.costCap || receipt.cost || 0) > 0) hadUsage = true; };
     // The cap is looked at before every single request, not only between
     // batches: a job of many calls stops at the first one over it.
-    const beforeCall = () => { if (budgetExceeded()) throw new AiError('The monthly budget cap was reached.', { kind: 'budget', retryable: true }); };
+    const beforeCall = (most) => clearToSend(item, most);
     const jobCfg = { ...cfg, onUsage, beforeCall };
     // A voice note is two calls: speech to text, then a summary by a chat
     // model - whichever one in the chain is free to take it, not only the
@@ -691,7 +752,7 @@ async function runJobOnChain(job, forceYiddish = false) {
             if (stopAsked() || apiKey !== yiddishToolsKey || (!settings.read().aiTranscribeAudio && !askedFor.has(job.ref_id))) {
               throw new AiError('Yiddish transcription paused.', { kind: 'paused' });
             }
-            beforeCall();
+            return beforeCall();
           },
         });
       }
@@ -739,12 +800,13 @@ async function runJobOnChain(job, forceYiddish = false) {
       if (kind === 'timeout') { slow++; lastSlow = e; }
       if (limits.restAfter(e, refused)) {
         if (kind === 'timeout' || kind === 'length' || (kind === 'network' && status >= 500)) own = e;
+        if (kind === 'down' || (kind === 'network' && !status)) { silent.add(refused.provider); lastSilent = e; }
         continue;
       }
       // About the item rather than the provider. It says who was asked, so a
       // refusal can be pinned on the right one further up.
       throw e;
-    }
+    } finally { settleCost(item); }
   }
 }
 
@@ -791,7 +853,7 @@ async function runOneJob(cfg, job, opts = {}) {
     const chat = messages.listChats().find((c) => c.chatId === job.ref_id);
     if (!chat) return { skipped: 'chat no longer exists' };
     state.current = 'topics in ' + (chat.chatName || '');
-    return topics().extractTopics(cfg, job.ref_id, { chatName: chat.chatName });
+    return topics().extractTopics(cfg, job.ref_id, { chatName: chat.chatName, failures: job.attempts });
   }
   if (job.type === 'finals_set') {
     const set = ai.getFinalSet(job.ref_id);
@@ -810,10 +872,39 @@ async function runOneJob(cfg, job, opts = {}) {
 // Each paid response is booked as it arrives — including the pages of a
 // document that later fails — so a restart cannot reset the budget.
 function recordUsage(r) {
+  if (state.running && monthOf(bookedAt) !== monthOf(Date.now())) bookInNewMonth();
   if (r.usage) { state.tokensIn += r.usage.in || 0; state.tokensOut += r.usage.out || 0; }
   state.cost += r.cost || 0;
   state.costCap += r.costCap || 0;
   if (state.runId) ai.updateRun(state.runId, { tokens_in: state.tokensIn, tokens_out: state.tokensOut, cost_usd: state.cost, cost_cap_usd: state.costCap });
+}
+
+// The ledger counts a run in the month its row began. A run that goes on into
+// a new month gets a new row there, or what it spends from then on would be
+// missing from that month's budget. One that had spent nothing is re-dated.
+const monthOf = (ms) => { const d = new Date(ms); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime(); };
+let bookedAt = 0;                                     // when the row of the run under way began
+let counted = { done: 0, failed: 0, skipped: 0 };     // items already on an earlier row of this run
+const openBooks = () => { bookedAt = Date.now(); counted = { done: 0, failed: 0, skipped: 0 }; };
+function bookInNewMonth() {
+  bookedAt = Date.now();
+  if (!state.cost && !state.costCap && !state.tokensIn && !state.tokensOut) { ai.updateRun(state.runId, { started_at: bookedAt }); return; }
+  ai.updateRun(state.runId, { ...runRow(), finished_at: bookedAt });
+  const { kind, model, provider } = ai.db().prepare('SELECT kind, model, provider FROM ai_runs WHERE id = ?').get(state.runId);
+  state.runId = ai.startRun(kind, model, provider);
+  counted = { done: state.done, failed: state.failed, skipped: state.skipped };
+  state.cost = 0; state.costCap = 0; state.tokensIn = 0; state.tokensOut = 0;
+}
+function runRow() {
+  const ok = state.done - counted.done, failed = state.failed - counted.failed, skipped = state.skipped - counted.skipped;
+  return { items: ok + failed + skipped, ok, failed, skipped, tokens_in: state.tokensIn, tokens_out: state.tokensOut, cost_usd: state.cost, cost_cap_usd: state.costCap };
+}
+// What counts against this month's cap: every row but the one of the run
+// under way, whose spend is taken from memory.
+function spentThisMonth() {
+  const month = monthOf(Date.now());
+  const own = state.running && monthOf(bookedAt) !== month ? 0 : Math.max(state.cost || 0, state.costCap || 0);
+  return ai.spendCapSince(month, state.running ? state.runId : -1) + own;
 }
 
 // The cap has to bite even when the model has no published price, or picking an
@@ -823,17 +914,117 @@ function recordUsage(r) {
 function budgetExceeded() {
   const s = settings.read();
   if (!s.aiMonthlyBudget) return false;
-  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-  const remaining = s.aiMonthlyBudget - ai.spendCapSince(monthStart.getTime(), state.running ? state.runId : -1) - Math.max(state.cost, state.costCap);
+  const remaining = s.aiMonthlyBudget - spentThisMonth();
   return remaining <= 0 || (s.aiProvider === 'openai' && s.aiOpenaiModelMode === 'auto' && remaining < 0.005);
 }
 
-const persistRun = () => { if (state.runId) ai.updateRun(state.runId, { items: state.done + state.failed + state.skipped, ok: state.done, failed: state.failed, skipped: state.skipped, tokens_in: state.tokensIn, tokens_out: state.tokensOut, cost_usd: state.cost, cost_cap_usd: state.costCap }); };
-const stopAsked = () => { if (cancelRequested) return true; const s = settings.read(); return !!s.aiPaused || !s.aiEnabled || !s.aiConsent; };
+// Requests that are out have cost nothing yet as far as the ledger knows, so
+// several at once would each find room for itself under the cap. What each may
+// cost is held against it until the receipt is in: a request that would only
+// fit if the others came back free waits for them. One on its own is sent as
+// long as anything is left.
+const openCosts = new Map();              // who sent it -> the most it may cost
+let costWaiters = [];
+function settleCost(who) {
+  if (!openCosts.delete(who)) return;
+  const waiting = costWaiters; costWaiters = [];
+  for (const go of waiting) go();
+}
+async function clearToSend(who, most = 0) {
+  settleCost(who);
+  for (;;) {
+    if (budgetExceeded()) throw new AiError('The monthly budget cap was reached.', { kind: 'budget', retryable: true });
+    let others = 0;
+    for (const cost of openCosts.values()) others += cost;
+    if (!others || remainingBudget() > others) break;
+    await new Promise((resolve) => costWaiters.push(resolve));
+  }
+  if (most > 0) openCosts.set(who, most);
+}
+
+const persistRun = () => { if (state.runId) ai.updateRun(state.runId, runRow()); };
+// A run for some files or for vectors leaves a paused queue paused, so the
+// setting is not touched: written off for the time of the run, it stayed off
+// when the app was closed meanwhile. For that run an older pause is no order
+// to stop; pressing Pause still is (cancelRequested).
+let pausedBefore = false;
+const pausedNow = (s = settings.read()) => { if (!s.aiPaused) pausedBefore = false; return !!s.aiPaused && !pausedBefore; };
+const stopAsked = () => { if (cancelRequested) return true; const s = settings.read(); return pausedNow(s) || !s.aiEnabled || !s.aiConsent; };
+
+// An item whose request got no answer at all: the line went dead on it. Once
+// says nothing about the item, because with the internet gone nobody gets an
+// answer. So it is put behind the others, and it costs one of its tries only
+// when it is cut off again although the same provider has answered others
+// since. With no others to go by - it is the last one, or the only one - the
+// provider's address is asked whether anybody is there; twice, because the
+// line may come back between the request and the question. After that the item is
+// looked at again once others were answered, or a quarter of an hour later;
+// until then it holds up neither the queue nor the end of a run. During an
+// outage nobody is answered, so nothing is charged.
+const unanswered = new Map();             // job id -> { by: providers, n: times, there, othersAnswered, own: it is the item, until }
+const answeredAt = new Map();             // provider -> when it last answered anything
+const SET_ASIDE_MS = 15 * 60 * 1000;
+async function whoIsThere(providers) {
+  const s = settings.read();
+  if (typeof reachable !== 'function' || !s.aiEnabled || !s.aiConsent) return '';
+  for (const p of providers) if (await reachable(configFor(p))) return p;
+  return '';
+}
+// It was the item: the rest its provider was given is lifted for the others.
+function notAnOutage(provider) {
+  if (limits.restOf(provider).why === 'could not be reached') limits.clearWide(provider);
+  limits.noteSuccess(provider);
+}
+async function gotNoAnswer(job, e) {
+  const had = unanswered.get(job.id), n = (had ? had.n : 0) + 1, by = e.unansweredBy;
+  let charged = !!(had && had.othersAnswered);
+  // Several items cut off and nobody answered lately looks like an outage even
+  // when the address answers, so those get a few tries more.
+  const alone = ![...unanswered.keys()].some((id) => id !== job.id);
+  const few = alone || [...by].some((p) => Date.now() - (answeredAt.get(p) || 0) < SET_ASIDE_MS) ? 2 : 4;
+  const there = charged ? '' : await whoIsThere(by);
+  if (there && had && had.there && n >= few) { charged = true; notAnOutage(there); }
+  unanswered.set(job.id, { by, n, there: !!there, othersAnswered: false, own: charged || !!(had && had.own), until: Date.now() + SET_ASIDE_MS });
+  return charged;
+}
+function gotAnswer(job, provider) {
+  unanswered.delete(job.id);
+  answeredAt.set(provider, Date.now());
+  for (const u of unanswered.values()) if (u.by.has(provider)) u.othersAnswered = true;
+}
+const setAside = () => [...unanswered].filter(([, u]) => u.own && !u.othersAnswered && u.until > Date.now()).map(([id]) => id);
 
 // Everyone is resting: keep the queue, say when work resumes, and sleep in
 // short steps so Pause still works. Returns false if a stop was asked for.
-async function waitForQuota(until, message) {
+// It also ends when `ready` says there is something else to do meanwhile.
+//
+// A run that only waits holds up nobody: another one takes its place, and it
+// goes on after that one where it was. There is never more than one at work.
+let stepAside = '';                       // who wants the place: 'run' (the owner) or 'kick' (the background)
+let gaveWay = false;                      // the run at work ended for that
+let waitingFor = [];                      // the kinds of work it sleeps for
+let atWork = null;                        // the owner's run that is going (see run)
+let interrupted = [];                     // the owner's runs that gave way
+const isWaiting = () => state.running && state.phase === 'waiting';
+async function takePlace(who) {
+  stepAside = who;
+  for (let i = 0; i < 60 && state.running && stepAside; i++) await new Promise((r) => setTimeout(r, 50));
+  if (stepAside && stepAside !== who) return false;             // the owner came in between
+  stepAside = '';
+  return !state.running;
+}
+const allAskedFor = (ids = []) => new Set([...interrupted.flatMap((p) => p.options.ids || []), ...ids]);
+// At the end of a run. Pressing Pause meanwhile was meant for all of them.
+function goOn(stopped) {
+  if (stopped) interrupted = [];
+  while (!stepAside && !state.running && interrupted.length) {
+    const next = interrupted.shift();
+    // Its files may have been done by the run in between.
+    if (next.narrow && !ai.claimable(next.selection)) continue;
+    run(next.options, next).catch((e) => console.warn('[ai] a run could not go on:', e.message));
+  }
+}
+async function waitForQuota(until, message, ready) {
   state.phase = 'waiting';
   state.waitingUntil = until;
   state.message = message;
@@ -842,8 +1033,9 @@ async function waitForQuota(until, message) {
   persistRun();
   const seen = limits.changes();
   while (Date.now() < until) {
-    if (stopAsked()) { state.waitingUntil = null; return false; }
+    if (stopAsked() || stepAside) { gaveWay = !stopAsked(); state.waitingUntil = null; return false; }
     if (limits.changes() !== seen) break;          // a rest was lifted (a new key, say): look again now
+    if (ready && ready()) break;
     await new Promise((r) => setTimeout(r, Math.max(50, Math.min(1000, until - Date.now()))));
   }
   state.phase = 'labelling';
@@ -900,74 +1092,146 @@ function unpark() {
   } catch (_) { return 0; }
 }
 
-// One over-long text must not fail the 31 sent with it: a refused batch is
-// tried once more as two halves. Returns [{ jobs, r }] or [{ jobs, error }].
-async function embedParts(who, batch) {
-  const send = (jobs) => embedMod().embedBatch({ ...who, onUsage: recordUsage, beforeCall: () => { if (budgetExceeded()) throw new AiError('The monthly budget cap was reached.', { kind: 'budget', retryable: true }); } }, jobs);
-  try { return [{ jobs: batch, r: await send(batch) }]; }
-  catch (e) {
-    if (!(e instanceof AiError && e.status === 400 && batch.length > 1)) return [{ jobs: batch, error: e }];
-    const mid = Math.ceil(batch.length / 2), out = [];
-    for (const half of [batch.slice(0, mid), batch.slice(mid)]) {
-      try { out.push({ jobs: half, r: await send(half) }); } catch (err) { out.push({ jobs: half, error: err }); }
-    }
-    return out;
+const vectorsOff = () => settings.read().aiEmbeddings === false;
+// Vectors the owner asked for by name are made again even when they are there,
+// whoever comes to do them; over the switch only if it was off at that time.
+let vectorsAsked = new Set(), overSwitch = false;               // job ids
+function endVector(job, how, why) {
+  vectorsAsked.delete(job.id); unanswered.delete(job.id);
+  ai.finishJob(job.id, how, why);
+  state[how === 'error' ? 'failed' : how]++;
+}
+const halves = (jobs) => { const mid = Math.ceil(jobs.length / 2); return [jobs.slice(0, mid), jobs.slice(mid)]; };
+let embedLost = 0, embedOk = 0;           // batches in a row without an answer or with a server error; batches made
+let embedThere = false;                   // whether its provider was there at the last of those
+// One text must not fail the 31 sent with it: a refused batch is tried once
+// more as two halves. One the line or the server broke on twice running is
+// halved until the text it breaks on is found, as long as others are answered:
+// when none is, it is the service. Returns [{ jobs, r }] or [{ jobs, error }];
+// `own` marks that one text.
+async function embedParts(who, batch, remake) {
+  const beforeCall = (most) => {
+    if (stopAsked() || (vectorsOff() && !(remake && overSwitch))) throw new AiError('Search by meaning was switched off.', { kind: 'paused' });
+    return clearToSend('embed', most);
+  };
+  const send = (jobs) => embedMod().embedBatch({ ...who, onUsage: recordUsage, beforeCall }, jobs, { keep: !remake }).finally(() => settleCost('embed'));
+  const made = (part) => !part.error && part.r.embedded !== 0;
+  const ask = async (jobs) => {
+    let part;
+    try { part = { jobs, r: await send(jobs) }; } catch (error) { part = { jobs, error }; }
+    if (made(part)) { embedLost = 0; embedOk++; }
+    return part;
+  };
+  const lost = (part) => part.error instanceof AiError && part.error.kind === 'network';
+  const whole = await ask(batch), e = whole.error;
+  if (e instanceof AiError && e.status === 400 && batch.length > 1) { const [a, b] = halves(batch); return [await ask(a), await ask(b)]; }
+  if (!lost(whole)) return [whole];
+  const known = unanswered.get(batch[0].id), before = embedThere;
+  embedThere = !!e.status || !!(await whoIsThere([who.provider]));
+  if (!embedThere || (++embedLost < 2 || !before) && !known) return [whole];
+  if (!e.status) notAnOutage(who.provider);
+  if (batch.length === 1) return [{ ...whole, own: e.status ? !!known && embedOk > known.okBefore : true }];
+  const out = [], todo = halves(batch);
+  let works = false, misses = 0;
+  while (todo.length && (works || misses < 7)) {
+    const part = await ask(todo.shift());
+    if (made(part)) works = true;
+    if (!lost(part)) { out.push(part); if (part.error && ['budget', 'paused'].includes(part.error.kind)) break; continue; }
+    misses++;
+    if (part.jobs.length > 1) todo.unshift(...halves(part.jobs)); else out.push(part);
   }
+  for (const part of out) if (lost(part)) part.own = works;
+  if (todo.length) out.push({ jobs: todo.flat(), error: out.length && !lost(out.at(-1)) && out.at(-1).error || e });
+  return out;
 }
 
-async function drainQueue(cfg, selection = {}) {
+// leave: kinds of work not worth waiting for. When only those are left and
+// their model rests, the drain is done and they stay in the queue.
+async function drainQueue(cfg, selection = {}, { leave = [] } = {}) {
   state.phase = 'labelling';
+  // Kinds of work no model can take before a certain moment. The others go
+  // on; the queue only sleeps when nothing in it can be done.
+  const waits = new Map();                // job type -> { until, why }
+  let seen = limits.changes();
+  const recheck = () => { if (limits.changes() !== seen) { waits.clear(); seen = limits.changes(); } };
+  const waitFor = (type, until, why) => { recheck(); waits.set(type, { until, why }); };
   for (;;) {
     if (stopAsked()) return 'cancelled';
     if (budgetExceeded()) return 'budget';
     const profile = settings.read().performanceMode;
     const width = cfg && cfg.local ? LOCAL_CONCURRENCY : profile === 'fast' ? CONCURRENCY : profile === 'balanced' ? 2 : 1;
-    let batch = ai.claim(width, selection);
-    if (!batch.length) return 'done';
+    recheck();
+    for (const [type, w] of waits) if (w.until <= Date.now()) waits.delete(type);
+    const types = [...waits.keys()];
+    let batch = ai.claim(width, { ...selection, not: { types, jobs: [...unanswered.keys()] } });
+    if (!batch.length && unanswered.size) batch = ai.claim(width, { ...selection, not: { types, jobs: setAside() } });
+    if (!batch.length) {
+      const next = [...waits].filter(([type]) => !leave.includes(type) && ai.claimable({ ...selection, types: [type], not: { jobs: setAside() } }))
+        .map(([, w]) => w).sort((a, b) => a.until - b.until)[0];
+      if (!next) return 'done';
+      waitingFor = types;
+      if (!(await waitForQuota(next.until, next.why, () => ai.claimable({ ...selection, not: { types, jobs: setAside() } })))) return 'cancelled';
+      continue;
+    }
 
     // Vectors go in one call for many items; take the whole run of them and
     // hand back anything else that was claimed alongside.
     if (batch[0].type === 'embed') {
       ai.releaseJobs(batch.filter((j) => j.type !== 'embed').map((j) => j.id));
       batch = batch.filter((j) => j.type === 'embed');
-      batch = batch.concat(ai.claimType('embed', embedMod().BATCH - batch.length));
+      // One the service broke on before is sent on its own.
+      if (unanswered.has(batch[0].id)) ai.releaseJobs(batch.splice(1).map((j) => j.id));
+      else batch = batch.concat(ai.claim(embedMod().BATCH - batch.length, { types: ['embed'], not: { jobs: [...unanswered.keys()] } }));
+      const remake = vectorsAsked.has(batch[0].id);
+      ai.releaseJobs(batch.filter((j) => vectorsAsked.has(j.id) !== remake).map((j) => j.id));
+      batch = batch.filter((j) => vectorsAsked.has(j.id) === remake);
       state.current = 'embedding ' + batch.length + ' items';
-      const who = pickProvider({ needsEmbed: true });
-      const later = who ? null : nextAvailable({ needsEmbed: true });
+      // Queued before search by meaning was switched off.
+      const off = vectorsOff() && !(remake && overSwitch);
+      const who = off ? null : pickProvider({ needsEmbed: true });
+      const later = who || off ? null : nextAvailable({ needsEmbed: true });
       if (!who && later) {
         ai.releaseJobs(batch.map((j) => j.id));
-        if (!(await waitForQuota(later.until, waitMessage(later)))) return 'cancelled';
+        waitFor('embed', later.until, waitMessage(later));
         continue;
       }
       if (!who) {
-        for (const j of batch) { ai.finishJob(j.id, 'skipped', 'no provider in the chain makes embeddings'); state.skipped++; }
+        for (const j of batch) endVector(j, 'skipped', off ? 'Search by meaning is switched off in AI settings.' : 'no provider in the chain makes embeddings');
       } else {
         const capKey = who.provider + '|embed';
         let again = false, overBudget = false, pause = false;
-        for (const part of await embedParts(who, batch)) {
+        for (const part of await embedParts(who, batch, remake)) {
           const ids = part.jobs.map((j) => j.id);
           if (!part.error) {
             capOk(capKey);
             for (const j of part.jobs) {
               const out = part.r.results.get(j.id) || { skipped: 'nothing to embed' };
-              if (out.skipped) { ai.finishJob(j.id, 'skipped', out.skipped); state.skipped++; }
-              else { ai.finishJob(j.id, 'done'); state.done++; }
+              if (out.skipped) endVector(j, 'skipped', out.skipped); else endVector(j, 'done');
             }
             continue;
           }
           const e = part.error;
           const kind = e instanceof AiError ? e.kind : '';
           if (kind === 'budget') { ai.releaseJobs(ids); overBudget = true; continue; }
+          if (kind === 'paused') { ai.releaseJobs(ids); again = true; continue; }
+          if (part.own) {
+            const j = part.jobs[0];
+            if (j.attempts + 1 < MAX_ATTEMPTS) {
+              ai.retryJob(j.id, e.message);
+              unanswered.set(j.id, { by: new Set([who.provider]), n: 2, othersAnswered: false, own: true, okBefore: embedOk, until: Date.now() + SET_ASIDE_MS });
+            } else endVector(j, 'error', e.message);
+            continue;
+          }
           // No such endpoint or model here: that provider's gap. The items go
           // back untouched for the next provider that makes vectors.
-          if (e.endpoint === 'embed' && (kind === 'model' || e.status === 404)) { capOff.set(capKey, Date.now()); ai.releaseJobs(ids); again = true; continue; }
+          if (e.endpoint === 'embed' && (kind === 'model' || e.status === 404)) { noteEmbedMissing(who); ai.releaseJobs(ids); again = true; continue; }
           // Refused as sent: these items fail, and only a second refusal in a
           // row, of other items, says the endpoint itself is the problem.
           if (e.endpoint === 'embed' && e.status === 400) capStrike(capKey, ids[0]);
           else if (limits.restAfter(e, who)) { ai.releaseJobs(ids); again = true; continue; }
           for (const j of part.jobs) {
             if ((e instanceof AiError ? e.retryable : true) && j.attempts + 1 < MAX_ATTEMPTS) ai.retryJob(j.id, e.message);
-            else { ai.finishJob(j.id, 'error', e.message); state.failed++; }
+            else endVector(j, 'error', e.message);
           }
           pause = true;
         }
@@ -985,10 +1249,14 @@ async function drainQueue(cfg, selection = {}) {
       batch = batch.filter((j) => j.type !== 'embed');
     }
 
-    let waitUntil = 0, waitWhy = '', overBudget = false;
+    let waiting = false, overBudget = false;
     await Promise.all(batch.map(async (job) => {
+      const chatJob = job.type === 'label_chat' || job.type === 'topics_chat' ? job.type + ':' + job.ref_id : '';
+      if (chatJob) chatsOut.set(chatJob, false);
       try {
-        const r = await runJobOnChain(job, job.ref_id === selection.yiddishId);
+        const r = await runJobOnChain(job, [selection, ...interrupted.map((p) => p.selection)].some((x) => x.yiddishId === job.ref_id));
+        if (chatJob && (r.cached || r.skipped || r.windows === 0)) upToDate[r.skipped ? 'skipped' : 'done']++;
+        if (r.cached || r.skipped) unanswered.delete(job.id); else gotAnswer(job, r.provider);
         if (r.skipped) { ai.finishJob(job.id, 'skipped', r.skipped); state.skipped++; }
         else {
           ai.finishJob(job.id, 'done');
@@ -996,14 +1264,19 @@ async function drainQueue(cfg, selection = {}) {
           if (job.type === 'label_image' && !r.cached) { imageRejects = 0; lastRejected = ''; }
           // A long chat is read a stretch at a time: there is more, so it
           // goes back in the queue. (After finishJob: a running job cannot be queued.)
-          if (job.type === 'topics_chat' && r.more) ai.enqueue('topics_chat', job.ref_id);
+          // One that needed shorter stretches goes on in shorter stretches.
+          if (job.type === 'topics_chat' && r.more) {
+            ai.enqueue('topics_chat', job.ref_id);
+            if (job.attempts) ai.db().prepare('UPDATE ai_jobs SET attempts = ? WHERE id = ?').run(job.attempts, job.id);
+          }
         }
       } catch (e) {
         // Everyone resting: back in the queue as it was, no attempt spent.
         if (e instanceof AiError && e.kind === 'wait') {
-          ai.releaseJobs([job.id]);
-          if (!waitUntil || e.until < waitUntil) { waitUntil = e.until; waitWhy = e.message; }
-          return;
+          if (e.until > Date.now()) { waiting = true; waitFor(job.type, e.until, e.message); }
+          if (!e.unanswered || !(await gotNoAnswer(job, e))) { ai.releaseJobs([job.id]); return; }
+          if (job.attempts + 1 < MAX_ATTEMPTS) { ai.retryJob(job.id, e.unanswered.message); return; }
+          e = Object.assign(e.unanswered, { retryable: false });
         }
         // The cap was reached in the middle of the batch: handed back as it was.
         if (e instanceof AiError && e.kind === 'budget') { ai.releaseJobs([job.id]); overBudget = true; return; }
@@ -1016,6 +1289,7 @@ async function drainQueue(cfg, selection = {}) {
         // slip past this and was replayed, and paid for, three times). A file
         // that cannot be read as it is does not get better by asking again.
         const retryable = e.usageCharged || hopeless(e) ? false : (e instanceof AiError ? e.retryable : true);
+        unanswered.delete(job.id);
         if (retryable && job.attempts + 1 < MAX_ATTEMPTS) {
           ai.retryJob(job.id, e.message);
           await new Promise((r) => setTimeout(r, 1500 * (job.attempts + 1)));
@@ -1052,16 +1326,15 @@ async function drainQueue(cfg, selection = {}) {
             }
           }
         }
+      } finally {
+        if (chatJob) { const more = chatsOut.get(chatJob); chatsOut.delete(chatJob); if (more) enqueueChat(job.type, job.ref_id); }
       }
     }));
     state.total = state.done + state.failed + state.skipped + ai.jobCounts().queued;
     // Persist completed work during long runs; a restart must not reset the budget.
     persistRun();
     if (overBudget) return 'budget';
-    if (waitUntil) {
-      if (!(await waitForQuota(waitUntil, waitWhy))) return 'cancelled';
-      continue;
-    }
+    if (waiting) continue;
     // Give capture, search and UI requests a turn between batches.
     await new Promise((resolve) => setTimeout(resolve, settings.read().performanceMode === 'quiet' ? 250 : 20));
   }
@@ -1151,7 +1424,7 @@ async function arrangeAll(cfg, s, { onlyNew = false } = {}) {
           try {
             // Pause and the monthly cap are looked at between the parts of a
             // large arrange; a stop leaves the albums as they were.
-            r = await (place ? arrange.placeNew : arrange.arrange)({ ...chosen, onUsage: recordUsage }, kind, entries, { shouldStop: () => stopAsked() || budgetExceeded() });
+            r = await (place ? arrange.placeNew : arrange.arrange)({ ...chosen, onUsage: recordUsage, beforeCall: (most) => clearToSend('arrange', most) }, kind, entries, { shouldStop: () => stopAsked() || budgetExceeded() });
             break;
           } catch (e) {
             // The model that refused rests. A reply that was paid for is not
@@ -1159,12 +1432,13 @@ async function arrangeAll(cfg, s, { onlyNew = false } = {}) {
             const rested = limits.restAfter(e, { ...chosen, restModel: e.model || chosen.restModel, item: 'arrange:' + kind });
             if (rested && !e.usageCharged) continue;
             throw e;
-          }
+          } finally { settleCost('arrange'); }
         }
         if (!r) { notes.push(`${word}: no AI model is free right now`); continue; }
         console.log(`[ai] ${word}: ${r.groups} groups, ${r.coverage || 0}% of items placed${r.note ? ' — ' + r.note : ''}`);
         { const n = r.note ? `${word}: ${r.note}` : `${r.groups} ${word}`; if (!notes.includes(n)) notes.push(n); }
       } catch (e) {
+        if (e instanceof AiError && e.kind === 'budget') { notes.push('Stopped: the monthly budget cap was reached.'); break; }
         failed.push(word);
         if (!firstError) firstError = String((e && e.message) || e);
         console.warn(`[ai] ${word} could not be arranged: ${firstError}`);
@@ -1192,10 +1466,14 @@ const countUnplaced = () => ai.db().prepare(`SELECT COUNT(*) c FROM ai_labels l
 // vectorsOnly: make the vectors for search by meaning and nothing else. No
 // file is read again and nothing is re-sorted; it is what Ask anything starts
 // when the archive has labels but no vectors yet.
-async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false, ids = null, asYiddish = false } = {}) {
+//
+// again: this run gave way to another one before. What it had queued is in the
+// queue, and nothing that failed since is brought back.
+async function run(options = {}, again = null) {
+  let { arrangeOnly = false, indexOnly = false, vectorsOnly = false, ids = null, asYiddish = false } = options;
   requeueStranded();
   try { if (documents().status().running) return { ok: false, message: 'Local document indexing is finishing. Please try again when it completes.' }; } catch (_) {}
-  if (state.running) return { ok: false, message: 'Already running.' };
+  if (state.running && !isWaiting()) return { ok: false, message: 'Already running.' };
   const s = settings.read();
   if (!s.aiEnabled) return { ok: false, message: 'AI sorting is switched off.' };
   if (!s.aiConsent) return { ok: false, message: 'The AI notice has not been accepted yet.' };
@@ -1211,17 +1489,30 @@ async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false
     if (!cap.audio || cap.audioBy === 'demo') return { ok: false, message: 'Set up OpenAI or Groq for voice notes first.' };
     selection.yiddishId = ids[0];
   }
-  askedFor = selection.ids || new Set();
+  if (state.running) {
+    const stopping = cancelRequested;
+    if (!(await takePlace('run'))) return { ok: false, message: 'Already running.' };
+    if (cancelRequested && !stopping) return { ok: false, message: 'Paused. Queued work is saved for Resume.' };
+  }
+  // A run narrowed to some files, to reading files or to vectors is not
+  // "resume": a queue the owner had paused stays paused.
+  const narrow = !!ids || indexOnly;
+  const plan = again || { options, selection, narrow, queued: false, second: false, arranged: null };
+  if (!narrow && !arrangeOnly) interrupted = interrupted.filter((p) => p.narrow);      // this one does all of theirs
+  askedFor = allAskedFor(ids || []);
+  if (!again) unanswered.clear();
+  pausedBefore = narrow && !!settings.read().aiPaused;
 
-  cancelRequested = false;
+  cancelRequested = false; gaveWay = false;
   // Everything that can fail comes before the "running" mark. A write that
   // threw after it (a locked database) left the runner saying "Already
   // running." until the app was restarted.
   let runId;
   try {
-    settings.write({ aiPaused: false });
+    if (!narrow) settings.write({ aiPaused: false });
     runId = ai.startRun('full', cfg.model, cfg.provider);
   } catch (e) {
+    pausedBefore = false;
     return { ok: false, message: 'Could not start: ' + ((e && e.message) || 'the database is busy') + ' Try again in a moment.' };
   }
   if (parkedSome) unpark();
@@ -1229,42 +1520,67 @@ async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false
     running: true, phase: 'labelling', done: 0, total: 0, failed: 0, skipped: 0,
     cost: 0, costCap: 0, tokensIn: 0, tokensOut: 0, message: '', error: null, startedAt: Date.now(), runId, current: '', outcome: '',
   };
+  openBooks();
+  atWork = plan;
   let outcome = 'done';
+  // Vectors that wait for their provider are no reason to go on: the run ends,
+  // says until when, and the minute timer makes them. Unless there is no timer.
+  const vectorsLater = () => (timerRuns() ? { leave: ['embed'] } : {});
+  const stillWaiting = () => {
+    const next = ai.claimable({ types: ['embed'], not: { jobs: setAside() } }) && !pickProvider({ needsEmbed: true }) && nextAvailable({ needsEmbed: true });
+    return next ? waitMessage(next) : '';
+  };
 
   (async () => {
     try {
       if (vectorsOnly) {
         state.phase = 'finals';
         state.current = 'making vectors for search by meaning';
-        state.total = await queueSecondPass({ retryFailed: true, finals: false });
-        console.log(`[ai] search by meaning: ${state.total} vectors to make`);
-        const why = await drainQueue(cfg, selection);
+        if (!plan.queued) {
+          overSwitch = vectorsOff();
+          await queueSecondPass({ retryFailed: true, finals: false, remake: true });
+          vectorsAsked = new Set(ai.db().prepare(`SELECT id FROM ai_jobs WHERE state = 'queued' AND type = 'embed'`).all().map((r) => r.id));
+          plan.queued = true;
+        }
+        state.total = ai.jobCounts().queued;
+        console.log(`[ai] search by meaning: ${vectorsAsked.size} vectors to make`);
+        const why = await drainQueue(cfg, selection, vectorsLater());
         if (why === 'budget') { state.message = 'Stopped: the monthly budget cap was reached.'; outcome = 'budget'; }
         else if (why === 'cancelled') { state.message = state.error || 'Paused. Queued work is saved for Resume.'; outcome = 'paused'; }
-        else state.message = 'Search by meaning is ready.';
-      } else if (!arrangeOnly) {
-        const queued = queueBacklog(selection.ids, { includeChats: !indexOnly, yiddishId: selection.yiddishId });
+        else state.message = stillWaiting() || 'Search by meaning is ready.';
+      } else if (!arrangeOnly && plan.arranged == null) {
+        const queued = plan.queued ? 0 : queueBacklog(selection.ids, { includeChats: !indexOnly, yiddishId: selection.yiddishId });
+        plan.queued = true;
         state.total = ai.jobCounts().queued;
         console.log(`[ai] reading ${state.total} items (${queued} newly queued) with ${cfg.provider}/${cfg.model}`);
-        let why = await drainQueue(cfg, selection);
-        if (why === 'done' && !indexOnly && !ids) {
+        let why = await drainQueue(cfg, selection, { leave: ['embed'] });
+        if (why === 'done' && !indexOnly && !ids && !plan.second) {
           // What can only be known once the labels are in: sets of versions,
           // and vectors for search by meaning.
           state.phase = 'finals';
           state.current = 'looking for versions of the same thing';
           const more = await queueSecondPass({ retryFailed: true });
+          plan.second = true;
           if (more) {
             state.total += more;
             console.log(`[ai] second pass: ${more} items (versions to judge, vectors to make)`);
-            why = await drainQueue(cfg, selection);
+            why = await drainQueue(cfg, selection, { leave: ['embed'] });
           }
         }
         if (why === 'budget') { state.message = 'Stopped: the monthly budget cap was reached.'; outcome = 'budget'; }
         if (why === 'cancelled') { state.message = state.error || 'Paused. Queued work is saved for Resume.'; outcome = 'paused'; }
       }
-      if (!indexOnly && !ids) {
-        if (!stopAsked() && !budgetExceeded()) state.message = (await arrangeAll(cfg, s)).message;
+      if (!indexOnly && !ids && !gaveWay) {
+        if (plan.arranged != null) state.message = plan.arranged;
+        else if (!stopAsked() && !budgetExceeded()) plan.arranged = state.message = (await arrangeAll(cfg, s)).message;
         else if (budgetExceeded()) { state.message = 'Stopped: the monthly budget cap was reached.'; outcome = 'budget'; }
+        // Vectors whose allowance is spent come last: nothing above needs them.
+        if (!arrangeOnly && outcome === 'done' && !stopAsked() && ai.claimable({ types: ['embed'] })) {
+          const said = state.message, why = await drainQueue(cfg, selection, vectorsLater());
+          if (why === 'budget') { state.message = 'Stopped: the monthly budget cap was reached.'; outcome = 'budget'; }
+          else if (why === 'cancelled') { state.message = state.error || 'Paused. Queued work is saved for Resume.'; outcome = 'paused'; }
+          else state.message = [said, stillWaiting()].filter(Boolean).join(' · ');
+        }
       }
     } catch (e) {
       state.error = e.message;
@@ -1277,13 +1593,7 @@ async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false
         if (state.failed || state.error || outcome === 'budget') report('issueAI');
         if (state.done) report('indexed', state.done);
       }
-      ai.updateRun(state.runId, {
-        items: state.done + state.failed + state.skipped,
-        ok: state.done, failed: state.failed, skipped: state.skipped,
-        tokens_in: state.tokensIn, tokens_out: state.tokensOut,
-        cost_usd: state.cost, cost_cap_usd: state.costCap,
-        finished_at: Date.now(), error: state.error,
-      });
+      ai.updateRun(state.runId, { ...runRow(), finished_at: Date.now(), error: state.error });
       // Clear the run's spend from shared state, exactly as kick() does. Left
       // set, budgetExceeded() would add this run's cost on top of the ledger row
       // it just wrote — double-counting it and wedging the next background kick.
@@ -1292,7 +1602,11 @@ async function run({ arrangeOnly = false, indexOnly = false, vectorsOnly = false
       state.phase = 'idle';
       state.current = '';
       askedFor = new Set();
-      if (ids && s.aiPaused) settings.write({ aiPaused: true });
+      atWork = null;
+      const stopped = stopAsked();
+      pausedBefore = false;
+      if (gaveWay) interrupted.push(plan);
+      goOn(stopped);
     }
   })();
 
@@ -1406,24 +1720,32 @@ const vectorStamp = (s) => [ai.revision(), libraryStamp(), ai.topicCount(), s.ai
 const passed = { finals: null, vectors: null };
 const DAY = 24 * 60 * 60 * 1000;
 
+const timerRuns = (s = settings.read()) => !s.aiPaused && !!s.aiEnabled && !!s.aiConsent && (s.aiMode !== 'manual' || !!s.aiResumeOnLaunch);
+
 async function kick() {
   requeueStranded();
   if (parkedSome) unpark();
   const s = settings.read();
   let docsBusy = false; try { docsBusy = documents().status().running; } catch (_) {}
-  if (kicking || state.running || docsBusy || s.aiPaused || !s.aiEnabled || !s.aiConsent || (s.aiMode === 'manual' && !s.aiResumeOnLaunch)) return;
+  if (kicking || stepAside || docsBusy || !timerRuns(s)) return;
+  // One file, or some, waiting for a model that can read them: other work that
+  // can be done takes that place, and those files with it.
+  if (state.running && !(atWork && atWork.narrow && isWaiting() && !budgetExceeded() && !(config().keyRequired && !hasKey())
+    && ai.claimable({ not: { types: waitingFor, jobs: setAside() } }) && (await takePlace('kick')))) return;
+  if (kicking || state.running || stepAside || !timerRuns()) return goOn(stopAsked());
   // Versions and vectors for what trickled in, at most every ten minutes -
   // and only when something they depend on has changed.
   const due = s.aiMode !== 'manual' && Date.now() - secondPassAt > 10 * 60 * 1000 && (ai.labelCount('image') + ai.labelCount('document') > 0);
   const fStamp = due ? finalsStamp(s) : null, vStamp = due ? vectorStamp(s) : null;
   const wantFinals = due && fStamp !== passed.finals, wantVectors = due && vStamp !== passed.vectors;
   const wantSecond = wantFinals || wantVectors;
-  if (!ai.jobCounts().queued && !wantSecond) return;
+  if (!ai.claimable({ not: { jobs: setAside() } }) && !wantSecond) return goOn(false);
   const cfg = config();
-  if (cfg.keyRequired && !hasKey()) return;
-  if (budgetExceeded()) return;
+  if ((cfg.keyRequired && !hasKey()) || budgetExceeded()) return goOn(false);
   kicking = true;
-  cancelRequested = false;
+  cancelRequested = false; gaveWay = false;
+  askedFor = allAskedFor();
+  upToDate = { done: 0, skipped: 0 };
   // What the last run said stays on screen unless this pass has something
   // of its own to say (see the end).
   const before = { message: state.message, error: state.error, outcome: state.outcome };
@@ -1431,17 +1753,18 @@ async function kick() {
   try {
     // Background work spends real money, so it gets a real row in the ledger.
     runId = ai.startRun('background', cfg.model, cfg.provider);
-  } catch (e) { kicking = false; console.warn('[ai] background pass could not start:', e.message); return; }
+  } catch (e) { kicking = false; console.warn('[ai] background pass could not start:', e.message); goOn(false); return; }
   state = {
     running: true, phase: 'labelling', done: 0, total: ai.jobCounts().queued, failed: 0, skipped: 0,
     cost: 0, costCap: 0, tokensIn: 0, tokensOut: 0, message: '', error: null, startedAt: Date.now(), runId, current: '', outcome: '',
   };
+  openBooks();
   try {
-    let why = await drainQueue(cfg);
+    let why = await drainQueue(cfg, {}, { leave: ['embed'] });
     if (why === 'done' && wantSecond) {
       secondPassAt = Date.now();
       const more = await queueSecondPass({ retryFailed: false, finals: wantFinals, vectors: wantVectors });
-      if (more) { state.total += more; why = await drainQueue(cfg); }
+      if (more) { state.total += more; why = await drainQueue(cfg, {}, { leave: ['embed'] }); }
       if (why === 'done') { if (wantFinals) passed.finals = fStamp; if (wantVectors) passed.vectors = vStamp; }
     }
     // A full re-arrange waits until enough new items have piled up to be
@@ -1451,7 +1774,6 @@ async function kick() {
     // pass — each ten minutes, each new message — re-arranged the whole
     // library: up to three whole-library calls a time, albums rebuilt.)
     // One that failed is not tried again for a day.
-    if (why === 'budget' && typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueAI');
     const unplaced = countUnplaced();
     const now = settings.read();
     let arrangedAt = Number(now.aiArrangedUnplaced) || 0;
@@ -1462,26 +1784,23 @@ async function kick() {
       if (r.failed.length) settings.write({ aiArrangeFailedAt: Date.now() });
       else if (failedAt) settings.write({ aiArrangeFailedAt: 0 });
     }
+    if (why === 'done' && ai.claimable({ types: ['embed'] })) why = await drainQueue(cfg);      // vectors that still wait for their allowance
+    if (why === 'budget' && typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueAI');
   } catch (e) {
     if (typeof process !== 'undefined' && process.parentPort) require('../desktop-events').report('issueAI');
     console.warn('[ai] background pass stopped:', e.message);
   } finally {
-    const empty = !(state.done + state.failed + state.skipped) && !state.cost && !state.costCap && !state.tokensIn && !state.tokensOut;
+    const empty = !(state.done - upToDate.done + state.failed + state.skipped - upToDate.skipped) && !state.cost && !state.costCap && !state.tokensIn && !state.tokensOut;
     try {
       // A pass that found nothing to do leaves no row behind: 144 empty
       // "background" rows a day were written to the spend table.
-      if (empty) { if (typeof ai.dropEmptyRun === 'function') ai.dropEmptyRun(runId); else ai.db().prepare('DELETE FROM ai_runs WHERE id = ?').run(runId); }
-      else ai.updateRun(runId, {
-        items: state.done + state.failed + state.skipped,
-        ok: state.done, failed: state.failed, skipped: state.skipped,
-        tokens_in: state.tokensIn, tokens_out: state.tokensOut,
-        cost_usd: state.cost, cost_cap_usd: state.costCap, finished_at: Date.now(),
-      });
+      if (empty) { ai.updateRun(runId, { items: 0, ok: 0, skipped: 0 }); if (typeof ai.dropEmptyRun === 'function') ai.dropEmptyRun(runId); else ai.db().prepare('DELETE FROM ai_runs WHERE id = ?').run(runId); }
+      else ai.updateRun(state.runId, { ...runRow(), finished_at: Date.now() });
     } catch (e) { console.warn('[ai] could not close the background run:', e.message); }
     if (!empty && typeof process !== 'undefined' && process.parentPort) {
       const { report } = require('../desktop-events');
       if (state.failed || state.error) report('issueAI');
-      if (state.done) report('indexed', state.done);
+      if (state.done > upToDate.done) report('indexed', state.done - upToDate.done);
     }
     if (empty && !state.message && !state.error) { state.message = before.message; state.error = before.error; state.outcome = before.outcome; }
     state.cost = 0; state.costCap = 0; state.tokensIn = 0; state.tokensOut = 0;
@@ -1489,6 +1808,8 @@ async function kick() {
     state.running = false;
     state.phase = 'idle';
     state.current = '';
+    askedFor = new Set();
+    goOn(stopAsked());
   }
 }
 
@@ -1496,10 +1817,15 @@ async function kick() {
 // provider will take it, booked on the ledger like everything else.
 let searching = false;
 async function searchCompletion(request) {
-  const s = settings.read();
-  if (!s.aiEnabled || !s.aiConsent) throw new Error('Enable AI and accept its notice in Settings to interpret natural language.');
+  // Looked at again when the request goes out: a paced provider can wait first.
+  const beforeCall = (most) => {
+    const s = settings.read();
+    if (!s.aiEnabled || !s.aiConsent) throw new Error('Enable AI and accept its notice in Settings to interpret natural language.');
+    if (budgetExceeded()) throw new Error('The monthly AI budget is reached.');
+    if (most > 0) openCosts.set(request, most);
+  };
+  beforeCall();
   if (searching) throw new Error('Another AI search is finishing.');
-  if (budgetExceeded()) throw new Error('The monthly AI budget is reached.');
   searching = true;
   const tried = new Set();
   try {
@@ -1517,14 +1843,14 @@ async function searchCompletion(request) {
       const meter = require('./request-meter').createRequestMeter({ store: ai, kind: 'search', model: cfg.model, provider: cfg.provider });
       let answered = false;
       try {
-        const r = await require('./provider').complete({ ...cfg, onUsage: meter.onUsage }, request);
+        const r = await require('./provider').complete({ ...cfg, beforeCall, onUsage: meter.onUsage }, request);
         answered = true;
         return r;
       } catch (e) {
         if (e.usageCharged) throw e;
         if (limits.restAfter(e, cfg)) continue;
         throw e;
-      } finally { meter.finish({ ok: answered }); }
+      } finally { meter.finish({ ok: answered }); settleCost(request); }
     }
   } finally { searching = false; }
 }
@@ -1540,12 +1866,13 @@ async function findCompletion(request, { task = 'find_plan', complex = false, ca
   const needsVision = !!request.images?.length;
   // A paced provider can wait before sending. Recheck the owner's choices,
   // the records and this search at that instant too, including on fallback.
-  const beforeCall = () => {
+  const beforeCall = (most) => {
     const s = settings.read();
     if (request.signal?.aborted) throw refuseFind('Search cancelled.', 'cancelled');
     if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
     if (needsVision && (s.aiAnalyseImages === false || !canSendImages?.(s))) throw refuseFind('Picture review is unavailable.', 'off');
     if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+    if (most > 0) openCosts.set(request, most);         // the queue leaves room for it
   };
   beforeCall();
   const tried = new Set();
@@ -1572,7 +1899,7 @@ async function findCompletion(request, { task = 'find_plan', complex = false, ca
       if (e.why || e.usageCharged || (request.signal && request.signal.aborted)) throw e;
       if (limits.restAfter(e, cfg)) continue;
       throw e;
-    } finally { meter.finish({ ok: answered }); }
+    } finally { meter.finish({ ok: answered }); settleCost(request); }
   }
 }
 
@@ -1581,9 +1908,12 @@ async function findCompletion(request, { task = 'find_plan', complex = false, ca
 // connected and the first pass hears Yiddish, that service writes it out
 // instead: the general speech models are poor at it.
 async function transcribeQuery({ bytes, mimetype, filename, signal } = {}) {
-  const s = settings.read();
-  if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
-  if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+  const beforeCall = () => {
+    const s = settings.read();
+    if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
+    if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+  };
+  beforeCall();
   const tried = new Set();
   for (;;) {
     const cfg = pickProvider({ needsAudio: true, task: 'transcribe_audio' });
@@ -1598,12 +1928,15 @@ async function transcribeQuery({ bytes, mimetype, filename, signal } = {}) {
     let answered = false;
     try {
       // A voice request recorded by the dashboard runs about 4 KB a second.
-      const first = await require('./provider').transcribe({ ...cfg, onUsage: meter.onUsage }, { bytes, mimetype, filename, seconds: Math.max(1, Math.round(bytes.length / 4000)) });
+      const first = await require('./provider').transcribe({ ...cfg, beforeCall, onUsage: meter.onUsage }, { bytes, mimetype, filename, seconds: Math.max(1, Math.round(bytes.length / 4000)) });
       answered = true;
       let out = { text: String(first.text || '').trim(), language: first.language || '', provider: cfg.provider, model: cfg.audioModel };
       if (yiddishToolsKey && cfg.provider !== 'demo' && !cfg.local && require('./yiddish-detection').isYiddish({ text: out.text, language: out.language })) {
         try {
-          const better = await require('./yiddish-tools').transcribeYiddish({ bytes, mimetype, filename, apiKey: yiddishToolsKey, signal, maxWaitMs: 30000 });
+          // Asked before the upload only: what was uploaded is waited for.
+          let uploaded = false;
+          const beforeSend = () => { if (!uploaded) beforeCall(); uploaded = true; };
+          const better = await require('./yiddish-tools').transcribeYiddish({ bytes, mimetype, filename, apiKey: yiddishToolsKey, signal, maxWaitMs: 30000, beforeSend });
           if (better && better.text) out = { ...out, text: better.text, language: 'yi', provider: 'yiddish-tools' };
         } catch (_) { /* the first pass stands */ }
       }
@@ -1630,13 +1963,14 @@ function embedConfig() {
   if (budgetExceeded()) return null;
   const cap = capabilities();
   if (!cap.embeddings) return null;
-  let c = configFor(cap.embeddingsBy);
   // Searches must use the model the library is embedded in.
-  if (model !== c.embedModel) {
+  let c = vectorHome();
+  if (!c) {
     const who = chainProviders().find((w) => w && configFor(w).embedModel === model && (!configFor(w).keyRequired || hasKey(w)));
     if (!who) return null;
     c = configFor(who);
   }
+  if (embedMissing.has(c.provider + '|embed') && capIsOff(c.provider + '|embed')) return null;
   // Resting (out of quota, unreachable): the search answers from this PC now
   // instead of waiting on a provider that will refuse.
   if (limits.restingUntil(c.provider, c.embedModel) > Date.now()) return null;
@@ -1645,7 +1979,7 @@ function embedConfig() {
 
 module.exports = {
   setYiddishToolsKey, hasYiddishToolsKey,
-  setKey, setKeys, forgetKey, hasKey, config, configFor, status, estimate, census, chainProviders, capabilities, embedConfig, pickProvider, prepareAutoRouting, autoRoutingStatus, remainingBudget,
+  setKey, setKeys, forgetKey, hasKey, config, configFor, status, estimate, census, chainProviders, capabilities, embedConfig, vectorCount, pickProvider, prepareAutoRouting, autoRoutingStatus, remainingBudget,
   listModels: (options = {}) => {
     const who = options.provider || 'openai';
     const cfg = configFor(who);

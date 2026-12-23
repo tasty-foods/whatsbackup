@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,6 +17,7 @@ namespace Keyphone
         {
             internal volatile string[] Connected = Array.Empty<string>();
             internal volatile bool Locked, Partial, Hold, WrongPhone;
+            internal volatile int Saves = 1;
             private int started, blocked, canceled, discoveries;
             internal int Discoveries => Volatile.Read(ref discoveries);
             internal int Started => Volatile.Read(ref started);
@@ -47,8 +50,7 @@ namespace Keyphone
                     catch (OperationCanceledException) { Interlocked.Increment(ref canceled); throw; }
                 }
                 progress.Checked = 3;
-                progress.Saved = 1;
-                progress.Bytes = 256;
+                progress.Saved = Saves;
                 progress.Errors = Partial ? 1 : 0;
                 report(progress);
             }
@@ -91,8 +93,48 @@ namespace Keyphone
             }, 2000), "manual retry ignored");
         }
 
+        // One file the phone can never deliver must not reread the whole phone every minute.
+        private static void Retries()
+        {
+            Check(new[] { 1, 2, 3, 4, 5, 500 }.Select(n => UsbBackup.RetryDelay(n).TotalMinutes)
+                .SequenceEqual(new double[] { 1, 5, 15, 60, 60, 60 }), "retry delays");
+            string home = Path.Combine(Path.GetTempPath(), "KeyphoneMonitor-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(home);
+            var phone = new FakePhone { Connected = new[] { Owner }, Partial = true, Saves = 0 };
+            var passes = new ConcurrentQueue<int>();
+            try
+            {
+                using (var backup = new UsbBackup(home, phone, n => { passes.Enqueue(n); return n < 3 ? TimeSpan.Zero : TimeSpan.FromHours(1); }))
+                {
+                    Action<int[], string> expect = (counts, test) =>
+                    {
+                        SpinWait.SpinUntil(() => { backup.Changed(); Thread.Sleep(5); return passes.Count >= counts.Length; }, 10000);
+                        for (int i = 0, seen = phone.Discoveries; i < 1000 && phone.Discoveries < seen + 3; i++) { backup.Changed(); Thread.Sleep(5); }
+                        Check(passes.SequenceEqual(counts), test + ": " + string.Join(",", passes));
+                    };
+                    backup.SetAsync(true).GetAwaiter().GetResult();
+                    expect(new[] { 1, 2, 3 }, "waits longer after each pass without progress");
+                    Rescan(backup);
+                    expect(new[] { 1, 2, 3, 1, 2, 3 }, "a manual check starts over");
+                    phone.Connected = Array.Empty<string>();
+                    Check(SpinWait.SpinUntil(() => { backup.Changed(); return backup.Status == "waiting"; }, 10000), "disconnected");
+                    phone.Connected = new[] { Owner };
+                    expect(new[] { 1, 2, 3, 1, 2, 3, 1, 2, 3 }, "a reconnection starts over");
+                }
+                phone.Saves = 1;
+                var steady = new ConcurrentQueue<int>();
+                using (var backup = new UsbBackup(home, phone, n => { steady.Enqueue(n); return steady.Count < 4 ? TimeSpan.Zero : TimeSpan.FromHours(1); }))
+                {
+                    SpinWait.SpinUntil(() => { backup.Changed(); Thread.Sleep(5); return steady.Count >= 4; }, 10000);
+                    Check(steady.SequenceEqual(new[] { 1, 1, 1, 1 }), "a pass that still saves files is repeated soon");
+                }
+            }
+            finally { Directory.Delete(home, true); }
+        }
+
         internal static void Run()
         {
+            Retries();
             string home = Path.Combine(Path.GetTempPath(), "KeyphoneMonitor-" + Guid.NewGuid().ToString("N"));
             var phone = new FakePhone();
             Directory.CreateDirectory(home);

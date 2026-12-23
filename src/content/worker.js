@@ -17,9 +17,13 @@ const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const image = async (bytes, edge = 1280) => ({ mediaType: 'image/jpeg', data: (await sharp(bytes, { limitInputPixels: 80000000 }).rotate().resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()).toString('base64') });
 const xmlText = s => s.replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
-function ffmpeg(args, timeout = 30000) {
+// When this reader is about to be ended (see lane() in files.js). Nothing it
+// starts may be given longer than that; 0 would mean no limit.
+let endsAt = Infinity;
+const within = most => Math.max(500, Math.min(most, endsAt - Date.now()));
+function ffmpeg(args) {
   return new Promise((resolve, reject) => {
-    execFile(require('ffmpeg-static'), ['-hide_banner', '-nostdin', ...args], { timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' }, (error, stdout, stderr) => {
+    execFile(require('ffmpeg-static'), ['-hide_banner', '-nostdin', ...args], { timeout: within(30000), windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' }, (error, stdout, stderr) => {
       // Probing with ffmpeg -i intentionally exits 1, with duration on stderr.
       if (error) return reject(Object.assign(new Error(error.killed ? 'Video reading timed out. Check that the file is available offline.' : 'This video could not be decoded.'), { detail: String(stderr).slice(-400) }, error.killed ? { code: 'FILE_UNAVAILABLE' } : {}));
       resolve({ stdout, stderr: String(stderr) });
@@ -28,7 +32,7 @@ function ffmpeg(args, timeout = 30000) {
 }
 async function duration(file) {
   return new Promise((resolve, reject) => {
-    execFile(require('ffmpeg-static'), ['-hide_banner', '-nostdin', '-i', file], { timeout: 20000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(require('ffmpeg-static'), ['-hide_banner', '-nostdin', '-i', file], { timeout: within(20000), windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       const m = String(stderr).match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
       if (!m) return reject(new Error('Cannot read video duration. Make the file available offline and retry.'));
       resolve(+m[1] * 3600 + +m[2] * 60 + +m[3]);
@@ -80,11 +84,15 @@ async function thumbnail(task) {
   const resized = sharp(source, { limitInputPixels: 80000000 }).rotate()
     .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
   const bytes = task.format ? await resized.flatten({ background: '#fff' }).jpeg({ quality: 82 }).toBuffer() : await resized.jpeg({ quality: 72 }).toBuffer();
-  await fs.mkdir(path.dirname(task.destination), { recursive: true });
-  const temporary = task.destination + '.' + crypto.randomUUID() + '.tmp';
-  try { await fs.writeFile(temporary, bytes); await fs.rename(temporary, task.destination); }
-  finally { await fs.rm(temporary, { force: true }); }
+  await savePicture(task.destination, bytes);
   return task.destination;
+}
+// A picture is served as soon as its name exists, so it gets that name whole.
+async function savePicture(destination, bytes) {
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
+  try { await fs.writeFile(temporary, bytes); await fs.rename(temporary, destination); }
+  finally { await fs.rm(temporary, { force: true }); }
 }
 
 function officeParagraphs(xml) {
@@ -129,7 +137,10 @@ async function extract(task) {
       const seconds1 = Math.round(at * 10) / 10;
       if (frames.some((f) => f.seconds === seconds1)) continue;
       frames.push({ seconds: seconds1, mediaType: 'image/jpeg', data: r.stdout.toString('base64') });
-      if (frames.length === 1 && task.poster) { await fs.mkdir(path.dirname(task.poster), { recursive: true }); await fs.writeFile(task.poster, await sharp(r.stdout).resize({ width: 440, height: 440, fit: 'inside' }).jpeg({ quality: 72 }).toBuffer()); }
+      if (frames.length === 1 && task.poster) {
+        const poster = await sharp(r.stdout).resize({ width: 440, height: 440, fit: 'inside' }).jpeg({ quality: 72 }).toBuffer();
+        await savePicture(task.poster, poster).catch(() => {});   // the one of before can be open: it is being shown
+      }
     }
     if (!frames.length) throw new Error('This video could not be decoded.');
     return { hash: hash(`${stat.size}:${stat.mtimeMs}:${count}`), duration: seconds, frames };
@@ -234,6 +245,7 @@ async function extract(task) {
 }
 
 parentPort.on('message', async task => {
+  endsAt = task.endsAt || Infinity;
   try {
     const result = task.action === 'thumbnail' ? await thumbnail(task) : await extract(task);
     parentPort.postMessage({ id: task.id, result });

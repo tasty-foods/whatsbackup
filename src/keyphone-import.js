@@ -7,6 +7,17 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const phone = require('./keyphone');
 
+// The temporary name can outlive a crash or a virus scan. It is a second name
+// of the same file, so removing it loses nothing.
+async function dropTemporaryNames(target) {
+  const folder = path.dirname(target), file = await fs.lstat(target, { bigint: true });
+  for (const name of await fs.readdir(folder)) {
+    if (!/^\.kp-[0-9a-f-]{36}\.part$/.test(name)) continue;
+    const temp = path.join(folder, name), info = await fs.lstat(temp, { bigint: true });
+    if (info.dev === file.dev && info.ino === file.ino) await fs.rm(temp, { force: true, maxRetries: 3 });
+  }
+}
+
 async function saveOriginal(target, photo) {
   const temp = path.join(path.dirname(target), '.kp-' + randomUUID() + '.part');
   const out = await fs.open(temp, 'wx');
@@ -17,14 +28,22 @@ async function saveOriginal(target, photo) {
     } finally { await out.close(); }
     try {
       // Never replace a file, including one from an interrupted index append.
-      await fs.copyFile(temp, target, fs.constants.COPYFILE_EXCL);
+      // A link shows the finished file at once. Not every drive supports it.
+      await fs.link(temp, target).catch(error => {
+        if (error.code === 'EEXIST') throw error;
+        return fs.copyFile(temp, target, fs.constants.COPYFILE_EXCL);
+      });
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
   } finally {
-    await fs.unlink(temp).catch(() => {});
+    await fs.rm(temp, { force: true, maxRetries: 3 }).catch(() => {});
   }
-  const stat = await fs.lstat(target);
+  let stat = await fs.lstat(target);
+  if (stat.nlink > 1) {
+    await dropTemporaryNames(target);
+    stat = await fs.lstat(target);
+  }
   if (!stat.isFile() || stat.nlink !== 1 || stat.size !== photo.bytes.length ||
       phone.hash(await fs.readFile(target)) !== photo.digest) {
     throw new Error('The Library copy could not be verified.');

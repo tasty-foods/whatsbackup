@@ -90,7 +90,7 @@ const aiStore = {
   labelFields: (kinds, fields) => new Map(LABELS.filter((l) => kinds.includes(l.kind)).map((l) => [l.kind + '\n' + l.refId, Object.fromEntries(fields.map((f) => [f, l.label[f]]))])),
   embeddingCount: () => world.vectors, labelCount: (kind) => LABELS.filter((l) => l.kind === kind).length, topicCount: () => TOPICS.length,
 };
-fake('store', { listRecords: () => RECORDS, get: (id) => RECORDS.find((r) => r.id === id) || null, hiddenIds: () => new Set() });
+fake('store', { listRecords: () => RECORDS, findRecord: (accept) => RECORDS.find(accept) || null, get: (id) => RECORDS.find((r) => r.id === id) || null, hiddenIds: () => new Set() });
 fake('ai/store', aiStore);
 fake('settings', { read: () => ({ ...world.prefs }) });
 fake('contacts', { resolve: (id) => (id === '32470000012@c.us' ? 'Noor' : null) });
@@ -573,4 +573,64 @@ test('the opening screen says what is searched, what is not read yet, and offers
   const off = engine.start();
   assert.equal(w.censused, 2);
   assert.equal(off.voice, false);                                                // speaking needs the AI
+});
+
+test('a check is not repeated from memory once what the findings say has changed', async () => {
+  fresh();
+  const checks = () => world.calls.filter((c) => c.schema === 'find_judge');
+  await ask('500 cake boxes');
+  await ask('500 cake boxes');
+  assert.equal(checks().length, 1, 'the same findings are paid for once');
+  const quote = LABELS.find((l) => l.refId === 'quote').label, chunks = quote.chunks;
+  // The same files come out, but one of them now reads differently.
+  quote.chunks = [{ page: 1, text: chunks[0].text.replace('EUR 0.42', 'EUR 0.39') }];
+  world.prefs.aiSendDocumentText = true;
+  engine.reset(); require('../src/content/search').invalidate();
+  world.calls.length = 0;
+  await ask('500 cake boxes');
+  quote.chunks = [{ page: 1, text: chunks[0].text.replace('EUR 0.42', 'EUR 0.45') }];
+  aiStore.revision = () => 2; require('../src/content/search').invalidate();
+  try { await ask('500 cake boxes'); } finally { quote.chunks = chunks; aiStore.revision = () => 1; require('../src/content/search').invalidate(); }
+  assert.equal(checks().length, 2, 'asked again, because the answer may be another one');
+  assert.match(checks()[0].user, /0\.39/); assert.match(checks()[1].user, /0\.45/);
+});
+
+test('vectors of a model nobody has any more are not counted as search by meaning', () => {
+  fresh({ vectors: 2 });
+  const ai = require('../src/ai');
+  ai.vectorCount = (model) => (model === 'text-embedding-3-small' ? 0 : 2);
+  try {
+    const s = engine.start();
+    assert.equal(s.vectors, 0);
+    assert.equal(s.vectorsTodo, LABELS.length + TOPICS.length);
+  } finally { delete ai.vectorCount; }
+});
+
+test('review 1: a date read into the request that finds nothing is let go, without asking the AI again', async () => {
+  const chat = { id: '32470000055@c.us', name: 'Jan' };
+  messages.addMany([say('r1', chat, 3, false, 'The parcel was sent this morning'), say('r2', chat, 20, false, 'You are in room 12 jan, bring 2 mars bars')]);
+  const plan = (over) => (request) => ({ json: { ...asLocal(request), kinds: [], doc_type: '', person: '', direction: '', date_from: '', date_to: '', ...over }, cost: 0.0004, provider: 'openai', model: 'small' });
+  // The AI left the day out; nothing about a parcel came that day.
+  fresh({ plan: plan({ concepts: [['parcel']] }) });
+  const r = await ask('parcel 3 june 2025', { check: false, sort: 'oldest' });
+  assert.deepEqual(ids(r.groups.message), ['r1']);
+  assert.deepEqual([r.plan.from, r.plan.to, r.plan.ai, r.plan.sort], [0, 0, true, 'oldest']);
+  assert.deepEqual(schemas(), ['find_plan']);
+  assert.equal(r.events.filter((e) => e.type === 'results' && e.stage === 'understood').length, 1);
+  // It finds something: the day stands.
+  fresh({ plan: plan({ concepts: [['parcel']] }) });
+  const day = new Date(T(3, 10));
+  const same = await ask(`parcel ${day.getDate()} ${['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][day.getMonth()]} ${day.getFullYear()}`, { check: false });
+  assert.deepEqual(ids(same.groups.message), ['r1']);
+  assert.ok(same.plan.from > 0);
+  // Without the AI: "12 jan" is a day, unless nothing about a room is from it.
+  fresh();
+  const room = await ask('room 12 jan', { ai: false });
+  assert.equal(room.groups.message[0].id, 'r2');
+  assert.deepEqual([room.plan.from, room.plan.to], [0, 0]);
+  assert.deepEqual(ids((await ask('2 mars bars', { ai: false })).groups.message), ['r2']);
+  assert.equal((await ask('2 mars', { ai: false })).groups.message[0].id, 'r2');
+  // Jan is a chat: his things, not those of January.
+  assert.equal((await ask('messages from Jan', { ai: false })).plan.person, 'Jan');
+  assert.deepEqual(ids((await ask('when was the parcel sent', { ai: false })).groups.message), ['r1']);
 });

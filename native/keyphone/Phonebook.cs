@@ -10,6 +10,9 @@ namespace Keyphone
 {
     internal sealed class PhoneContact
     {
+        // Raise this when the same phonebook is read differently. Automatic copying then
+        // leaves the differences for the owner's review.
+        internal const int Format = 2;
         public string Name { get; }
         public string Address { get; }
         public int Copies { get; }
@@ -18,17 +21,27 @@ namespace Keyphone
         private static string Number(string value)
         {
             if (value.StartsWith("tel:", StringComparison.OrdinalIgnoreCase)) value = value.Substring(4);
-            if (value.Length > 96 || value.Any(c => !"0123456789+ -().".Contains(c))) return "";
-            var digits = new string(value.Where(c => char.IsDigit(c) || c == '+').ToArray());
+            // Copied numbers carry typographic spaces, hyphens and invisible direction marks.
+            value = Regex.Replace(value, "[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]", "");
+            value = Regex.Replace(Regex.Replace(value, "[\u2010-\u2015\u2212]", "-"), @"\s", " ").Trim();
+            if (value.Length > 96 || value.Any(c => !"0123456789+ -()./".Contains(c))) return "";
+            // "+32 (0)470" shows a 0 that is only dialled inside the country. Italy, San Marino,
+            // the Vatican, Ivory Coast and Congo dial theirs from abroad too.
+            value = Regex.Replace(value, @"\A((?:\+|00)(?!39|378|379|225|242)[1-9][0-9]{0,2})[ .-]*\(0\)", "$1");
+            var digits = Regex.Replace(value, "[ .()-]", "");
             if (digits.StartsWith("00", StringComparison.Ordinal)) digits = "+" + digits.Substring(2);
+            // One slash after an area code is punctuation. Any other may separate two numbers.
+            digits = Regex.Replace(digits, @"\A(\+[1-9][0-9]{0,6}|0[1-9][0-9]{0,4})/([1-9][0-9]{4,})\z", "$1$2");
             return Regex.IsMatch(digits, @"\A(?:\+[1-9][0-9]{6,14}|[0-9]{3,16})\z") ? digits : "";
         }
 
         internal static int ParsePage(byte[] bytes, List<PhoneContact> contacts)
         {
-            // Request vCard 3.0 only. Unfold continuation lines before decoding.
-            var text = new UTF8Encoding(false, true).GetString(bytes).TrimStart('\ufeff');
-            var lines = Regex.Replace(text, @"\r?\n[ \t]", "").Split('\n');
+            // Request vCard 3.0 only. Unfold continuation lines before decoding: a fold
+            // can split a character. Latin-1 keeps every byte as it is.
+            var latin = Encoding.GetEncoding(28591);
+            var unfolded = latin.GetBytes(Regex.Replace(latin.GetString(bytes), "\r?\n[ \t]", ""));
+            var lines = Encoding.UTF8.GetString(unfolded).TrimStart('\ufeff').Split('\n');
             var numbers = new HashSet<string>(StringComparer.Ordinal);
             int cards = 0;
             string full = "", structured = "";
@@ -65,13 +78,16 @@ namespace Keyphone
                         var number = Number(value);
                         if (number.Length != 0) numbers.Add(number);
                         break;
-                    case "FN": full = SmsParticipant.Clean(SmsParticipant.Unescape(value), ""); break;
-                    case "N": structured = SmsParticipant.Clean(SmsParticipant.StructuredName(value), ""); break;
+                    case "FN": full = Readable(SmsParticipant.Unescape(value)); break;
+                    case "N": structured = Readable(SmsParticipant.StructuredName(value)); break;
                 }
             }
             if (inside) throw new InvalidDataException();
             return cards;
         }
+
+        // An undecodable byte leaves a replacement character. Never show or copy a damaged name.
+        private static string Readable(string name) => name.Contains('\ufffd') ? "" : SmsParticipant.Clean(name, "");
 
         // A shared number isn't proof two people are the same. Keep conflicting
         // names for review and drop only duplicate or redundant blank entries.

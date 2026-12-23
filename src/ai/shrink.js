@@ -30,4 +30,4 @@ async function shrink(bytes, max = MAX_EDGE) {
   return bytes;
 }
 
-module.exports = { shrink, MAX_EDGE, accept: require('../shell').accept, isWired: imaging.hasShell };
+module.exports = { shrink, MAX_EDGE };

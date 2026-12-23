@@ -274,5 +274,6 @@ function createPhoneView(openRecipient, onSubmitted) {
     updateDraft();
     if (ok && generation === ticket) onSubmitted(target.number);
   };
-  return { load, clear, combine, channelUi, bind };
+  const hasData = () => Boolean(info?.paired || info?.messages);
+  return { load, clear, combine, channelUi, bind, hasData };
 }

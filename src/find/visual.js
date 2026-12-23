@@ -102,6 +102,7 @@ function combine(found, checked, eligible) {
       delete found.counts[type];
     }
   }
+  if (found.images) found.images = [...hits.filter(h => h.item.type === 'image').map(h => h.item), ...found.images.filter(keep)];
   found.loose = found.ranked.some(h => h.partial);
   return hits.map(({ item, match }) => ({ key: item.key, why: match.why }));
 }

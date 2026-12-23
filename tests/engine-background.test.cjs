@@ -36,6 +36,7 @@ test('live captures check only newly saved cloud copies, while a manual sweep st
     './config': cfg,
     './store': { get: id => records.get(id), hiddenIds: () => new Set(), listRecords: () => { archiveScans++; return [...records.values()]; } },
     './cloud-catalog': { pathFor: rec => rec.cloudFile || null },
+    './cloud-io': require('../src/cloud-io'),
     './storage-layout': { cloudRelative: rec => path.join('Images', rec.filename) },
     fs: { promises: {
       async stat(file) {

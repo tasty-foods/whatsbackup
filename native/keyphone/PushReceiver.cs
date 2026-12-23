@@ -28,7 +28,6 @@ namespace Keyphone
         private ulong address;
         private bool started;
         private volatile bool disposed;
-        internal Action<string> Trace { get; set; }
 
         public PushReceiver(string folder, Action<string> status, Action<string> saved)
         {
@@ -149,15 +148,10 @@ namespace Keyphone
             try
             {
                 socket = args.Socket;
-                Trace?.Invoke("Bluetooth connection request");
                 CancellationToken token;
                 lock (gate)
                 {
-                    if (disposed || listener != sender || active != null)
-                    {
-                        Trace?.Invoke("Receiver busy or stopped");
-                        return;
-                    }
+                    if (disposed || listener != sender || active != null) return;
                     active = socket;
                     token = stop.Token;
                 }
@@ -166,16 +160,13 @@ namespace Keyphone
                 // listener. Windows reports PlainSocket on an accepted StreamSocket
                 // even with that RFCOMM policy. Independently check the remote
                 // Bluetooth device's address and current pairing before any I/O.
-                Trace?.Invoke("Checking paired sender");
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
                     using (var peer = await BluetoothDevice.FromHostNameAsync(info.RemoteHostName)
                         .AsTask(timeout.Token).ConfigureAwait(false))
                     {
-                        if (peer == null) { Trace?.Invoke("No peer returned"); return; }
-                        if (peer.BluetoothAddress != address) { Trace?.Invoke("Different phone"); return; }
-                        if (!peer.DeviceInformation.Pairing.IsPaired) { Trace?.Invoke("Pairing not verified"); return; }
+                        if (peer == null || peer.BluetoothAddress != address || !peer.DeviceInformation.Pairing.IsPaired) return;
                     }
                 }
                 authorized = true;
@@ -184,9 +175,8 @@ namespace Keyphone
                 using (var output = socket.OutputStream.AsStreamForWrite())
                     await ReceiveAsync(input, output, token).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                Trace?.Invoke("Transfer error " + ex.GetType().Name + " " + ex.HResult.ToString("X8"));
                 Notify(status, authorized ? "Transfer interrupted. Send any missing files again."
                     : "Windows couldn't verify the sender. Check Bluetooth pairing and retry.");
             }
@@ -241,7 +231,6 @@ namespace Keyphone
                         throw new EndOfStreamException();
                     }
                     byte op = header[0];
-                    if (!connected || op != 2) Trace?.Invoke("Object Push opcode " + op.ToString("X2"));
                     int size = (header[1] << 8) + header[2] - 3;
                     if (size < 0 || (size > 0 && !await ReadAsync(input, buffer, size, ct).ConfigureAwait(false)))
                         throw new InvalidDataException();

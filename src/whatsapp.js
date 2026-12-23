@@ -1,7 +1,4 @@
 'use strict';
-require('./wwebjs-patches');                 // before the library: it takes its helpers at load time
-const { Client, LocalAuth, Chat } = require('whatsapp-web.js');
-const qrcode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
 const cfg = require('./config');
@@ -9,6 +6,13 @@ const store = require('./store');
 const settings = require('./settings');
 const messages = require('./messages');
 const contacts = require('./contacts');
+
+// The library is most of what the engine has to load, so it is read when a
+// client is really created and the dashboard answers first.
+function library() {
+  require('./wwebjs-patches');               // before the library: it takes its helpers at load time
+  return require('whatsapp-web.js');
+}
 
 const state = {
   status: 'starting',        // starting | qr | authenticated | ready | disconnected | error | stopping
@@ -148,6 +152,10 @@ function describeError(e) {
   const name = e.name && e.name !== 'Error' ? e.name + ': ' : '';
   return (name + (e.message || String(e))).slice(0, 300);
 }
+// The end of the log goes into the problem report, which promises to name no
+// chat: no line here says whose photo or conversation it is about. A file is
+// named after its chat, so its path is left out of the error as well.
+const forLog = (e) => (typeof e === 'string' ? e : describeError(e)).replace(/ '(?:[A-Za-z]:)?[\\/].*$/s, '');
 
 function logStack(e) {
   if (e && e.stack) console.error(e.stack.split('\n').slice(0, 8).join('\n'));
@@ -238,7 +246,9 @@ const extFor = (m, name, kind = 'document') => {
   const tail = type.split('/')[1] || '';
   return allowed.includes(tail) ? tail : 'bin';
 };
-const sanitize = (x) => (x || 'unknown').replace(/[^\p{L}\p{N}\-_. ]/gu, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || 'unknown';
+// The cut can fall inside a letter that takes two code units; half of one
+// makes a name no address can be built from, so it is dropped.
+const sanitize = (x) => (x || 'unknown').replace(/[^\p{L}\p{N}\-_. ]/gu, '_').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/, '') || 'unknown';
 const stamp = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
 const mirrorImages = () => (process.env.WA_MIRROR_IMAGES === '1') || !!settings.read().mirrorImages;
 const captureConversations = () => !!settings.read().captureConversations;
@@ -519,9 +529,11 @@ function healChatNames(flat) {
 // A catch-up used to read the newest 80 messages of a chat and tick the whole
 // chat off. After a weekend away a busy group has more than 80 new ones, and
 // the rest were never asked for. Now it reads further back - 80, 320, 1280 -
-// until it reaches something it already holds. A chat it still cannot connect
-// is not ticked off: it is remembered as having a gap, which only a history
-// import can close.
+// until it reaches the point up to which the chat was ticked off. Meeting a
+// message that is held already proves nothing: live capture, a chat updated on
+// request or an import may have saved it with a hole behind it. A chat it still
+// cannot connect is not ticked off: it is remembered as having a gap, which
+// only a history import can close.
 //
 // chatId -> { floor, covered, lastTs, at }: `floor` is the point that could
 // not be reached, `covered` the newest message that was read, `lastTs` the
@@ -530,6 +542,10 @@ function healChatNames(flat) {
 const gapChats = new Map();
 const GAPS_KEY = 'catchup_gaps';
 const GAP_KEPT_MS = 90 * 24 * 3600 * 1000;
+// When the first catch-up ran. A chat that was never ticked off is read back to
+// here: what was sent later was missed, what was sent before is history.
+const SINCE_KEY = 'catchup_since';
+let since = 0;
 let gapsLoaded = false;
 function loadGaps() {
   if (gapsLoaded) return;
@@ -543,17 +559,117 @@ function loadGaps() {
       gapChats.set(id, { floor: Number(g.floor) || 0, covered: Number(g.covered) || 0, lastTs: Number(g.lastTs) || 0, at: Number(g.at) || 0 });
     }
   } catch (_) {}
-  sync.gaps = gapChats.size;
+  try {
+    const raw = typeof messages.getMeta === 'function' ? messages.getMeta(RETRY_KEY) : null;
+    for (const [id, r] of Object.entries((raw && JSON.parse(raw)) || {})) {
+      if (r && Date.now() - Math.max(Number(r.next) || 0, Number(r.held) || 0) < RETRY_MAX_AGE_MS) retryChats.set(id, { tries: Number(r.tries) || 0, next: Number(r.next) || 0, lastTs: Number(r.lastTs) || 0, oldest: Number(r.oldest) || 0, covered: Number(r.covered) || 0, held: Number(r.held) || 0, seen: Number(r.seen) || 0 });
+    }
+  } catch (_) {}
+  try { since = Number(typeof messages.getMeta === 'function' && messages.getMeta(SINCE_KEY)) || 0; } catch (_) {}
+  try {
+    const raw = typeof messages.getMeta === 'function' ? messages.getMeta(LOST_KEY) : null;
+    for (const [id, f] of Object.entries((raw && JSON.parse(raw)) || {})) {
+      if (f && Number(f.oldest) && Date.now() - (Number(f.at) || 0) < GAP_KEPT_MS) lostFiles.set(id, { oldest: Number(f.oldest), at: Number(f.at) });
+    }
+  } catch (_) {}
+  sync.gaps = countGaps();
 }
+const countGaps = () => new Set([...gapChats.keys(), ...lostFiles.keys()]).size;
 function saveGaps() {
-  sync.gaps = gapChats.size;
-  try { if (typeof messages.setMeta === 'function') messages.setMeta(GAPS_KEY, JSON.stringify(Object.fromEntries(gapChats))); } catch (_) {}
+  sync.gaps = countGaps();
+  try {
+    if (typeof messages.setMeta !== 'function') return;
+    messages.setMeta(GAPS_KEY, JSON.stringify(Object.fromEntries(gapChats)));
+    messages.setMeta(RETRY_KEY, JSON.stringify(Object.fromEntries(retryChats)));
+    messages.setMeta(LOST_KEY, JSON.stringify(Object.fromEntries(lostFiles)));
+  } catch (_) {}
 }
-// A read that went back to the gap's lower edge, or to the start of the chat, closes it.
-function closesGap(gap, msgs, asked) {
+// A chat that is skipped has nothing to come back for.
+const forgetGaps = (id) => [gapChats, retryChats, lostFiles].map((m) => m.delete(id)).some(Boolean);
+
+// Chats with a new photo or file that could not be downloaded, although
+// WhatsApp did not say it is gone: the connection failed, it took too long, or
+// WhatsApp's page changed. Such a chat is not ticked off but read again: at the
+// next run, two hours later and twelve hours after that. Then it is given up -
+// unless live capture is broken too, when it is kept for as long as WhatsApp
+// itself still has the files.
+//
+// chatId -> { tries, next, lastTs, oldest, covered, held, seen }, written to
+// the database's notes as well. `oldest` is the time of the oldest message
+// whose file is still to come, `covered` the newest message whose text was
+// read: the chat is not ticked off meanwhile, but only a try for the file goes
+// back past that. `held` is when a file could not be saved because none could:
+// that uses up no tries, and the chat waits until some file has been saved
+// since. `seen` is the newest file that failed at the first try: later ones
+// begin their own tries when these are given up.
+const retryChats = new Map();
+const RETRY_KEY = 'catchup_retries';
+// chatId -> { oldest, at }: files that were given up. The chat is up to date
+// otherwise, but it counts as one with a gap until the file arrives after all
+// or a history import has asked for it.
+const lostFiles = new Map();
+const LOST_KEY = 'catchup_lost_files';
+const RETRY_WAITS_MS = [15 * 60 * 1000, 2 * 3600 * 1000, 12 * 3600 * 1000];
+const RETRY_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
+// Files that could not be written, or whose download did not end, since the
+// last one that was saved. With three of them it is not the file: nothing can
+// be saved at the moment, and one try per run is enough to notice when it can.
+const stuck = new Set();
+let savedAt = 0;
+const nothingSaves = () => stuck.size >= 3;
+// key -> why that file could not be written. It is downloaded again for a try
+// only, not each time a read comes past it.
+const refused = new Map();
+function worthAnotherTry(e, ts) {
+  return !e.storage && Date.now() - ts < RETRY_MAX_AGE_MS
+    && !/^expired|\(stage (ERROR_)?(MISSING|NEED_POKE|UNSUPPORTED|TOO_LARGE)\)/.test(e.message || '');
+}
+// A time further away than the longest wait was set by a clock that was wrong.
+const retryDue = (next) => { const wait = next - Date.now(); return wait <= 0 || wait > RETRY_WAITS_MS[RETRY_WAITS_MS.length - 1]; };
+// True while the chat is to be kept on the list. Reading it early, because
+// something new arrived in it, does not use up a try. A file that could not be
+// written is not given up before another one was: it may be the folder.
+function keepForRetry(id, lastTs, oldest, { early = false, unwritten = false, newest = oldest } = {}) {
+  const now = Date.now(), had = retryChats.get(id) || { tries: 0, next: 0 };
+  let { tries, next } = had;
+  if (early) { retryChats.set(id, { ...had, lastTs, oldest }); return true; }
+  if (retryDue(next)) {
+    const last = RETRY_WAITS_MS.length - 1;
+    if (tries > last && !captureBroken() && !(unwritten && savedAt < next - RETRY_WAITS_MS[last])) return false;
+    tries = Math.min(tries + 1, RETRY_WAITS_MS.length);
+    next = now + RETRY_WAITS_MS[tries - 1];
+  }
+  retryChats.set(id, { tries, next, lastTs, oldest, seen: had.tries && had.seen ? had.seen : newest });
+  return true;
+}
+// A file that still has to come, met by a read that does not count as a try: the next regular run goes back to it.
+function comeBackFor(id, ts, held = false) {
+  const had = retryChats.get(id) || { tries: 0, next: Date.now(), lastTs: 0, oldest: 0 };
+  retryChats.set(id, { ...had, oldest: had.oldest ? Math.min(had.oldest, ts) : ts, held: held ? heldNow() : had.held || 0 });
+}
+const heldNow = () => Math.max(Date.now(), savedAt + 1);
+const tickedOffAt = (id) => { try { const row = messages.getChat(id); return (row && row.synced_ts) || 0; } catch (_) { return 0; } };
+// True for a read that went back to `ts`, or to the start of the chat.
+function readBackTo(ts, msgs, asked) {
   if (msgs.length < asked) return true;
   const oldest = oldestOf(msgs);
-  return !!oldest && oldest.ts <= gap.floor;
+  return !!oldest && oldest.ts <= ts;
+}
+// A chat that seems to have nothing from before its last tick-off, although the archive holds some.
+function endsTooSoon(id, msgs, asked, ticked) {
+  const oldest = ticked && msgs.length < asked && oldestOf(msgs);
+  if (!oldest || oldest.ts <= ticked) return false;
+  try { return messages.getThread(id, ticked, 1).length > 0; } catch (_) { return false; }
+}
+// The same for a file: everything from that second on was read.
+const readBackToFile = (ts, msgs, asked) => !ts || readBackTo(ts - 1, msgs, asked);
+// A read that went back to the gap's lower edge, or to the start of the chat, closes it.
+const closesGap = (gap, msgs, asked) => readBackTo(gap.floor, msgs, asked);
+const TOO_FAR = '[sync] a chat has more new messages than one catch-up reads - older ones are missing until a history import';
+// Up to here a chat was read, and anything missing before it is noted as a gap.
+function readUpTo(id, synced) {
+  const gap = gapChats.get(id), retry = retryChats.get(id);
+  return Math.max(gap ? gap.covered : synced, (retry && retry.covered) || 0);
 }
 function oldestOf(msgs) {
   let best = null;
@@ -582,6 +698,11 @@ function noteLaterChange(held, msg, key) {
 // trouble (a full disk, a damaged file) rather than one odd message: the chat
 // is then not ticked off, so the same messages are asked for again later.
 function saveRows(rows) {
+  // A slow file can have been saved since its row was put together.
+  for (const row of rows) {
+    const rec = row.mediaServe ? null : store.get(row.id);
+    if (rec) Object.assign(row, { mediaKind: rec.kind, mediaServe: rec.serve, mediaId: rec.id });
+  }
   try {
     if (typeof messages.addManyDetailed === 'function') {
       const r = messages.addManyDetailed(rows) || {};
@@ -592,6 +713,8 @@ function saveRows(rows) {
 }
 // Chats WhatsApp says have moved but that came back with nothing to read.
 const emptyReads = new Map();
+// Chats of which only the newer part could be read, and at how many runs in a row.
+const cutReads = new Map();
 
 async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_MESSAGES } = {}) {
   if (sync.running) return { ok: false, error: 'already running' };
@@ -604,18 +727,37 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
     if (!chatIds) await syncChatList(c);
     const lastActivity = (id) => { try { const row = messages.getChat(id); return (row && row.last_ts) || 0; } catch (_) { return 0; } };
     const targets = chatIds
-      ? chatIds.map((id) => ({ id, synced_ts: 0, last_ts: lastActivity(id) }))
+      ? chatIds.map((id) => ({ id, synced_ts: tickedOffAt(id), last_ts: lastActivity(id) }))
       // Chats with a known gap stay on this list; they are given room of their own.
-      : messages.chatsNeedingSync(CATCHUP_CHATS + gapChats.size);
+      : messages.chatsNeedingSync(CATCHUP_CHATS + gapChats.size + retryChats.size);
+    const latest = Math.max(Date.now(), ...targets.map((t) => t.last_ts || 0));
+    if (!chatIds && (!since || since > latest)) {
+      // Later than anything there is: the clock was ahead that day. The last
+      // time any chat was ticked off is the nearest to it that is still known.
+      let ticks = [];
+      if (since) { try { ticks = messages.allChats().map((r) => r.synced_ts || 0).filter((ts) => ts <= latest); } catch (_) {} }
+      since = Math.max(0, ...ticks) || latest;
+      try { messages.setMeta(SINCE_KEY, String(since)); } catch (_) {}
+    }
     sync.chats = targets.length;
     const wantConvo = captureConversations();
     let gapsChanged = false;
+    // While nothing can be saved, one chat per run goes back for its files,
+    // each in its turn. The others read what is new and wait.
+    const heldAt = (t) => { const r = retryChats.get(t.id); return (r && r.held) || 0; };
+    const turn = chatIds ? null : targets.filter((t) => heldAt(t) > savedAt).sort((a, b) => heldAt(a) - heldAt(b))[0];
+    if (turn) retryChats.get(turn.id).held = heldNow();
+    let failing = null;                                             // why the last file of this run could not be saved
     for (const t of targets) {
       if (stopping || state.status !== 'ready') break;
       const lastTs = t.last_ts || 0;
       let gap = gapChats.get(t.id) || null;
+      const retry = retryChats.get(t.id);
       // A chat with a gap that has not moved since it was last read: nothing new to fetch.
-      if (gap && !chatIds && lastTs <= gap.lastTs) { sync.done++; continue; }
+      if (gap && !retry && !chatIds && lastTs <= gap.lastTs) { sync.done++; continue; }
+      // Waiting for its next try, and nothing new in it either.
+      const waiting = !!retry && (retry.held ? retry.held > savedAt && (t !== turn || !!(failing && nothingSaves())) : !retryDue(retry.next));
+      if (waiting && !chatIds && lastTs <= retry.lastTs) { sync.done++; continue; }
       let chat = null;
       try { chat = await withTimeout(c.getChatById(t.id), 30000, 'getChatById'); } catch (e) { sync.lastError = describeError(e); }
       if (!chat) { sync.done++; continue; }
@@ -625,28 +767,46 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
       if (!chatAllowed(null, chat)) {
         try { messages.noteSynced(t.id, Math.max(lastTs, t.synced_ts || 0)); } catch (_) {}
         // Nor is it reported as having a gap no import will ever close.
-        if (gapChats.delete(t.id)) gapsChanged = true;
+        if (forgetGaps(t.id)) gapsChanged = true;
         sync.done++; continue;
       }
       // Read back until this run meets what the last one saw.
-      const floor = chatIds ? 0 : (gap ? gap.covered : (t.synced_ts || 0));
-      let msgs = [], asked = limit, reached = true;
+      const ticked = readUpTo(t.id, t.synced_ts || 0), floor = ticked || since;
+      // ... and, when it is time to ask again for a file that failed, back to
+      // that one, past the text that is held.
+      const fileFrom = (retry && retry.oldest) || 0;
+      let msgs = [], asked = limit, reached = false, cut = false;
       try {
-        for (;;) {
-          msgs = await withTimeout(chat.fetchMessages({ limit: asked }), Math.max(45000, asked * 40), 'fetch ' + (chat._wbName || t.id));
-          if (!(floor > 0) || msgs.length < asked) break;          // nothing to connect to, or the whole chat was read
-          const oldest = oldestOf(msgs);
-          if (!oldest || oldest.ts <= floor) break;                 // back to what was read last time
-          if (heldRow(oldest.key) || store.has(oldest.key)) break;  // live capture already holds it
-          if (asked >= CATCHUP_MAX_MESSAGES) { reached = false; break; }
-          asked = Math.min(CATCHUP_MAX_MESSAGES, asked * 4);
+        for (let want = limit; ; want = Math.min(CATCHUP_MAX_MESSAGES, want * 4)) {
+          msgs = await withTimeout(chat.fetchMessages({ limit: want }), Math.max(45000, want * 40), 'reading a chat');
+          asked = want;
+          // No floor: nothing to connect to. No oldest: the whole chat was read.
+          const oldest = msgs.length < asked ? null : oldestOf(msgs);
+          reached = !floor || !oldest || oldest.ts <= floor;
+          if (chatIds || !oldest) break;
+          if (reached && (waiting || readBackToFile(fileFrom, msgs, asked))) break;
+          if (asked >= CATCHUP_MAX_MESSAGES) break;
         }
-      } catch (e) { sync.lastError = describeError(e); sync.done++; continue; }
-      if (gap && closesGap(gap, msgs, asked)) { gapChats.delete(t.id); gap = null; gapsChanged = true; }
+        // The page may still be loading the chat. Believed at the third run.
+        if (!chatIds && endsTooSoon(t.id, msgs, asked, ticked)) { const n = (cutReads.get(t.id) || 0) + 1; cutReads.set(t.id, n); cut = n < 3; }
+        else cutReads.delete(t.id);
+      } catch (e) {
+        sync.lastError = describeError(e);
+        if (!msgs.length) { sync.done++; continue; }
+        // Reading further back failed: what the shorter read brought is kept.
+        // The rest is tried at two more runs, then it counts as out of reach.
+        const n = (cutReads.get(t.id) || 0) + 1;
+        cutReads.set(t.id, n); cut = n < 3;
+      }
+      // A read that came back empty says nothing about the file.
+      const sawFile = !fileFrom || (msgs.length > 0 && readBackToFile(fileFrom, msgs, asked));
+      if (gap && !cut && closesGap(gap, msgs, asked)) { gapChats.delete(t.id); gap = null; gapsChanged = true; }
       const rows = [];
       let newest = t.synced_ts || 0;
-      let storageFailed = false;
       let linkGone = false;
+      let notYet = null, unsaved = null, tooLong = false;           // a download that failed; a file that could not be written, or was left out
+      let missed = false, missedFrom = 0;                           // any file that did not come; the oldest to come back for
+      const missedAt = [];                                          // ... and all of those
       for (const msg of msgs) {
         if (stopping) break;
         // The link went down (or was replaced) while this chat was read: what
@@ -661,21 +821,31 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
           // Already held: nothing to download, nothing to insert.
           if (!msg.hasMedia || store.has(key)) continue;
         }
-        let mediaRec = null;
+        let mediaRec = null, tried = false;
+        // Media from before the last tick-off had its tries.
+        const due = ts > ticked || (fileFrom && ts >= fileFrom);
         try {
-          mediaRec = await withTimeout(saveMediaMessage(msg, chat), cfg.DOWNLOAD_TIMEOUT_MS, 'download');
+          // Nothing can be saved, or not this file: not downloaded for nothing.
+          if (msg.hasMedia && failing && nothingSaves()) throw failing;
+          if (refused.has(key) && (waiting || !due)) throw refused.get(key);
+          tried = true;
+          mediaRec = await saveInTime(msg, chat);
           if (mediaRec) {
             sync.newMedia++;
             noteStorageOk();
-            // The text was saved before its file: the conversation is shown the file now.
-            if (held) { try { messages.linkMedia(key, mediaRec.kind, mediaRec.serve, mediaRec.id); } catch (_) {} }
             try { require('./ai').noteNewMedia(mediaRec); } catch (_) {}
           }
         } catch (e) {
           // A file that could not be written is not "gone": the chat stays on
-          // the list and is read again once the folder works. Anything else is
-          // media that has expired - the text is still worth keeping.
-          if (e && e.storage) { storageFailed = true; noteStorageFail(e); sync.lastError = 'a file could not be saved: ' + describeError(e); }
+          // the list and is read again once the folder works. A download that
+          // failed is tried again a few times. Either way the text is kept now.
+          const wanted = !!e && (!tried || e.storage || worthAnotherTry(e, ts));
+          if (tried && e && (e.storage || tookTooLong(e))) failing = e;
+          if (tried && e && e.storage) { noteStorageFail(e); sync.lastError = 'a file could not be saved: ' + describeError(e); }
+          if (wanted && (!tried || e.storage)) { if (due) unsaved = e; }
+          else if (wanted && (chatIds || due)) { notYet = e; if (tookTooLong(e)) tooLong = true; }
+          if (wanted) missed = true;
+          if (wanted && due) { missedAt.push(ts); if (!missedFrom || ts < missedFrom) missedFrom = ts; }
         }
         if (wantConvo && !held && keepInTranscript(msg)) {
           const row = buildMsgRow(msg, chat, mediaRec);
@@ -698,20 +868,60 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
       if (empties) emptyReads.set(t.id, empties); else emptyReads.delete(t.id);
       const upTo = msgs.length || empties >= 3 ? Math.max(newest, lastTs) : newest;
       if (c !== client || state.status !== 'ready') linkGone = true;
-      if (storageFailed || dbFailed || linkGone) { /* not ticked off: asked for again at the next run */ }
-      else if (!reached) {
-        gapChats.set(t.id, { floor: gap ? gap.floor : (t.synced_ts || 0), covered: newest, lastTs, at: Date.now() });
+      // When another file was saved in this run, or since the last try for this
+      // one, the folder works and it is this file: it has its tries. So has a
+      // file whose download did not end, but not one that was left out for it.
+      const itself = !!unsaved && unsaved.storage && ((retry && !retry.held && retry.tries > 0) || savedAt >= ((retry && retry.held) || sync.startedAt));
+      const held = !!unsaved && !tooLong && (nothingSaves() || !itself);
+      if (unsaved && !held) notYet = unsaved;
+      let again = held || dbFailed || linkGone || cut;
+      if (missedFrom && (again || chatIds)) { comeBackFor(t.id, missedFrom, held); gapsChanged = true; }
+      if (!again && (notYet || !sawFile)) {
+        const oldest = sawFile ? missedFrom : Math.min(fileFrom, missedFrom || fileFrom);
+        // One chat read on request says nothing about the tries of the regular runs.
+        again = chatIds ? true : keepForRetry(t.id, lastTs, oldest, { early: waiting, unwritten: !!(unsaved && unsaved.storage), newest: Math.max(...missedAt, oldest) });
+        if (again && notYet) sync.lastError = 'a file could not be downloaded yet: ' + describeError(notYet);
+        if (!again) {
+          const { seen } = retryChats.get(t.id), newer = missedAt.filter((ts) => ts > seen);
+          if (!sawFile || newer.length < missedAt.length) {
+            const lost = lostFiles.get(t.id);
+            lostFiles.set(t.id, { oldest: lost ? Math.min(lost.oldest, oldest) : oldest, at: Date.now() });
+            console.warn('[sync] a photo or file in a chat could not be downloaded after several tries - it is missing until a history import');
+          }
+          retryChats.delete(t.id);
+          if (newer.length) again = keepForRetry(t.id, lastTs, Math.min(...newer), { newest: Math.max(...newer) });
+          saveGaps();                                               // before the chat is ticked off: the app can be ended at any moment
+        }
         gapsChanged = true;
-        console.warn(`[sync] "${chat._wbName || t.id}" has more new messages than one catch-up reads - older ones are missing until a history import`);
+      } else if (!again && !missed && msgs.length && lostFiles.has(t.id) && readBackToFile(lostFiles.get(t.id).oldest, msgs, asked)) {
+        lostFiles.delete(t.id); gapsChanged = true;                 // it came after all, or WhatsApp no longer has it
+      }
+      // One chat read on request that did not get as far as the last tick-off:
+      // the rest of it is left to the next regular run.
+      if (chatIds && !reached) again = true;
+      if (!again && retryChats.delete(t.id)) gapsChanged = true;
+      if (again) {
+        // Not ticked off: asked for again at a later run. That one need not read
+        // the text saved now once more, so what lies further back is noted.
+        if (!chatIds && !dbFailed && !linkGone && !cut) {
+          if (!reached && !gap) { gapChats.set(t.id, { floor, covered: newest, lastTs: 0, at: Date.now() }); console.warn(TOO_FAR); }
+          const kept = retryChats.get(t.id);
+          if (kept) { kept.covered = Math.max(kept.covered || 0, newest); kept.lastTs = lastTs; }
+          gapsChanged = true;
+        }
+      } else if (!reached) {
+        gapChats.set(t.id, { floor: gap ? gap.floor : floor, covered: newest, lastTs, at: Date.now() });
+        gapsChanged = true;
+        console.warn(TOO_FAR);
       } else if (gap) { gap.covered = Math.max(gap.covered, newest); gap.lastTs = lastTs; gapsChanged = true; }
       else messages.noteSynced(t.id, upTo);
       sync.done++;
     }
     if (gapsChanged) saveGaps();
-    if (sync.lastError && sync.done) console.warn(`[sync] ${reason}: last problem — ${sync.lastError}`);
+    if (sync.lastError && sync.done) console.warn(`[sync] ${reason}: last problem — ${forLog(sync.lastError)}`);
     if (sync.newMessages || sync.newMedia) console.log(`[sync] ${reason}: ${sync.done} chats checked, ${sync.newMessages} messages and ${sync.newMedia} files that were missing`);
     else console.log(`[sync] ${reason}: ${sync.done} chats checked, nothing was missing`);
-    if (sync.gaps) console.warn(`[sync] ${sync.gaps} chat${sync.gaps === 1 ? ' has' : 's have'} older gaps - run Import history`);
+    if (sync.gaps) console.warn(`[sync] ${sync.gaps} chat${sync.gaps === 1 ? ' has' : 's have'} missing messages or files - run Import history`);
     return { ok: true, chats: sync.done, newMessages: sync.newMessages, newMedia: sync.newMedia, gaps: sync.gaps };
   } catch (e) {
     sync.lastError = describeError(e);
@@ -816,6 +1026,24 @@ async function downloadMediaByKey(key) {
   }, key);
 }
 
+// A write to the cloud drive that is cut off must not leave half a file under
+// the final name: the backup never replaces a file it finds there. So the
+// bytes go to a file of our own first, and get the final name only if no other
+// file has it.
+//
+// The media folder can be on such a drive too. There a file without a record is
+// this message's own, from an earlier try, so `replace` lets the new one take
+// its place - in one step, so a whole file is never exchanged for half of one.
+async function writeCloudFile(file, buf, { replace = false } = {}) {
+  const { PART, nameCopy } = require('./cloud-io');
+  const part = `${file}.${require('crypto').randomBytes(6).toString('hex')}${PART}`;
+  try {
+    await fs.promises.writeFile(part, buf, { flag: 'wx' });
+    const old = replace ? await fs.promises.lstat(file).catch(() => null) : null;
+    if (!await nameCopy(part, file, old)) throw new Error('Another file already uses this cloud name.');
+  } finally { await fs.promises.rm(part, { force: true }).catch(() => {}); }
+}
+
 // Shared by live capture AND history import. Returns the record, or null.
 // `live` is a message that has just arrived: WhatsApp always has that one, so
 // not finding it is not "nothing to fetch" but a sign that WhatsApp's
@@ -834,8 +1062,35 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
 
   const id = msgKey(msg);
   if (!id) { if (live) throw new Error('message has no readable id - WhatsApp internals may have changed'); return null; }
+  // Live capture and a catch-up can meet the same new message at one moment.
+  // The second waits, and saves it itself only if the first could not.
+  while (saving.has(id)) await saving.get(id);
   if (store.has(id)) return null;
+  const work = storeMedia(msg, chat, kind, id, live);
+  saving.set(id, work.then(() => {}, () => {}));
+  try {
+    const rec = await work;
+    if (rec) { savedAt = Date.now(); stuck.clear(); refused.delete(id); }
+    return rec;
+  } catch (e) {
+    if (e && e.storage) { stuck.add(id); refused.set(id, e); }
+    throw e;
+  } finally { saving.delete(id); }
+}
+const saving = new Map();        // message id -> settles when that save is over, however it ended
 
+// Catch-up and import do not wait for one file for ever. A save that runs out
+// of time still goes on, and what it brings in later is not lost sight of.
+async function saveInTime(msg, chat) {
+  const save = saveMediaMessage(msg, chat);
+  let late = false;
+  save.then((rec) => { if (rec && late) { try { require('./ai').noteNewMedia(rec); } catch (_) {} } }, () => {});
+  try { return await withTimeout(save, cfg.DOWNLOAD_TIMEOUT_MS, 'download'); }
+  catch (e) { late = true; if (tookTooLong(e)) stuck.add(msgKey(msg)); throw e; }
+}
+const tookTooLong = (e) => /^timeout/.test((e && e.message) || '');
+
+async function storeMedia(msg, chat, kind, id, live) {
   const media = await downloadMediaByKey(id);
   if (media && media.unavailable) throw new Error(media.unavailable);
   if (!media || !media.data) {
@@ -872,15 +1127,19 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
   let destination = cloudTarget || path.join(area === 'videos' ? cfg.LOCAL_VIDEO_DIR : area === 'files' ? cfg.FILES_DIR : cfg.IMAGES_DIR, filename);
   try {
     try {
-      if (cloudTarget) await require('./cloud-io').prepareParent(cfg.CLOUD_ROOT, destination);
-      else await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-      await fs.promises.writeFile(destination, buf, cloudTarget ? { flag: 'wx' } : undefined);
-      if (cloudTarget) { rec.cloud = true; rec.cloudFile = relative; }
+      if (cloudTarget) {
+        await require('./cloud-io').prepareParent(cfg.CLOUD_ROOT, destination);
+        await writeCloudFile(destination, buf);
+        rec.cloud = true; rec.cloudFile = relative;
+      } else {
+        await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+        await writeCloudFile(destination, buf, { replace: true });
+      }
     }
     catch (error) {
       if (!cloudTarget) throw error;
       destination = path.join(cfg.LOCAL_VIDEO_DIR, filename);
-      await fs.promises.mkdir(path.dirname(destination), { recursive: true }); await fs.promises.writeFile(destination, buf);
+      await fs.promises.mkdir(path.dirname(destination), { recursive: true }); await writeCloudFile(destination, buf, { replace: true });
     }
   } catch (e) {
     // Tagged so the health net can tell "the drive went away" from "WhatsApp
@@ -898,7 +1157,7 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
     try {
       const mirror = path.join(cfg.CLOUD_ROOT, relative);
       await require('./cloud-io').prepareParent(cfg.CLOUD_ROOT, mirror);
-      await fs.promises.writeFile(mirror, buf, { flag: 'wx' });
+      await writeCloudFile(mirror, buf);
       rec.cloudFile = relative;
     } catch (_) {}
   }
@@ -906,6 +1165,8 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
   // The index not taking the record (disk full, drive gone) is a storage
   // problem like the file write above, not a sign that WhatsApp changed.
   try { store.addRecord(rec); } catch (e) { e.storage = true; throw e; }
+  // The text was saved before its file: the conversation is shown the file now.
+  if (heldRow(id)) { try { messages.linkMedia(id, rec.kind, rec.serve, rec.id); } catch (_) {} }
   try { require('./backup').nudge(rec); } catch (_) {}
   return rec;
 }
@@ -936,9 +1197,9 @@ async function handleMessage(msg) {
     const rec = await saveMediaMessage(msg, chat, { live: true });
     if (rec) {
       noteCaptureOk();
-      console.log(`[capture] ${new Date(rec.ts).toLocaleString()}  ${rec.kind.toUpperCase()} ${rec.dir === 'out' ? '→sent' : '←recv'}  ${rec.chat}  (${(rec.size / 1024).toFixed(0)} KB)`);
+      console.log(`[capture] ${new Date(rec.ts).toLocaleString()}  ${rec.kind.toUpperCase()} ${rec.dir === 'out' ? '→sent' : '←recv'}  (${(rec.size / 1024).toFixed(0)} KB)  ${health.totalCaptured} since the app was started`);
       try { require('./ai').noteNewMedia(rec); } catch (_) {}
-    } else if (wanted) {
+    } else if (wanted && !store.has(msgKey(msg))) {
       health.silentMisses++;
       if (health.silentMisses >= SILENT_MISSES) {
         health.lastError = 'photos and files are arriving but none could be read - WhatsApp internals may have changed';
@@ -952,7 +1213,7 @@ async function handleMessage(msg) {
       // them. That is not "WhatsApp may have changed": it is a full disk or a
       // folder that is gone, and it is reported as exactly that.
       noteStorageFail(e);
-      console.error('[capture] could not save the file:', describeError(e), '- check the media folder or cloud drive.');
+      console.error('[capture] could not save the file:', forLog(e), '- check the media folder or cloud drive.');
     } else {
       noteCaptureFail(e);
       console.error('[capture] download failed:', describeError(e), `(${health.consecutiveFailures} in a row)`);
@@ -974,7 +1235,10 @@ async function handleMessage(msg) {
 // Edits and deletions after the fact. The archive keeps what was said; it only
 // notes that WhatsApp's copy changed.
 function handleEdit(msg, newBody) {
-  try { const id = msgKey(msg); if (id) messages.updateBody(id, newBody != null ? String(newBody) : (msg.body || '')); } catch (_) {}
+  try {
+    const id = msgKey(msg), raw = newBody != null ? String(newBody) : (msg.body || ''), body = cleanText(raw);
+    if (id && (body || !raw)) messages.updateBody(id, body);
+  } catch (_) {}
 }
 function handleRevoke(after, before) {
   try { const id = msgKey(before || after); if (id) messages.markRevoked(id); } catch (_) {}
@@ -1007,6 +1271,7 @@ async function readChatRows(c) {
 }
 async function listChatsTolerant(c) {
   const rows = await readChatRows(c);
+  const { Chat } = library();
   return rows.map((r) => new Chat(c, {
     id: { _serialized: r.id, user: r.user, server: r.server },
     formattedTitle: r.title || r.user || '',
@@ -1040,50 +1305,56 @@ async function runBackfill(limitPerChat) {
   const skipReasons = new Map();
   const noteSkip = (e) => {
     backfill.skipped++;
-    const k = describeError(e).slice(0, 120);
+    const k = forLog(e).slice(0, 120);
     skipReasons.set(k, (skipReasons.get(k) || 0) + 1);
   };
+  // The link went down or was replaced: whatever is left would only fail to
+  // download, and must not be ticked off as looked at.
+  const c = client;
+  let lost = false;
+  const linkGone = () => { if (c !== client || state.status !== 'ready') lost = true; return lost; };
   try {
     loadGaps();
-    const chats = await listChatsForImport(client);
+    const chats = await listChatsForImport(c);
     backfill.totalChats = chats.length;
     let gapsChanged = false;
     for (const chat of chats) {
-      if (backfillCancel || stopping) break;
-      const name = (chat && chat.name) || (chat && chat.id && chat.id.user) || '?';
+      if (backfillCancel || stopping || linkGone()) break;
       const chatId = chat && chat.id && chat.id._serialized;
       // A skipped chat is not read at all - no files, no text.
       let allowed = true;
       try { if (chat && !chat._wbName) chat._wbName = await chatDisplayName(chat, null); } catch (_) {}
       try { allowed = chatAllowed(null, chat); } catch (_) {}
-      if (!allowed) { if (chatId && gapChats.delete(chatId)) gapsChanged = true; backfill.doneChats++; continue; }
+      if (!allowed) { if (chatId && forgetGaps(chatId)) gapsChanged = true; backfill.doneChats++; continue; }
       let msgs = [];
       // Reading far back means asking WhatsApp for one screenful after another:
       // the time allowed grows with how much was asked for (30 s for the usual
       // few hundred, up to 15 minutes for a chat's whole history).
-      try { msgs = await withTimeout(chat.fetchMessages({ limit }), Math.max(30000, Math.min(15 * 60000, limit * 40)), 'fetch ' + name); }
-      catch (e) { noteSkip(e); console.warn(`[history] skip chat "${name}" (${describeError(e)})`); backfill.doneChats++; continue; }
+      try { msgs = await withTimeout(chat.fetchMessages({ limit }), Math.max(30000, Math.min(15 * 60000, limit * 40)), 'reading a chat'); }
+      catch (e) { noteSkip(e); console.warn(`[history] a chat was skipped (${forLog(e)})`); backfill.doneChats++; continue; }
       const wantConvo = captureConversations();
       const convoRows = [];
       let newest = 0;
       let storageFailed = false;
+      const ticked = tickedOffAt(chatId);
+      let missedFrom = 0;                                  // the oldest file that may still come
+      let failedNow = false;                               // a download that failed for the moment
       for (const msg of msgs) {
-        if (backfillCancel || stopping) break;
+        if (backfillCancel || stopping || linkGone()) break;
         const ts = msg.timestamp ? msg.timestamp * 1000 : 0;
         if (ts > newest) newest = ts;
         let mediaRec = null;
         try {
-          mediaRec = await withTimeout(saveMediaMessage(msg, chat), cfg.DOWNLOAD_TIMEOUT_MS, 'download');
+          mediaRec = await saveInTime(msg, chat);
           if (mediaRec) {
             backfill.saved++;
             noteStorageOk();
-            // The text was saved before its file: the conversation is shown the file now.
-            const key = mediaRec.id;
-            if (heldRow(key)) { try { messages.linkMedia(key, mediaRec.kind, mediaRec.serve, mediaRec.id); } catch (_) {} }
             try { require('./ai').noteNewMedia(mediaRec); } catch (_) {}
           }
         } catch (e) {
           if (e && e.storage) { storageFailed = true; noteStorageFail(e); }
+          else if (/^download failed|^timeout/.test((e && e.message) || '') && worthAnotherTry(e, ts)) failedNow = true;
+          if (e && (e.storage || worthAnotherTry(e, ts)) && ts > ticked && (!missedFrom || ts < missedFrom)) missedFrom = ts;
           noteSkip(e);
         }
         if (wantConvo && keepInTranscript(msg)) {
@@ -1098,14 +1369,27 @@ async function runBackfill(limitPerChat) {
         if (r.fatal) { dbFailed = true; backfill.error = 'The conversations could not be saved: ' + r.error; }
       }
       // Ticked off only when the whole read was looked at and kept: a stopped
-      // import, a folder that could not be written or a database that refused
-      // leaves the chat to be read again.
-      const finished = !backfillCancel && !stopping;
+      // import, a lost link, a folder that could not be written or a database
+      // that refused leaves the chat to be read again. A download that may
+      // still work leaves it to the next catch-up, which gives it a few tries.
+      const finished = !backfillCancel && !stopping && !linkGone();
+      if (chatId && missedFrom) { comeBackFor(chatId, missedFrom, storageFailed); gapsChanged = true; }
+      // As in a catch-up: a read that did not get as far as the last tick-off
+      // leaves the chat to the next one, which reads what lies between.
+      const upTo = chatId ? readUpTo(chatId, ticked) || since : 0;
+      if (chatId && finished && !dbFailed && (!upTo || readBackTo(upTo, msgs, limit)) && !endsTooSoon(chatId, msgs, limit, ticked)) {
+        const retry = retryChats.get(chatId);
+        if (!storageFailed && !missedFrom && (!retry || readBackToFile(retry.oldest, msgs, limit))) {
+          try { messages.noteSynced(chatId, newest); } catch (_) {}
+          if (retryChats.delete(chatId)) gapsChanged = true;
+        } else if (retry) { retry.covered = Math.max(retry.covered || 0, newest); gapsChanged = true; }
+      }
       if (chatId && finished && !storageFailed && !dbFailed) {
-        try { messages.noteSynced(chatId, newest); } catch (_) {}
-        // A history import that read back far enough closes a catch-up gap.
-        const gap = gapChats.get(chatId);
+        // A history import that read back far enough closes a catch-up gap, and
+        // has asked once more for a file that was given up.
+        const gap = gapChats.get(chatId), lost = lostFiles.get(chatId);
         if (gap && closesGap(gap, msgs, limit)) { gapChats.delete(chatId); gapsChanged = true; }
+        if (lost && !failedNow && readBackToFile(lost.oldest, msgs, limit)) { lostFiles.delete(chatId); gapsChanged = true; }
       }
       if (!finished) break;
       backfill.doneChats++;
@@ -1113,11 +1397,16 @@ async function runBackfill(limitPerChat) {
     }
     if (gapsChanged) saveGaps();
     if (backfillCancel) { backfill.cancelled = true; console.log(`[history] Import stopped after ${backfill.doneChats} of ${backfill.totalChats} chats.`); }
-    console.log(`[history] Import done. ${backfill.saved} new items from ${backfill.totalChats} chats (${backfill.skipped} skipped).`);
+    else if (lost) {
+      backfill.error = `The connection to WhatsApp was lost after ${backfill.doneChats} of ${backfill.totalChats} chats. What was saved is kept. Run the import again once WhatsApp is connected.`;
+      console.warn('[history] ' + backfill.error);
+    }
+    if (!lost) console.log(`[history] Import done. ${backfill.saved} new items from ${backfill.totalChats} chats (${backfill.skipped} skipped).`);
     for (const [reason, n] of [...skipReasons].sort((a, b) => b[1] - a[1]).slice(0, 5)) {
       console.log(`[history] skipped ${n} × ${reason}`);
     }
   } catch (e) {
+    linkGone();
     backfill.error = "Couldn't read your chat list — " + describeError(e);
     console.error('[history] import error:', describeError(e));
     logStack(e);
@@ -1127,8 +1416,9 @@ async function runBackfill(limitPerChat) {
   backfill.finishedAt = Date.now();
   if (!backfill.cancelled && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report(backfill.error ? 'issueImport' : 'import');
   // Kept in settings rather than memory: "last synced" is the first thing
-  // looked at after a restart, which is exactly when memory is empty.
-  try { settings.write({ lastImportAt: backfill.finishedAt }); } catch (_) {}
+  // looked at after a restart, which is exactly when memory is empty. An import
+  // that lost its link is not one: the automatic import stays due.
+  if (!lost) { try { settings.write({ lastImportAt: backfill.finishedAt }); } catch (_) {} }
   return backfill;
 }
 
@@ -1146,22 +1436,42 @@ function cancelBackfill() {
 // first-class support — sendMessage to status@broadcast — and returns null
 // (with a console warning) rather than throwing when it refuses a type, so
 // null is turned back into an error the caller can log and count.
+//
+// `notSent` on an error means WhatsApp was certainly never asked, so the same
+// post may be tried again. Any other error can come after the post went out:
+// the library still reads the sent message back before it answers.
+function neverAsked(e) {
+  const err = e && typeof e === 'object' ? e : new Error(String(e));
+  err.notSent = true;
+  return err;
+}
+// Puppeteer's words for a page that was already gone when the call was made.
+// "Target closed" and the like end a call that was running.
+const GONE_BEFORE_THE_CALL = /^Protocol error \([\w.]+\): Session closed\.|^Connection closed\.$|^Attempted to use detached Frame |^Execution context (was destroyed$|is not available in detached frame )/;
 async function sendStatus(content) {
-  if (!client) throw new Error('Not running');
-  if (state.status !== 'ready') throw new Error('Not linked — status ' + state.status);
-  const { MessageMedia } = require('whatsapp-web.js');
   let payload;
   const options = {};
-  if (content.type === 'text') {
-    payload = String(content.text || '').trim().slice(0, 700);
-    if (!payload) throw new Error('Empty status text');
-  } else {
-    payload = MessageMedia.fromFilePath(content.filePath);
-    if (content.caption) options.caption = String(content.caption).slice(0, 700);
-  }
+  try {
+    if (!client) throw new Error('Not running');
+    if (state.status !== 'ready') throw new Error('Not linked — status ' + state.status);
+    const { MessageMedia } = library();
+    if (content.type === 'text') {
+      payload = String(content.text || '').trim().slice(0, 700);
+      if (!payload) throw new Error('Empty status text');
+    } else {
+      payload = MessageMedia.fromFilePath(content.filePath);
+      if (content.caption) options.caption = String(content.caption).slice(0, 700);
+    }
+  } catch (e) { throw neverAsked(e); }
   const timeoutMs = content.type === 'video' ? 240000 : 90000;
-  const msg = await withTimeout(client.sendMessage('status@broadcast', payload, options), timeoutMs, 'status post');
-  if (!msg) throw new Error('WhatsApp refused this status type (see engine log)');
+  let msg;
+  try { msg = await withTimeout(client.sendMessage('status@broadcast', payload, options), timeoutMs, 'status post'); }
+  catch (e) { throw GONE_BEFORE_THE_CALL.test(String(e && e.message)) ? neverAsked(e) : e; }
+  if (!msg) {
+    // null: refused by the library itself. undefined: the page gave nothing back.
+    const e = new Error('WhatsApp refused this status type (see engine log)');
+    throw msg === null ? neverAsked(e) : e;
+  }
   return { id: msgKey(msg), ts: msg.timestamp ? msg.timestamp * 1000 : Date.now() };
 }
 
@@ -1188,6 +1498,7 @@ function browserUserAgent() {
 }
 
 function buildClient() {
+  const { Client, LocalAuth } = library();
   // Chromium's sandbox works out of the box on Windows — the --no-sandbox pair
   // this used to carry are Linux/CI habits, and running unsandboxed while
   // rendering media from strangers is exposure we don't need. WB_NO_SANDBOX is
@@ -1223,14 +1534,15 @@ function buildClient() {
     if (c !== client || stopping) return;
     clearTimeout(startWatchdog);
     setStatus('qr');
-    try { const url = await qrcode.toDataURL(qr, { margin: 1, width: 320 }); if (c === client) state.qrDataUrl = url; } catch (_) {}
+    watchBrowser(c);
+    try { const url = await require('qrcode').toDataURL(qr, { margin: 1, width: 320 }); if (c === client && state.status === 'qr') state.qrDataUrl = url; } catch (_) {}
     console.log(`\n[link] Scan required at http://localhost:${cfg.PORT}\n`);
   });
   // Accepted is not ready. On 2026-10-11 WhatsApp Web accepted the session and
   // synced, then the library hung hooking into its events and never said ready —
   // so the watchdog stays armed until ready, and a link stuck between the two is
   // restarted like one that never started.
-  c.on('authenticated', () => { if (c !== client || stopping) return; setStatus('authenticated'); state.qrDataUrl = null; watchStart(ACCEPTED_TO_READY_MS); });
+  c.on('authenticated', () => { if (c !== client || stopping) return; setStatus('authenticated'); state.qrDataUrl = null; watchBrowser(c); watchStart(ACCEPTED_TO_READY_MS); });
   c.on('ready', () => {
     if (c !== client || stopping) return;
     clearTimeout(startWatchdog); startAttempts = 0;
@@ -1243,7 +1555,7 @@ function buildClient() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
     try { const i = c.info; state.me = (i && (i.pushname || (i.wid && i.wid.user))) || 'linked'; } catch (_) { state.me = 'linked'; }
-    console.log(`[link] Ready. Linked as ${state.me}. Capturing images & videos now.`);
+    console.log('[link] Ready. Capturing images & videos now.');
     watchBrowser(c);
     startHeartbeat(c);
     // The address book first, so names resolve; then the chat list; then the
@@ -1323,9 +1635,10 @@ function watchBrowser(c) {
 }
 function linkLost(c, reason) {
   if (c !== client || stopping) return;
-  if (state.status !== 'ready' && state.status !== 'authenticated') return;
+  if (state.status !== 'ready' && state.status !== 'authenticated' && state.status !== 'qr') return;
   stopHeartbeat(c);
   setStatus('disconnected');
+  state.qrDataUrl = null;                                 // a code nobody can scan any more
   state.lastError = reason;
   console.error('[link] ' + reason + ' - starting it again');
   scheduleReconnect(c);
@@ -1337,14 +1650,22 @@ const HEARTBEAT_FAILS = 3;
 let heartbeatTimer = null;
 let heartbeatClient = null;
 let heartbeatFails = 0;
+let hooksSeen = false, hooksMissing = 0;
 function stopHeartbeat(c) {
   if (c && c !== heartbeatClient) return;
   clearTimeout(heartbeatTimer);
   heartbeatTimer = null; heartbeatClient = null; heartbeatFails = 0;
+  hooksSeen = false; hooksMissing = 0;
 }
 // One unanswered check is a busy page; three in a row is a dead one. What the
 // page says about its connection is only reported: WhatsApp Web finds its
 // own way back after a network drop, and restarting Chrome offline gains nothing.
+//
+// WhatsApp Web can also reload itself. The library then hooks into the new page,
+// and says nothing when that fails: the page is connected and answers, but no
+// message is handed over any more. window.WWebJS is what the library puts there
+// and checks itself, so a page that had it and is without it three checks in a
+// row is started again.
 function startHeartbeat(c) {
   stopHeartbeat();
   if (!c || typeof c.getState !== 'function') return;
@@ -1355,10 +1676,19 @@ function startHeartbeat(c) {
       if (c !== client || c !== heartbeatClient || stopping || state.status !== 'ready') return;
       try {
         const s = await withTimeout(c.getState(), HEARTBEAT_TIMEOUT_MS, 'state check');
+        // Only WhatsApp Web itself, once loaded, can miss them: not the page Chrome shows while the PC is offline.
+        const hooks = await withTimeout(c.pupPage.evaluate(() => typeof window.WWebJS !== 'undefined'
+          || (location.origin === 'https://web.whatsapp.com' && document.readyState === 'complete' ? false : null)), HEARTBEAT_TIMEOUT_MS, 'state check');
         heartbeatFails = 0;
         if ((s || null) !== phone.state) { phone.state = s || null; phone.since = Date.now(); }
+        if (hooks === true) hooksSeen = true;
+        hooksMissing = hooks === false && hooksSeen ? hooksMissing + 1 : 0;
+        if (hooksMissing >= HEARTBEAT_FAILS) {
+          linkLost(c, 'the WhatsApp page reloaded and no longer hands over messages');
+          return;
+        }
       } catch (e) {
-        heartbeatFails++;
+        heartbeatFails++; hooksMissing = 0;
         console.warn(`[link] the WhatsApp page did not answer (${heartbeatFails} in a row): ${describeError(e)}`);
         if (heartbeatFails >= HEARTBEAT_FAILS) { linkLost(c, 'the WhatsApp page stopped answering'); return; }
       }
@@ -1415,7 +1745,7 @@ function scheduleReconnect(c, { force = false } = {}) {
       reconnecting = false;
       setStatus('error');
       state.lastError = describeError(e);
-      console.error('[link] reconnect failed:', e.message);
+      console.error('[link] reconnect failed:', describeError(e));
       scheduleReconnect(c);
     }
   }, delay);
@@ -1450,19 +1780,22 @@ function watchStart(ms = START_WATCHDOG_MS) {
     // Stopped, started again meanwhile (Reconnect), or an Unlink is under way -
     // that one starts the fresh client itself, once the old session is gone.
     if (stopping || client || unlinking) return;
-    // Kept, so a Reconnect pressed while it waits starts one client, not two.
-    clearTimeout(restartTimer);
-    const wait = restartSoon ? 0 : Math.min(5 * 60000, 5000 * startAttempts);
-    restartSoon = false;
-    restartTimer = setTimeout(() => {
-      restartTimer = null;
-      if (client || stopping || unlinking) return;
-      startClient({ retry: true });
-    }, wait);
+    startAgainLater();
   }, ms);
   if (startWatchdog.unref) startWatchdog.unref();
 }
-let restartTimer = null;       // the watchdog's pending fresh start
+function startAgainLater() {
+  // Kept, so a Reconnect pressed while it waits starts one client, not two.
+  clearTimeout(restartTimer);
+  const wait = restartSoon ? 0 : Math.min(5 * 60000, 5000 * startAttempts);
+  restartSoon = false;
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    if (client || stopping || unlinking) return;
+    startClient({ retry: true });
+  }, wait);
+}
+let restartTimer = null;       // the pending fresh start
 let tearingDown = false;       // the watchdog is closing the stalled client
 let restartSoon = false;       // Reconnect was pressed while it did: start as soon as it is closed
 
@@ -1484,14 +1817,24 @@ function startClient({ retry = false } = {}) {
   }
   clearTimeout(restartTimer); restartTimer = null; restartSoon = false;
   setStatus('starting');
-  client = buildClient();
+  try { client = buildClient(); }
+  catch (e) {
+    client = null;
+    setStatus('error'); state.lastError = describeError(e); console.error('[link] could not be started:', describeError(e));
+    // The library could not be read (a virus scanner has the file open, say).
+    // There is no client for the watchdog to watch, so the next try is set here.
+    startAttempts++;
+    startAgainLater();
+    return null;
+  }
   watchStart();
   // A failed first start is retried the way a dropped link is, rather than
   // left as an error until someone restarts the app.
   const mine = client;
   client.initialize().catch((e) => {
     if (client !== mine || stopping) return;             // torn down by the watchdog; it is starting a fresh one
-    setStatus('error'); state.lastError = e.message; console.error('[link] initialize failed:', e.message); scheduleReconnect(mine);
+    // The library rejects with a plain string in places, which has no .message.
+    setStatus('error'); state.lastError = describeError(e); console.error('[link] initialize failed:', describeError(e)); scheduleReconnect(mine);
   });
   return client;
 }

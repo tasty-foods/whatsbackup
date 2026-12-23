@@ -56,7 +56,8 @@ function wrapNetworkError(e, label) {
   // Told outright that nothing is there. Distinct from a slow or flaky answer:
   // there is no point retrying this item against this provider, and the chain
   // should step past it instead. Most likely a local model that isn't running.
-  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(String(code))) {
+  // (A connection that was cut off half way is a lost connection, further down.)
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i.test(String(code))) {
     return new AiError(`Nothing is listening at ${label}. If this is a local AI, start it first.`, { kind: 'down' });
   }
   // Too slow, whoever noticed: our own timer, the SDK's own timeout, or the
@@ -67,6 +68,15 @@ function wrapNetworkError(e, label) {
     return new AiError(`${label} took too long to answer.`, { kind: 'timeout', retryable: true });
   }
   return new AiError(`Could not reach ${label}: ${(e && e.message) || code || 'unknown error'}`, { kind: 'network', retryable: true });
+}
+
+// Whether a provider answers at all, whatever it says. Only its address is
+// asked, without the key or anything of the owner's: it costs nothing.
+async function reachable(cfg) {
+  try {
+    await fetch(new URL(cfg.baseUrl || (cfg.provider === 'anthropic' ? 'https://api.anthropic.com' : '')).origin, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8000) });
+    return true;
+  } catch (_) { return false; }
 }
 
 // Turn a JSON Schema into an example of what an answer looks like. Each
@@ -461,7 +471,7 @@ async function transcribe(cfg, req) {
   const preset = PRESETS[cfg.provider] || PRESETS.custom;
   const lane = cfg.provider + '|' + cfg.audioModel;
   if (preset.api !== 'demo' && !preset.local && typeof limits.pace === 'function') await limits.pace(lane, preset.minIntervalMs || 0);
-  beforeSending(cfg);
+  await beforeSending(cfg, () => require('./presets').audioCapCostOf(cfg.provider, cfg.audioModel, req.seconds || 0));
   const started = Date.now();
   let out;
   try {
@@ -505,23 +515,33 @@ async function embedOpenAi(cfg, texts, { inputType, timeoutMs } = {}) {
   let payload;
   try { payload = JSON.parse(raw); } catch (_) { throw new AiError(`${label} returned something that isn't an API response.`, { kind: 'error' }); }
   const rows = Array.isArray(payload.data) ? payload.data.slice().sort((a, b) => (a.index || 0) - (b.index || 0)) : [];
-  if (rows.length !== texts.length) throw new AiError(`${label} returned ${rows.length} vectors for ${texts.length} texts.`, { kind: 'schema', retryable: true });
-  const usage = payload.usage || {};
-  return { vectors: rows.map((r) => Float32Array.from(r.embedding || [])), usage: { in: usage.prompt_tokens || usage.total_tokens || 0, out: 0 } };
+  const reported = payload.usage || {};
+  const usage = { in: reported.prompt_tokens || reported.total_tokens || 0, out: 0 };
+  if (rows.length !== texts.length) {
+    const wrong = new AiError(`${label} returned ${rows.length} vectors for ${texts.length} texts.`, { kind: 'schema', retryable: true });
+    throw usage.in ? answeredError(wrong, usage, res.headers, 'embed') : wrong;
+  }
+  return { vectors: rows.map((r) => Float32Array.from(r.embedding || [])), usage };
 }
 
 // cfg: { provider, embedModel, embedDims, embedInputType, apiKey, baseUrl }
 async function embed(cfg, texts, opts) {
   const preset = PRESETS[cfg.provider] || PRESETS.custom;
-  beforeSending(cfg);
+  await beforeSending(cfg, () => capCostOf(cfg.provider, cfg.embedModel, roughTokens(texts.join('')), 0));
   const started = Date.now();
   let out;
   try {
     if (preset.api === 'demo') out = await require('./demo').embed(cfg, texts);
     else if (preset.api === 'openai') out = await embedOpenAi({ ...preset, ...cfg, local: !!preset.local }, texts, opts);
     else throw new AiError(`${preset.label} does not make embeddings.`, { kind: 'model' });
-  } catch (e) { throw tagError(e, cfg.provider, cfg.embedModel, 'embed'); }
+  } catch (e) {
+    if (e.paidResponse) billed(cfg, e, bookEmbedding(cfg, { usage: e.usage }, started));
+    throw tagError(e, cfg.provider, cfg.embedModel, 'embed');
+  }
   noteDone(cfg.provider, cfg.embedModel, out);
+  return bookEmbedding(cfg, out, started);
+}
+function bookEmbedding(cfg, out, started) {
   out.ms = Date.now() - started;
   priced(cfg.provider, out, costOf(cfg.provider, cfg.embedModel, out.usage.in, 0), capCostOf(cfg.provider, cfg.embedModel, out.usage.in, 0));
   if (cfg.onUsage) cfg.onUsage(out);
@@ -554,8 +574,14 @@ function priced(provider, out, cost, costCap) {
 }
 // The caller's last word before a request goes out: the runner throws here
 // once the monthly cap is reached, so a job of many calls stops at the first
-// one over it instead of finishing on money that was not there.
-function beforeSending(cfg) { if (cfg && typeof cfg.beforeCall === 'function') cfg.beforeCall(); }
+// one over it instead of finishing on money that was not there. It is told
+// the most the request may cost, and may keep it back for a moment while
+// others are out (see clearToSend in index.js).
+async function beforeSending(cfg, most) {
+  if (!cfg || typeof cfg.beforeCall !== 'function') return;
+  await cfg.beforeCall(limits.onFreePlan(cfg.provider) ? 0 : most() || 0);
+}
+const roughTokens = (text) => Math.ceil(String(text || '').length / 3);
 function noteDone(provider, model, out) {
   if (out && out.headers) { try { limits.noteHeaders(provider, out.headers); } catch (_) {} delete out.headers; }
   try { limits.noteSuccess(provider, model); } catch (_) {}
@@ -570,6 +596,17 @@ function bookCompletion(cfg, out, started) {
   if (cfg.onUsage) cfg.onUsage(out);
   return out;
 }
+// The receipt of a reply that failed after it arrived, noted on its error.
+// Only money makes a reply "paid for, never ask again". A reply that
+// cost nothing (a free plan, a local model) keeps its own retry rule:
+// one malformed answer from a free model is not a permanent failure.
+function billed(cfg, e, spent) {
+  e.cost = spent.cost; e.costCap = spent.costCap; e.ms = spent.ms;
+  if (typeof cfg.onUsage === 'function' && ((spent.cost || 0) > 0 || (spent.costCap || 0) > 0)) {
+    e.usageCharged = true;
+    e.retryable = false;
+  }
+}
 // cfg: { provider, model, apiKey, baseUrl, jsonSchema }
 async function complete(cfg, req) {
   const preset = PRESETS[cfg.provider] || PRESETS.custom;
@@ -580,7 +617,7 @@ async function complete(cfg, req) {
   // rarely hit at all; told "too many", the gap widens by itself.
   const lane = cfg.provider + '|' + cfg.model;
   if (api !== 'demo' && !preset.local) await limits.pace(lane, preset.minIntervalMs || 0);
-  beforeSending(cfg);
+  await beforeSending(cfg, () => capCostOf(cfg.provider, cfg.model, roughTokens(req.system) + roughTokens(req.user) + (req.images || []).length * 2048, req.maxTokens || 1024));
   const started = Date.now();
   // `local` is a property of the provider, not of whatever the caller passed —
   // reading it off cfg let an overridden provider look remote and be handed a key.
@@ -591,15 +628,7 @@ async function complete(cfg, req) {
         : await completeOpenAi({ ...preset, ...cfg, local: !!preset.local }, req);
   } catch (e) {
     if (e.paidResponse && e.usage) {
-      const spent = bookCompletion(cfg, { usage: e.usage, headers: e.headers, transport: e.transport }, started);
-      e.cost = spent.cost; e.costCap = spent.costCap; e.ms = spent.ms;
-      // Only money makes a reply "paid for, never ask again". A reply that
-      // cost nothing (a free plan, a local model) keeps its own retry rule:
-      // one malformed answer from a free model is not a permanent failure.
-      if (typeof cfg.onUsage === 'function' && ((spent.cost || 0) > 0 || (spent.costCap || 0) > 0)) {
-        e.usageCharged = true;
-        e.retryable = false;
-      }
+      billed(cfg, e, bookCompletion(cfg, { usage: e.usage, headers: e.headers, transport: e.transport }, started));
     }
     if (e && e.kind === 'rate' && !(e.refusal && e.refusal.scope === 'day')) limits.slower(lane);
     throw tagError(e, cfg.provider, cfg.model, null);
@@ -612,4 +641,4 @@ async function complete(cfg, req) {
   return bookCompletion(cfg, out, started);
 }
 
-module.exports = { complete, transcribe, embed, AiError, parseJson };
+module.exports = { complete, transcribe, embed, reachable, AiError, parseJson };

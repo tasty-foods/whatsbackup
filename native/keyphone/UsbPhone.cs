@@ -14,7 +14,6 @@ namespace Keyphone
     internal sealed class UsbProgress
     {
         internal int Checked, Saved, Errors;
-        internal long Bytes;
         internal bool Accessible;
     }
 
@@ -96,10 +95,11 @@ namespace Keyphone
                         object size = child.ExtendedProperty("System.Size");
                         if (size == null || size is string) throw new InvalidDataException();
                         long length = Convert.ToInt64(size);
-                        if (await archive.SaveAsync(parts, length, t => Task.FromResult<Stream>(new PhoneStream(obj)), token))
+                        if (await archive.SaveAsync(parts, length, t => Task.FromResult<Stream>(new PhoneStream(obj)), token,
+                            // The shell reports dates in UTC, without marking them.
+                            () => child.ExtendedProperty("System.DateModified") is DateTime date ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : (DateTime?)null))
                             progress.Saved++;
                         progress.Checked++;
-                        progress.Bytes += length;
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception e)

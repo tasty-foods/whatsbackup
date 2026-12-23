@@ -33,4 +33,26 @@ function frameLabels(value, allowed) {
   if (!frames.length) throw new Error('The AI returned no descriptions at the supplied video timestamps. Retry this file.');
   return frames.sort((a, b) => a.seconds - b.seconds);
 }
-module.exports = { visualLabel, frameLabels };
+// For a pass over the whole library: one statement for all its labels, instead
+// of a new one for each, which was most of what such a pass cost.
+function labelReader(ai) {
+  let one = null;
+  try { one = ai.db().prepare('SELECT label_json FROM ai_labels WHERE kind = ? AND ref_id = ?'); } catch (_) {}
+  return (kind, id) => {
+    let row;
+    if (one) { try { row = one.get(kind, id); } catch (_) { one = null; } }    // the database was closed meanwhile
+    if (!one) return (ai.getLabel(kind, id) || {}).label || null;
+    try { return row ? JSON.parse(row.label_json) : null; } catch (_) { return null; }
+  };
+}
+// Awaited between the steps of a long pass: once `most` milliseconds were
+// spent, capture and the dashboard get their turn first.
+function breather(most = 15) {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < most) return;
+    await new Promise(r => setImmediate(r));
+    since = performance.now();
+  };
+}
+module.exports = { visualLabel, frameLabels, labelReader, breather };

@@ -630,6 +630,7 @@
         <div class="wz-actions">
           <button class="btn primary" id="st-consent-go" disabled>Open Status Studio</button>
         </div>
+        <p class="small warn-text hidden" id="st-consent-note" role="status"></p>
       </div>
     </section>
 
@@ -645,6 +646,7 @@
           <label class="row toggle"><input type="checkbox" id="st-paused" /><span class="switch"></span><span>Paused</span></label>
         </div>
       </div>
+      <p class="small warn-text hidden" id="st-note" role="status"></p>
 
       <div class="st-grid">
 
@@ -693,6 +695,7 @@
             <select id="ns-album" class="hidden" aria-label="Album to post from"></select>
             <button class="btn" id="ns-add">Add</button>
           </div>
+          <p class="small warn-text hidden" id="ns-note" role="status"></p>
           <p class="muted small" id="st-folder-line"></p>
         </section>
 
@@ -739,6 +742,18 @@
   </div>
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
+    <article>
+      <p class="release-version">Version 2.13.0</p>
+      <div><h2>Real photos or AI images, in one click</h2>
+        <ul>
+          <li>Search for a picture, then choose <b>Real photos</b> or <b>AI images</b> above the results. AI pictures from ChatGPT and Gemini are recognised, also when they were sent on in WhatsApp.</li>
+          <li>After your PC has been off, the app reads each WhatsApp chat back to where it stopped. Chats with missing messages or files are counted under <b>Import history</b>.</li>
+          <li>Earlier versions could skip messages without saying so. Run <b>Import history</b> once to fetch what WhatsApp still has.</li>
+          <li>The first search answers sooner, and the chat list reloads only when something changed.</li>
+          <li>A pCloud copy gets its real name only when it is complete. If your settings or the list of saved files are damaged, the app restores its own copy and tells you.</li>
+        </ul>
+      </div>
+    </article>
     <article>
       <p class="release-version">Version 2.12.0</p>
       <div><h2>Find your way back</h2>
@@ -900,7 +915,7 @@
   </div>
 
   <!-- ===== Quick play: one video at a time, swipe/scroll for the next ===== -->
-  <div id="reels" class="reels hidden" role="dialog" aria-modal="true" aria-label="Quick play">
+  <div id="reels" class="reels hidden" tabindex="-1" role="dialog" aria-modal="true" aria-label="Quick play">
     <div class="reels-bar">
       <button class="reels-btn" id="reels-back" title="Back to the gallery (Esc)">‹ Back</button>
       <span class="reels-count" id="reels-count"></span>

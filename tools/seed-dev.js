@@ -197,6 +197,19 @@ const text = (chatId, chat, ts, fromMe, body, author) => msgs.push({ id: mid(fro
   }
   text(family.id, family.name, t3 + 2 * DAY + H, false, 'Lovely! See you Sunday.');
 
+  // Two pictures AI made, and one of them sent on to the designer.
+  const tubs = { bg: '#f4f1ea', fg: '#0b4f6c', title: 'HERRING', sub: 'four tubs, studio light', shapes: '<rect x="640" y="90" width="230" height="180" rx="24" fill="#0b4f6c"/><rect x="900" y="330" width="230" height="260" rx="24" fill="#c1440e"/><rect x="560" y="600" width="420" height="120" rx="24" fill="#6b8f71"/>' };
+  let made = '';
+  for (const [i, source] of ['gemini', 'chatgpt'].entries()) {
+    const rec = await media({ chatId: source, chat: i ? 'Herring label' : 'Gemini', ts: now - (9 - i) * DAY, dir: 'in', kind: 'image', ext: 'jpg', mimetype: 'image/jpeg', caption: '',
+      make: (f) => picture(f, i ? { bg: '#143d59', title: 'DELUXE', sub: 'herring dip label' } : tubs) });
+    Object.assign(rec, { source, number: '', generated: true });
+    if (!i) made = path.join(MEDIA, 'images', rec.filename);
+    msgs.pop();                                  // it came from the maker, not from a chat
+  }
+  await media({ chatId: designer.id, chat: designer.name, ts: now - 7 * DAY, dir: 'out', kind: 'image', ext: 'jpg', mimetype: 'image/jpeg', caption: 'The herring picture',
+    make: async (f) => { const out = path.join(MEDIA, 'images', f); if (sharp) await sharp(made).resize(900).jpeg({ quality: 60 }).toFile(out); return fs.existsSync(out) ? fs.statSync(out).size : 0; } });
+
   // A chat whose name was never found.
   text(unknown.id, unknown.name, now - 5 * DAY, false, 'Hi, is the shop open on Monday?');
   text(unknown.id, unknown.name, now - 5 * DAY + H, true, 'Yes, from 9 to 18.');

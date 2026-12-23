@@ -123,15 +123,16 @@ window.ArchiveTools=(()=>{
 
   const exact=document.createElement('section');exact.className='archive-tool-card';exact.setAttribute('aria-label','Exact duplicate finder');exact.innerHTML='<div><b>Find identical copies, including documents.</b><p>Compare complete file contents. One original stays; selected extra copies go to Set aside first, where they can be restored.</p></div><div class="row wrap"><button class="btn primary" id="duplicates-scan">Find exact duplicates</button><button class="btn hidden" id="duplicates-stop">Stop scan</button></div><p id="duplicates-progress" role="status" class="muted small">No full-content scan has run yet.</p>';
   document.querySelector('#view-cleanup .cl-head').after(exact);
-  let wasScanning=false, lastFinish=0;
+  let wasScanning=false, lastFinish=0, lookedAt=0;
   $('duplicates-scan').onclick=async()=>{try{const r=await post('/api/cleanup/exact/scan');if(r.error)throw Error(r.error);await refreshDuplicates();}catch(e){toast(e.message);}};
   $('duplicates-stop').onclick=async()=>{try{await post('/api/cleanup/exact/stop');await refreshDuplicates();}catch(e){toast(e.message);}};
-  async function refreshDuplicates(){try{const s=await requestJson('/api/cleanup/exact');$('duplicates-scan').disabled=s.running;$('duplicates-stop').classList.toggle('hidden',!s.running);$('duplicates-progress').textContent=s.running?`Reading ${s.processed||0} of ${s.total||0} files…`:s.phase==='idle'?'Automatic scan pending. Start now to check sooner.':`Last scan: ${s.groups?.length||0} ${s.groups?.length===1?'group':'groups'} of identical files${s.cancelled?' · scan stopped':''}. Review extra copies below.`;if(!s.running && (wasScanning || (s.finishedAt && lastFinish!==s.finishedAt))){lastFinish=s.finishedAt;$('cl-refresh').click();}wasScanning=s.running;}catch(_) {}}
+  async function refreshDuplicates(){lookedAt=Date.now();try{const s=await requestJson('/api/cleanup/exact');$('duplicates-scan').disabled=s.running;$('duplicates-stop').classList.toggle('hidden',!s.running);$('duplicates-progress').textContent=s.running?`Reading ${s.processed||0} of ${s.total||0} files…`:s.phase==='idle'?'Automatic scan pending. Start now to check sooner.':`Last scan: ${s.groups?.length||0} ${s.groups?.length===1?'group':'groups'} of identical files${s.cancelled?' · scan stopped':''}. Review extra copies below.`;if(!s.running && (wasScanning || (s.finishedAt && lastFinish!==s.finishedAt))){lastFinish=s.finishedAt;$('cl-refresh').click();}wasScanning=s.running;}catch(_) {lookedAt=0;}}
   const loadCloudOptions=async()=>{try{const s=await requestJson('/api/settings');if (layout.value !== s.settings.cloudLayout) clearPlan(); layout.value = s.settings.cloudLayout || 'content'; updateControls();}catch(_) {}};
   const storagePane = document.querySelector('[data-pane="storage"]');
   function storageVisible() { return !$('settings').classList.contains('hidden') && !storagePane.classList.contains('hidden'); }
   $('open-settings').addEventListener('click', () => { if (storageVisible()) { loadCloudOptions(); refreshCloud(); } });
   document.querySelector('#settabs [data-t="storage"]').addEventListener('click', () => { loadCloudOptions(); refreshCloud(); });
-  pollWhenVisible(() => { if(currentView==='cleanup'||wasScanning)refreshDuplicates();if(storageVisible())refreshCloud(); }, 2500);
+  // The answer holds every group found: ask often only while a scan runs.
+  pollWhenVisible(() => { if(wasScanning||(currentView==='cleanup'&&Date.now()-lookedAt>=30000))refreshDuplicates();if(storageVisible())refreshCloud(); }, 2500);
   return {fileType};
 })();

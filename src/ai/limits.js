@@ -22,6 +22,8 @@ const crypto = require('crypto');
 
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// Why a vector model rests that its provider kept saying it does not know.
+const WITHDRAWN = 'this model is not offered any more';
 
 /* ---------------- reading a refusal ---------------- */
 
@@ -330,7 +332,7 @@ function create({ file = null } = {}) {
   const changes = () => version;
 
   load();
-  return { configure, rest, restOf, restingUntil, clear, clearWide, allRests, restAfter, noteSuccess, noteKey, noteFreePlan, onFreePlan, freePlans, noteHeaders, pace, slower, faster, intervalOf, reset, changes };
+  return { WITHDRAWN, configure, rest, restOf, restingUntil, clear, clearWide, allRests, restAfter, noteSuccess, noteKey, noteFreePlan, onFreePlan, freePlans, noteHeaders, pace, slower, faster, intervalOf, reset, changes };
 }
 
 // One shared instance: the runner, the provider client and the probe must agree
