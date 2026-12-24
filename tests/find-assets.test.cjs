@@ -105,6 +105,7 @@ test('ineligible records, markup, linked files, oversize uploads and cancelled w
   const bad = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   put('unsafe', bad);
   put('hidden', bytes); store.hide(['hidden']);
+  put('held', bytes, { importScreen: { action: 'review' } });
   put('sample', bytes, { sample: true });
   put('gone', bytes, { purged: true });
   put('other', bytes, { kind: 'document', docName: 'file.pdf' });
@@ -113,7 +114,7 @@ test('ineligible records, markup, linked files, oversize uploads and cancelled w
   const outside = path.join(home, 'outside.png');
   fs.writeFileSync(outside, bytes);
   fs.linkSync(outside, path.join(cfg.IMAGES_DIR, 'linked.png'));
-  for (const id of ['missing', 'unsafe', 'hidden', 'sample', 'gone', 'other', 'traversal', 'linked']) {
+  for (const id of ['missing', 'unsafe', 'hidden', 'held', 'sample', 'gone', 'other', 'traversal', 'linked']) {
     await assert.rejects(assets.extract(id), e => !!e.status && !e.message.includes(home));
     await assert.rejects(assets.preview(id), e => !!e.status && !e.message.includes(home));
   }

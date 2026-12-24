@@ -19,8 +19,9 @@ function fixture() {
     store: {
       health: () => ({ loadFailed: false }), catalogRevision: () => 'one',
       counts: () => ({ images: 3000, videos: 20, total: 3025 }),
-      everyRecord: () => [{ source: 'whatsapp' }, ...[{ id: 'one' }, { id: 'hidden' }, { purged: true }, { sample: true }].map(row => ({ source: 'googlephotos', ...row }))],
+      everyRecord: () => [{ source: 'whatsapp' }, ...[{ id: 'one' }, { id: 'hidden' }, { id: 'held' }, { purged: true }, { sample: true }].map(row => ({ source: 'googlephotos', ...row }))],
       isHidden: id => id === 'hidden',
+      isImportHeld: row => row.id === 'held',
     },
     google: { getState: () => ({ hasSavedSession: true, connectionVerified: false }), checkLink: async () => { calls.push('browser'); return true; } },
     picker: { getState: () => ({ linked: false }), checkLink: async () => { calls.push('picker'); return true; } },

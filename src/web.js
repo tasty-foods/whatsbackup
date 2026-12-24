@@ -127,6 +127,7 @@ const SETTING_SPEC = {
   cloudLayout: {type:'enum',values:['content','flat','source-date']},
   gmailEnabled:{type:'bool'},
   gmailHoldJunk:{type:'bool'},
+  importScreening:{type:'bool'},
   gmailQuery:{type:'path'},
   gmailSyncMinutes:{type:'int',min:0,max:10080},
   gmailMaxAttachmentMB:{type:'int',min:1,max:100},
@@ -1155,6 +1156,37 @@ function createApp() {
   app.use('/quarantine', express.static(cleanup.QUARANTINE_DIR, { index: false, dotfiles: 'ignore', setHeaders: mediaHeaders }));
   const ids = (req) => (req.body && Array.isArray(req.body.ids)) ? req.body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : [];
   app.post('/api/cleanup/quarantine', sameOrigin, async (req, res) => {try{res.json(await cleanup.quarantine(ids(req), req.body && req.body.reason));}catch(e){res.status(400).json({error:e.message});}});
+  app.get('/api/cleanup/skipped-imports',(req,res)=>{
+    try { res.json(require('./import-screen').history(req.query.offset)); }
+    catch (_) { res.status(503).json({error:'The skipped list could not be read. Please try again.'}); }
+  });
+  app.post('/api/cleanup/skip-imports',sameOrigin,(req,res)=>{
+    try {
+      const result = require('./import-screen').skipReviewed(ids(req));
+      res.status(result.ok?200:409).json(result);
+    } catch (_) { res.status(503).json({error:'The decision could not be saved. Please check again.'}); }
+  });
+  app.post('/api/cleanup/recover-import',sameOrigin,(req,res)=>{
+    try {
+      const id = typeof req.body?.id === 'string' && req.body.id.length < 300 ? req.body.id : '';
+      const screening = require('./import-screen');
+      const result = req.body?.cancel === true ? screening.cancelRetry(id) : screening.recover(id);
+      if (!result.ok) return res.status(409).json(result);
+      if (result.queued) {
+        // The receipt can only requeue its own connector. No caller-supplied
+        // account, URL, filename or directory is accepted here.
+        if (result.source==='gmail') {
+          const s=gmail.getState();
+          if (s.enabled && s.linked && !s.busy && !s.needsReconnect && !s.lastError)
+            gmail.sync({reason:'restore'}).catch(()=>{});
+        } else if (Object.hasOwn(drives.sources,result.source)) {
+          const drive=drives.get(result.source), s=drive.getState();
+          if (s.enabled && s.linked && !s.busy && !s.needsReconnect && !s.lastError) drive.start();
+        }
+      }
+      res.json(result);
+    } catch (_) { res.status(503).json({error:'Could not restore this import. Check the list and try again.'}); }
+  });
   app.post('/api/cleanup/keep-imports', sameOrigin, async (req, res) => {
     try {
       const result = await cleanup.keepImports(ids(req));

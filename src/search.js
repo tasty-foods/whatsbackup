@@ -130,6 +130,7 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all', so
   const ql = lc(q);
   const wordsOf = (s) => lc(s).split(' ').filter((w) => w.length >= 2 && (mode !== 'any' || !/^(the|and|for|with|from|that|this|what|when|where|which|will|did|does|was|were|are|how|who|why|can|could|should|would|about|you|your|have|has|had)$/.test(w)));
   const hidden = store.hiddenIds();
+  const excluded = (rec) => rec && (hidden.has(rec.id) || rec.sample || rec.purged || rec.hidden || store.isImportHeld?.(rec));
   const chatNames = new Map(messages.listChats().map((c) => [c.chatId, c.chatName]));
   const out = { query: raw, text: q, filters: { from: f.from || null, to: f.to || null, kind: f.kind || null, docType: f.docType || null, dir: f.dir || null, chat: f.chat || null },
     media: [], messages: [], chats: [], topics: [], contacts: [], semantic: false };
@@ -137,7 +138,7 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all', so
   // 1. media by their own fields and the AI's words
   const scored = new Map();              // id -> { rec, score, why }
   const bump = (rec, s, why) => {
-    if (!rec || hidden.has(rec.id) || rec.sample || !matchesFilters(rec, f)) return;
+    if (!rec || excluded(rec) || !matchesFilters(rec, f)) return;
     const cur = scored.get(rec.id) || { rec, score: 0, why: [] };
     cur.score += s; if (why && !cur.why.includes(why)) cur.why.push(why);
     scored.set(rec.id, cur);
@@ -198,11 +199,12 @@ async function searchAll(raw, { limit = 30, semanticCfg = null, mode = 'all', so
   if (ql) {
     // The date and the chat go into the query where the message store takes
     // them, so they apply before its row limit; they are checked again here.
-    const dated = { from: f.from || undefined, to: f.to || undefined };
+    const dated = { from: f.from || undefined, to: f.to || undefined, includeMediaId: true };
     const find = (extra) => {
       let rows = messages.search(q, 60, { mode, ...dated, ...extra });
       if (mode === 'all' && rows.length < 3 && wordsOf(ql).length > 1) rows = rows.concat(messages.search(q, 60, { mode: 'any', ...dated, ...extra }).filter((m) => !rows.some((r) => r.id === m.id)));
-      return rows.filter((m) => (!f.from || m.ts >= f.from) && (!f.to || m.ts < f.to));
+      return rows.filter((m) => (!f.from || m.ts >= f.from) && (!f.to || m.ts < f.to) &&
+        ![m.id, m.mediaId].some(id => id && (hidden.has(id) || excluded(store.get(id)))));
     };
     let rows = f.chat ? find({ chatLike: f.chat }).filter((m) => lc(m.chatName).includes(lc(f.chat))) : find({});
     if (softChat && f.chat && rows.length < 5) {

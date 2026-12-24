@@ -45,6 +45,7 @@ before(async () => {
   labels.putLabel({ kind: 'audio', refId: 'voice', contentHash: 'b', label: { transcript: 'Could you check the Avello logo?' } });
   add('skipped', { caption: 'Avello logo' });
   store.hide(['skipped']);
+  add('held', { caption: 'Avello logo', importScreen: { action: 'skip' } });
   add('purged', { purged: true, caption: 'Avello logo' });
   add('sample', { sample: true, caption: 'Avello logo' });
   add('one', { chat: 'Other', caption: 'Only text' });
@@ -53,6 +54,7 @@ before(async () => {
   rows.push(msg('sender', 'Here is the Avello logo', { ts: time - 1000 }),
     msg('photo-message', '', { mediaKind: 'document', mediaId: 'attachment' }),
     msg('hidden-message', 'Avello logo', { mediaId: 'skipped' }),
+    msg('held-message', 'Avello logo', { mediaId: 'held' }),
     msg('other-message', '', { chatId: 'other@c.us', mediaId: 'one' }),
     msg('secret', 'Avello logo', { mediaId: 'purged' }),
     msg('named-chat', 'Hello', { chatId: 'brand@c.us', chatName: 'Avello' }));
@@ -117,6 +119,22 @@ test('local lookup connects the right unlabelled attachment, with separate sourc
   assert.equal(r.coverage.checked, 0);
   assert.deepEqual(r.counts, { image: 2, audio: 1, message: 1, document: 1 });
   assert.equal(calls.length, 0);
+});
+
+test('stale vectors, labels and linked messages cannot return a screened file until Keep', async () => {
+  const { vectorHits } = require('../src/find/retrieve');
+  const legacy = require('../src/search');
+  const vectors = [{ kind: 'image', refId: 'held', score: 0.95 }];
+  labels.putLabel({ kind: 'image', refId: 'held', contentHash: 'held', label: { summary: 'Prismflower' } });
+  try {
+    assert.deepEqual(vectorHits(vectors, { kinds: [] }, {}), []);
+    assert.equal((await legacy.searchAll('Prismflower')).media.length, 0);
+    assert.ok(!(await legacy.searchAll('Avello')).messages.some(row => row.id === 'held-message'));
+    store.updateRecords([{ id: 'held', importKept: true }]);
+    assert.deepEqual(vectorHits(vectors, { kinds: [] }, {}).map(hit => hit.id), ['held']);
+    assert.deepEqual((await legacy.searchAll('Prismflower')).media.map(hit => hit.id), ['held']);
+    assert.ok((await legacy.searchAll('Avello')).messages.some(row => row.id === 'held-message'));
+  } finally { store.updateRecords([{ id: 'held', importKept: false }]); }
 });
 
 test('a visual check examines resized previews, promotes the verified file and bounds the crop', async () => {

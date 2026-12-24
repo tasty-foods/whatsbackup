@@ -13,6 +13,7 @@ const none = (rec, label) => assert.equal(classifyImport(rec, label)?.reason, un
 
 test('all import review groups are optional and explain the source of evidence', () => {
   const examples = [
+    ['uncertain', { ...image, importScreen: { action:'review', evidence:'ai', reason:'Could be a newsletter.' } }, null, 'ai'],
     ['held', { ...image, gmailAsset: { ...signature, held: true } }, null, 'metadata'],
     ['logo', { ...image, gmailAsset: signature }, null, 'metadata'],
     ['newsletter', { ...doc, source: 'googledrive' }, { text_excerpt: 'Weekly newsletter. Unsubscribe here.' }, 'text'],
@@ -22,9 +23,10 @@ test('all import review groups are optional and explain the source of evidence',
   ];
   assert.deepEqual(examples.map(([reason]) => 'import-' + reason), Object.keys(REASONS));
   for (const [reason, rec, label, evidence] of examples) {
-    const tip = classifyImport(rec, label, reason === 'held');
+    const held = ['held', 'uncertain'].includes(reason);
+    const tip = classifyImport(rec, label, held);
     assert.equal(tip.reason, 'import-' + reason);
-    assert.equal(tip.extra.held, reason === 'held');
+    assert.equal(tip.extra.held, held);
     assert.equal(tip.extra.evidence, evidence);
     assert.ok(tip.extra.why.length);
     assert.equal(tip.extra.originalFilename, rec.originalFilename || rec.filename);

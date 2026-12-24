@@ -52,12 +52,13 @@ function fixture(t, options = {}) {
   const dependencies = { settings: { read: () => prefs }, cfg, paths: { DATA_DIR: data },
     store: { listRecords: () => records.filter(record => !hidden.has(record.id)), get: id => records.find(record => record.id === id), has: id => records.some(record => record.id === id), hiddenIds: () => hidden, addRecord: record => { if (records.some(existing => existing.id === record.id)) return false; records.push(record); return true; } },
     history: { read: () => summaries.at(-1) || null, write: (_source, run) => summaries.push(JSON.parse(JSON.stringify(run))) }, fetchImpl,
-    noteNewMedia: record => options.onSave?.(record, api), nudgeBackup: () => {}, };
+    screen: options.screen, noteNewMedia: record => options.onSave?.(record, api), nudgeBackup: record => options.onBackup?.(record) };
   api = createConnector(dependencies);
   const vault = { load: async () => credentials, save: async value => { if (options.vaultFailure) throw Error('Secure storage failed'); credentials = JSON.parse(JSON.stringify(value)); secureWrites.push(credentials); }, clear: async () => { credentials = null; } };
   api.setVault(vault);
   t.after(async () => {
     await api.shutdown();
+    options.screen?.close?.();
     assert.equal(path.dirname(root), path.resolve(os.tmpdir())); assert.ok(path.basename(root).startsWith('whatsbackup-gmail-'));
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -129,6 +130,191 @@ test('Gmail imports attachment IDs, inline data and paginated photos/videos/docu
   assert.ok(!fs.existsSync(path.join(f.data, 'gmail-checkpoint.json')));
   assert.ok(f.requests.filter(request => request.url.origin === 'https://gmail.googleapis.com').every(request => request.init.method === 'GET'));
   assert.doesNotMatch(fs.readFileSync(path.join(f.data, 'gmail-attachments.ndjson'), 'utf8'), /unit-test-access-token|unit-test-refresh-token/);
+});
+
+test('Gmail pre-download skips use the real ledger and targeted restore preserves siblings, pending mail and schedule', async t => {
+  const account = 'owner@example.test', id = recordId(account, 'm1', 'a'), screen = {};
+  const pixel = { ...part('a', 'pixel.png', 'tracker', 'image/png', true), headers: [{ name: 'Content-Disposition', value: 'inline' }] };
+  const email = message('m1', [pixel, part('b', 'invoice.pdf', 'invoice'), { mimeType: 'text/plain', body: { data: bytes('private message body') } }]);
+  email.payload.headers.push({ name: 'List-Unsubscribe', value: '<https://example.test/private-unsubscribe>' });
+  const saved = [], backed = [], scanned = [], inspected = [], completed = [];
+  const f = fixture(t, { screen, settings: { importScreening: true }, messages: { m1: email },
+    bodies: { 'att-a': { size: 7, data: bytes('tracker') } }, onSave: r => saved.push(r.id), onBackup: r => backed.push(r.id) });
+  const { store, settings } = f.dependencies;
+  Object.assign(store, { everyRecord: () => f.records, heldImports: () => [], isHidden: key => f.hidden.has(key) });
+  const real = require('../src/import-screen').createScreen({ settings, store, dataDir: f.data, labels: () => () => null });
+  Object.assign(screen, real, {
+    before(c) { scanned.push(c); return real.before(c); },
+    inspect(c) { inspected.push(c.id); return real.inspect(c); },
+    restored(key) { completed.push(f.journal().some(r => r.id === key)); real.restored(key); },
+  });
+  const first = await f.api.sync();
+  assert.equal(first.failed, 0); assert.equal(first.saved, 1); assert.equal(first.autoSkipped, 1);
+  assert.equal(first.held, 0); assert.equal(first.review, 0);
+  assert.equal(f.requests.some(r => r.url.pathname.includes('/attachments/')), false);
+  assert.deepEqual(f.journal().map(r => r.id), [recordId(account, 'm1', 'b')]);
+  assert.deepEqual(inspected, [f.records[0].id]); assert.equal(f.records.length, 1);
+  assert.equal(scanned[0].id, id); assert.equal(scanned[0].source, 'gmail'); assert.equal(scanned[0].partId, 'a');
+  assert.equal(scanned[0].bulk, true); assert.equal(scanned[0].inline, true); assert.ok(scanned[0].signal instanceof AbortSignal);
+  assert.equal(scanned[0].subject, 'Project attachment'); assert.match(scanned[0].sender, /supplier@example\.test/);
+  assert.doesNotMatch(JSON.stringify(scanned), /private|attachmentId|body|payload|data|file"/);
+  assert.equal(real.history().beforeDownload, 1); assert.equal(real.history().items[0].id, id);
+  await f.api.sync();
+  assert.deepEqual(reads(f), ['m1']);
+  const checkpoint = path.join(f.data, 'gmail-checkpoint.json');
+  const pending = JSON.stringify({ account, query:'has:attachment', pending: [], pageToken: 'older', atEnd: true });
+  fs.writeFileSync(checkpoint, pending);
+  const lastScan = f.api.status().lastScanAt, start = f.requests.length;
+  assert.equal(real.recover(id).queued, true);
+  assert.deepEqual(real.retries('gmail', 'another@example.test'), []);
+  const retry = await f.api.sync({ reason: 'restore' });
+  assert.equal(retry.failed, 0); assert.equal(retry.complete, true); assert.equal(retry.restored, 1);
+  assert.equal(f.api.status().lastScanAt, lastScan); assert.equal(fs.readFileSync(checkpoint, 'utf8'), pending);
+  assert.deepEqual(f.requests.slice(start).map(r => r.url.pathname.split('/').at(-1)), ['profile', 'm1', 'att-a']);
+  assert.equal(f.records[1].id, id); assert.equal(f.records[1].importKept, true);
+  assert.equal(real.history().total, 0); assert.deepEqual(completed, [true]);
+  assert.deepEqual(saved, [f.records[0].id, id]); assert.deepEqual(backed, saved);
+  assert.deepEqual(inspected, [f.records[0].id]);
+  const entries = fs.readFileSync(path.join(f.data,'gmail-read.ndjson'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(entries.at(-1).records, saved);
+  fs.unlinkSync(checkpoint);
+  await f.api.sync(); assert.deepEqual(reads(f), ['m1', 'm1']);
+});
+
+test('Gmail honors a cancelled restore during the message or attachment fetch and rejects cancellation once saving', async t => {
+  const account = 'owner@example.test', id = recordId(account, 'm1', 'p'), screen = {};
+  const pixel = { ...part('p', 'pixel.png', 'tracker', 'image/png', true), headers: [{ name: 'Content-Disposition', value: 'inline' }] };
+  const indexed = [], backed = [], cancellations = [];
+  let cancelAt;
+  const f = fixture(t, {
+    screen, settings: { importScreening: true }, messages: { m1: message('m1', [pixel]) },
+    bodies: { 'att-p': { size: 7, data: bytes('tracker') } },
+    onSave: r => indexed.push(r.id), onBackup: r => backed.push(r.id),
+    intercept(url) {
+      if (cancelAt && url.pathname.endsWith(cancelAt)) cancellations.push(screen.cancelRetry(id).ok);
+    },
+  });
+  const { store, settings } = f.dependencies;
+  Object.assign(store, { everyRecord: () => f.records, heldImports: () => [], isHidden: key => f.hidden.has(key) });
+  const real = require('../src/import-screen').createScreen({ settings, store, dataDir: f.data, labels: () => () => null });
+  Object.assign(screen, real, {
+    apply(rec, decision) {
+      cancellations.push(real.cancelRetry(id).ok);
+      return real.apply(rec, decision);
+    },
+  });
+  assert.equal((await f.api.sync()).autoSkipped, 1);
+  for (cancelAt of ['/messages/m1', '/attachments/att-p']) {
+    assert.equal(screen.recover(id).queued, true);
+    const run = await f.api.sync({ reason: 'restore' });
+    assert.equal(run.failed, 0); assert.equal(run.restored, 0); assert.equal(run.saved, 0);
+    assert.equal(f.records.length, 0);
+    assert.deepEqual(indexed, []); assert.deepEqual(backed, []);
+    assert.deepEqual(screen.retries('gmail', account), []);
+    assert.equal(screen.history().beforeDownload, 1);
+    assert.ok(!fs.existsSync(path.join(f.data, 'gmail-attachments.ndjson')));
+    assert.deepEqual(fs.existsSync(f.cfg.IMAGES_DIR) ? fs.readdirSync(f.cfg.IMAGES_DIR) : [], []);
+  }
+  assert.deepEqual(cancellations, [true, true]);
+  assert.equal(f.requests.filter(r => r.url.pathname.includes('/attachments/')).length, 1);
+  cancelAt = null;
+  assert.equal(screen.recover(id).queued, true);
+  const final = await f.api.sync({ reason: 'restore' });
+  assert.equal(final.restored, 1); assert.equal(final.saved, 1);
+  assert.deepEqual(cancellations, [true, true, false]);
+  assert.equal(screen.history().total, 0);
+  assert.deepEqual(indexed, [id]); assert.deepEqual(backed, [id]);
+  assert.equal(f.records[0].importKept, true);
+});
+
+test('Gmail inspects only distinct staged files before commit and keeps held imports out of AI and backup', async t => {
+  const pixel = await require('sharp')({ create: { width: 1, height: 1, channels: 3, background: '#123456' } }).png().toBuffer();
+  const examined = [], applied = [], indexed = [], backed = [];
+  const email = message('m1', [
+    { ...part('p', 'tiny.png', pixel, 'image/png'), headers: [{ name:'Content-Disposition', value:'inline' }] },
+    part('r','flyer.pdf','flyer'), part('k','contract.pdf','contract'), part('dup','extra.pdf','flyer'),
+  ]);
+  email.payload.headers.push({ name: 'Precedence', value: 'Bulk' });
+  const f = fixture(t, { messages: { m1: email }, onSave: r => indexed.push(r.id), onBackup: r => backed.push(r.id),
+    screen: {
+      async inspect(c) {
+        const content = fs.readFileSync(c.file);
+        examined.push({ id: c.partId, signal: c.signal instanceof AbortSignal, bulk: c.bulk, length: content.length === c.size,
+          verified: c.hash === crypto.createHash('sha256').update(content).digest('hex'),
+          staged: c.file.endsWith('.gmail-part') && !fs.existsSync(c.file.replace(/\.[\da-f]+\.gmail-part$/, '')), reason: c.asset?.reason });
+        return { action: ({ p: 'skip', r: 'review', k: 'keep' })[c.partId] };
+      },
+      async apply(rec, decision) {
+        applied.push([rec.gmailPartId, f.records.includes(rec)]);
+        rec.importScreen = decision;
+        return decision.action !== 'keep';
+      },
+    } });
+  const run = await f.api.sync();
+  assert.equal(run.failed, 0); assert.equal(run.saved, 3); assert.equal(run.duplicates, 1);
+  assert.equal(run.held, 2); assert.equal(run.review, 1); assert.equal(run.autoSkipped, 1);
+  assert.deepEqual(examined.map(r => r.id), ['p', 'r', 'k']); assert.equal(examined[0].reason, 'pixel');
+  assert.ok(examined.every(r => r.staged && r.verified && r.length && r.bulk && r.signal));
+  assert.deepEqual(applied, [['p',false],['r',false],['k',false]]);
+  assert.deepEqual(indexed, [f.records[2].id]); assert.deepEqual(backed, indexed);
+  assert.deepEqual(f.records.map(r => r.importScreen.action), ['skip', 'review', 'keep']);
+  assert.equal(f.records[0].gmailAsset.held, false);
+  assert.equal(f.journal().length, 4);
+  assert.deepEqual(fs.readFileSync(path.join(f.cfg.IMAGES_DIR, f.records[0].filename)), pixel);
+});
+
+test('Gmail normal sync retries missing restores, releases an existing held match once and honors hidden files', async t => {
+  const id = recordId('owner@example.test', 'm2', 'restore'), req = { id, messageId:'m2' };
+  let retries = [], missing = false, cancel = false, released = 0, completed = 0;
+  const f = fixture(t, {
+    messages: {
+      m1: message('m1', [part('first','original.png','logo','image/png')]),
+      m2: message('m2', [part('restore','logo.png','logo','image/png',true)]),
+    },
+    bodies: { 'att-restore': { size: 4, data: bytes('logo') } },
+    intercept(url) {
+      if (!url.pathname.endsWith('/messages/m2')) return;
+      if (missing) return json({},404);
+      if (cancel) retries = [];
+    },
+    screen: {
+      before: c => c.id !== id ? null : { action: retries.length ? 'keep' : 'skip' },
+      inspect: () => ({ action:'review' }), apply(rec,d) { rec.importScreen=d; return true; },
+      retries: () => retries, claimRetry: key => retries.some(r => r.id === key) ? () => {} : null,
+      restored(key) { if (key === id) completed++; retries=[]; },
+      release(rec) { released++; rec.importKept=true; return true; },
+    },
+  });
+  f.dependencies.store.isImportHeld = rec => !rec.importKept && !!rec.importScreen;
+  const first = await f.api.sync(); assert.equal(first.autoSkipped,1); assert.equal(first.held,1);
+  retries = [req]; missing = true;
+  const failed = await f.api.sync({ reason:'restore' });
+  assert.equal(failed.failed,1); assert.equal(failed.restored,0); assert.equal(completed,0);
+  missing = false;
+  const restored = await f.api.sync();
+  assert.equal(restored.duplicates,1); assert.equal(restored.restored,1); assert.equal(restored.saved,0);
+  assert.equal(completed,1); assert.equal(released,1); assert.equal(f.records.length,1); assert.ok(f.records[0].importKept);
+  // A crash between writing the journal and acknowledging the ledger must
+  // not trigger another download or alter an existing keep decision.
+  retries = [req]; cancel = true;
+  const cancelled = await f.api.sync({ reason: 'restore' });
+  assert.equal(cancelled.failed,0); assert.equal(cancelled.restored,0);
+  assert.equal(completed,1); assert.equal(released,1);
+  cancel = false;
+  retries = [req]; await f.api.sync({ reason: 'restore' });
+  assert.equal(completed,2); assert.equal(released,1);
+  retries = [req]; f.hidden.add(f.records[0].id);
+  assert.equal((await f.api.sync({ reason:'restore' })).restored,0);
+  assert.equal(completed,2); assert.equal(released,1);
+  assert.equal(f.requests.filter(r => r.url.pathname.includes('/attachments/')).length,1);
+});
+
+test('Gmail cancellation during screening removes staging bytes and leaves the message pending', async t => {
+  const f = fixture(t, { screen: { inspect: async () => { f.api.stop(); return { action:'keep' }; } } });
+  const stopped = await f.api.sync();
+  assert.equal(stopped.cancelled, true); assert.equal(stopped.saved, 0);
+  assert.deepEqual(fs.readdirSync(f.cfg.FILES_DIR), []); assert.equal(f.records.length,0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.data, 'gmail-checkpoint.json'), 'utf8')).pending, ['m1']);
 });
 
 test('bounded Gmail runs persist pending messages and page tokens across connector restarts', async t => {

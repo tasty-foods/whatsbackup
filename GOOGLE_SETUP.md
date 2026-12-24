@@ -34,7 +34,23 @@ verified duplicates and retain their message provenance.
 
 ### Review imports
 
-Open **Clean up → Review imports** to check new Gmail decorations, old signatures,
+Turn on **Clean up → Review imports → Check before importing** for automatic screening.
+The first pass learns from recurring Gmail graphics on this PC. Some small inline
+trackers and recognized signature graphics can be skipped before fetching their bytes.
+When an email already includes the image, those bytes arrive with the message.
+Other new files need a temporary copy for deduplication and inspection.
+
+Automatic image analysis can send a resized preview to your provider under the existing
+AI settings and monthly cap, including for a file that later gets skipped. Supported
+document checks run locally. When AI is unavailable the app uses local evidence.
+It keeps routine files, skips obvious junk and holds uncertain candidates for review.
+Files you select explicitly with Picker bypass screening.
+
+**Skipped imports** lets you keep a staged copy or queue the original from its source.
+The source must still be connected and have the same item. Skipped and pending files
+stay out of the Library and its cloud backup. Turning off screening keeps prior decisions.
+
+With screening off, use **Clean up → Review imports** to check new Gmail decorations, old signatures,
 newsletters, flyers and offers. Tiny tracking images and obvious inline logos
 can be held locally before cloud backup and AI analysis. Turn this off in the
 same view. Older files remain in the Library until you choose **Set aside**.

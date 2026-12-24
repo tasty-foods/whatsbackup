@@ -625,6 +625,14 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .cl-import-heading { justify-content:space-between; }
 .cl-import-heading h3,.cl-import-heading .toggle { margin:0; }
 #cl-hold-status { margin:6px 0 14px; }
+#cl-legacy-hold { margin:10px 0 0; }
+#cl-skipped { margin-top:12px; }
+#cl-skipped summary { cursor:pointer; padding:7px 0; font-weight:600; }
+#cl-skipped-count { color:var(--muted); font-weight:400; }
+#cl-skipped-list { max-height:40vh; overflow:auto; margin-bottom:8px; scrollbar-gutter:stable; }
+#cl-skipped-list .cl-import-row, #cl-skipped-list .cl-import-info { cursor:default; }
+#cl-legacy-hold[hidden], #cl-skipped[hidden], #cl-skip-back[hidden], #cl-skip-next[hidden] { display:none; }
+#cl-preview-body pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; max-height:48vh; overflow:auto; }
 #cl-import-total { margin-inline-end:auto; }
 #cl-import-filter { width:auto; max-width:100%; flex:1 1 230px; }
 #cl-import-list { margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); column-gap:24px; max-height:clamp(230px,43vh,520px); overflow-y:auto; scrollbar-gutter:stable; }

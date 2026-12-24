@@ -30,6 +30,36 @@ function freshHome({ on = true, cloud = true } = {}) {
 const age = (file, hours) => { const t = new Date(Date.now() - hours * 3600 * 1000); fs.utimesSync(file, t, t); };
 const msg = (i) => ({ id: 'm' + i, chatId: 'c1@c.us', chatName: 'Supplier', ts: 1000 + i, fromMe: false, body: 'message number ' + i + ' ' + 'x'.repeat(200) });
 
+test('held and skipped imports stay out of cloud index staging, including their private details', async t => {
+  const h = freshHome();
+  t.after(h.done);
+  const local = path.join(h.root, 'data', 'index.ndjson'), remote = path.join(h.dir, 'index.ndjson');
+  const rows = [
+    { id: 'legacy', source: 'gmail', kind: 'image', gmailAsset: { held: true }, sender: 'Private sender' },
+    { id: 'review', source: 'gmail', importScreen: { action: 'review' }, caption: 'Private message' },
+    { id: 'kept', source: 'gmail', importScreen: { action: 'review' }, importKept: true, caption: 'Saved message' },
+    { id: 'skip', source: 'pcloud', importScreen: { action: 'skip' }, filename: 'Private file' },
+  ];
+  const original = rows.map(r => JSON.stringify(r)).join('\r\n');
+  fs.writeFileSync(local, original);
+  const copy = fs.promises.copyFile;
+  let staged;
+  fs.promises.copyFile = async (from, to) => {
+    if (to === remote + '.whatsbackup-part') staged = fs.readFileSync(from, 'utf8');
+    return copy(from, to);
+  };
+  try { assert.equal((await h.backup.run()).ok, true); }
+  finally { fs.promises.copyFile = copy; }
+  assert.deepEqual(JSON.parse(staged), rows[2]);
+  assert.equal(fs.readFileSync(remote, 'utf8'), staged);
+  assert.equal(fs.readFileSync(local, 'utf8'), original);
+  fs.writeFileSync(local, '{"caption":"Private message"');
+  const failed = await h.backup.run({ force: true });
+  assert.equal(failed.ok, false);
+  assert.doesNotMatch(failed.error, /Private message/);
+  assert.equal(fs.readFileSync(remote, 'utf8'), staged);
+});
+
 test('the cloud copy holds every message and the index, and yesterday\'s copy is kept', async () => {
   const h = freshHome();
   h.messages.addMany([msg(1), msg(2), msg(3)]);

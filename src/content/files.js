@@ -139,4 +139,10 @@ async function documentPreview(rec, compact) {
   }
   return pending.get(key);
 }
-module.exports = { extract, thumbnail, documentPreview, pathsFor, thumbnailPath, dropThumbnails };
+// Only called internally with a staged file. The original basename tells the
+// worker its format, never its location. Do not render scans or contact AI.
+function screenDocument(file, name, mimetype) {
+  return indexing({ kind:'document', filename:path.basename(name), mimetype,
+    paths:[file], pages:6, ocrPages:0 });
+}
+module.exports = { extract, thumbnail, documentPreview, pathsFor, thumbnailPath, dropThumbnails, screenDocument };

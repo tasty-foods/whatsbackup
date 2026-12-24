@@ -23,7 +23,7 @@ const cancelled = () => error(499, 'Picture search cancelled.');
 function check(signal) { if (signal?.aborted) throw cancelled(); }
 
 function canPreview(rec) {
-  if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id)) return false;
+  if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id) || store.isImportHeld?.(rec)) return false;
   if (typeof rec.filename !== 'string' || !rec.filename || /[\\/:\0]|[. ]$/.test(rec.filename)) return false;
   if (rec.kind !== 'image' && rec.kind !== 'sticker' && !(rec.kind === 'document' && formats.of(rec) === 'image')) return false;
   return formats.extension(rec) !== 'svg';

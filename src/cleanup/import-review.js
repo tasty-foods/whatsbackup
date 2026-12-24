@@ -4,6 +4,7 @@
 // here opens a file, schedules analysis, changes a record or contacts a model.
 const group = (label, detail) => ({ label, detail, sure: 'optional', review: true });
 const REASONS = {
+  'import-uncertain': group('Needs your decision', 'These files are waiting outside the Library. Keep the ones you want or skip them.'),
   'import-held': group('Gmail images awaiting review', 'These images are saved outside the main Library view. Keep any you want to include.'),
   'import-logo': group('Logos and email signatures', 'Small graphics often accompany emails. Check for artwork you want to keep.'),
   'import-newsletter': group('Newsletters', 'Look through these mailings for editions worth keeping.'),
@@ -50,6 +51,12 @@ const shield = { protected: true };
 
 function classifyImport(rec, label, held = false) {
   if (excluded(rec)) return shield;
+  if (held && rec.importScreen?.action === 'skip') return shield;
+  if (held && rec.importScreen?.action === 'review') {
+    const tip = advice('uncertain', rec, rec.importScreen.reason, rec.importScreen.evidence);
+    tip.extra.held = true;
+    return tip;
+  }
   if (held) return advice('held', rec, assetReason(rec.gmailAsset), 'metadata');
   if (rec.alsoFrom && Object.keys(rec.alsoFrom).length) return shield;
   const source = rec.source || 'whatsapp', gmail = source === 'gmail', image = rec.kind === 'image';
@@ -122,4 +129,4 @@ async function suggestImports({ all, held, claimed, isProtected, labelOf, breath
   return protectedIds;
 }
 
-module.exports = { REASONS, classifyImport, suggestImports };
+module.exports = { REASONS, classifyImport, suggestImports, important, normal };

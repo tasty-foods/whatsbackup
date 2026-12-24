@@ -43,7 +43,7 @@
     </div></section>
     <section class="band" id="sources"><h2>Connected sources</h2><dl class="entries">
       <div><dt>WhatsApp</dt><dd>Your linked device reads the messages and media you choose to save. Optional Status Studio sends posts to WhatsApp when you enable live posting.</dd></div>
-      <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads matching messages and saves attachments, including embedded images. You supply the Google desktop OAuth client. Images held for review stay on this PC and are excluded from cloud copies and AI analysis while held.</dd></div>
+      <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads matching messages and saves attachments, including embedded images. You supply the Google desktop OAuth client.</dd></div>
       <div><dt>Google Drive and Dropbox</dt><dd>Direct connections use read-only access to list and download files available to your account. A synced folder limits the scan to that folder and its subfolders. Imported files can be copied to your configured backup destination.</dd></div>
       <div><dt>pCloud Drive</dt><dd>The app reads the folder you choose and skips its own backup folders. Files imported from pCloud stay in your local Library without another copy in the backup folder.</dd></div>
       <div><dt>Google Photos</dt><dd>The Picker lets Google share the items you select. Takeout imports read an extracted folder on your PC. The separate experimental timeline importer uses a signed-in browser profile to download available photos and videos. A connection check can contact Google to verify your saved sign-in.</dd></div>
@@ -61,6 +61,8 @@
       <p>Anyone with a working link can download the file unless a password is required. pCloud controls direct link expiry. Manage existing shared links in pCloud, even after disconnecting WhatsBackUp.</p>
     </div></section>
     <section class="band" id="ai-data"><h2>Optional AI</h2><div>
+      <p><b>Check before importing</b> uses local file details and patterns in past email graphics. When automatic image analysis is enabled, your AI provider can receive a resized image before you decide to keep it, including images later skipped. This check sends no email headers or document text. Visible text in a picture is part of that picture.</p>
+      <p>Files awaiting a decision and staged copies of skipped files stay out of Library backup. A local record of files skipped before download lets you request the original again. <a href="/faq.html#review-imports">Review or recover imports</a></p>
       <p>Search as you type, document text indexing and comparison with a picture you paste or choose run on your PC. These features work without a provider key.</p>
       <p>When you submit a request with AI on, your provider may receive the request for interpretation or translation and short excerpts of matching results. Spoken requests and voice notes you transcribe go to a speech provider.</p>
       <p>With AI photo analysis enabled, visual search can send up to eight resized previews per batch, each up to 512 pixels on its longest side. For logo searches, matching filenames or captions can accompany the pictures. <b>Check more pictures</b> requests another batch, which can include unindexed images.</p>

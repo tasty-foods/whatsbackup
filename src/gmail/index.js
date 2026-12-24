@@ -25,7 +25,7 @@ const reconnectError = message => Object.assign(new Error(message), { reconnect:
 const passing = error => error?.name === 'TimeoutError' || error?.name === 'AbortError' || error instanceof TypeError || error?.status >= 500 || (typeof error?.code === 'string' && !!error.syscall);
 const plain = error => error instanceof TypeError ? 'Gmail could not be reached - check the internet connection.' : String(error?.message || error);
 
-function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
+function createConnector({ settings, cfg, paths, store, history, screen, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
   const catalog = require('../import-catalog').create({ cfg, store, cloudPathsFor });
   const journalFile = path.join(paths.DATA_DIR, 'gmail-attachments.ndjson');
   const checkpointFile = path.join(paths.DATA_DIR, 'gmail-checkpoint.json');
@@ -209,12 +209,14 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     if (state.busy || session) return { ok: false, error: 'Gmail is already busy.' };
     state.busy = true; state.status = 'scanning'; state.lastError = null; state.stopping = false; state.nextScanAt = null; clearTimeout(timer);
     controller = new AbortController(); const signal = controller.signal;
-    const run = { saved: 0, held: 0, images: 0, videos: 0, documents: 0, audio: 0, messages: 0, skipped: 0, duplicates: 0, failed: 0, complete: false, cancelled: false, firstError: null, issues: [], at: Date.now(), reason };
-    state.progress = { phase: 'messages', messages: 0, saved: 0, held: 0, skipped: 0, duplicates: 0, failed: 0 };
+    const run = { saved: 0, held: 0, autoSkipped: 0, review: 0, restored: 0, images: 0, videos: 0, documents: 0, audio: 0, messages: 0, skipped: 0, duplicates: 0, failed: 0, complete: false, cancelled: false, firstError: null, issues: [], at: Date.now(), reason };
+    state.progress = { phase: 'messages', messages: 0, saved: 0, held: 0, autoSkipped: 0, review: 0, restored: 0, skipped: 0, duplicates: 0, failed: 0 };
     const task = (async () => {
       let checkpoint;
       const issue = (name, error) => { run.firstError ||= error; if (run.issues.length < 25) run.issues.push({ name: String(name || 'Gmail attachment').slice(0, 300), error }); };
-      const progress = () => { Object.assign(state.progress, { messages: run.messages, saved: run.saved, held: run.held, skipped: run.skipped, duplicates: run.duplicates, failed: run.failed }); };
+      const progress = () => {
+        for (const key of ['messages', 'saved', 'held', 'autoSkipped', 'review', 'restored', 'skipped', 'duplicates', 'failed']) state.progress[key] = run[key];
+      };
       try {
         await loadTokens(); signal.throwIfAborted();
         const profile = await api.profile({ signal });
@@ -235,6 +237,16 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         const hiddenIds = typeof store.hiddenIds === 'function' ? store.hiddenIds() : new Set();
         for (const record of (typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({}))) if (record.source === 'gmail' && /^[a-f0-9]{64}$/.test(record.hash)) { if (!candidates.has(record.hash)) candidates.set(record.hash, []); candidates.get(record.hash).push(record); }
         const finished = await readFinished(account);
+        // Explicit restores are independent of the current query, message
+        // completion cache and older-mail checkpoint. Re-read each requested
+        // message once, and only touch the parts requested by this account.
+        const restoreOnly = reason === 'restore', restores = new Map();
+        for (const { id, messageId } of screen?.retries?.('gmail', account) || []) {
+          if (!/^gmail_[a-f0-9]{64}$/.test(id) || typeof messageId !== 'string' || !/^[\w-]{1,256}$/.test(messageId)) continue;
+          if (!restores.has(messageId)) restores.set(messageId, new Set());
+          restores.get(messageId).add(id);
+        }
+        const restoreQueue = restores.entries();
         const isFinished = async id => {
           if (!finished.has(id)) return false;
           for (const recordId of finished.get(id)) {
@@ -250,20 +262,23 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         // How many runs each waiting email has failed on, by message id.
         if (!checkpoint.attempts || typeof checkpoint.attempts !== 'object' || Array.isArray(checkpoint.attempts)) checkpoint.attempts = {};
         // "Retry skipped emails" puts them at the front of the queue with a clean slate.
-        if (retry.length) { checkpoint.pending = [...new Set([...retry, ...checkpoint.pending])]; for (const id of retry) delete checkpoint.attempts[id]; }
-        await writeCheckpoint(checkpoint);
-        if (retry.length) { skipped = skipped.filter(row => !(row.account === account && row.retry)); await writeSkipped(skipped); }
-        else state.skippedEmails = skipped.filter(row => row.account === account && !row.retry).length;
+        if (!restoreOnly) {
+          if (retry.length) { checkpoint.pending = [...new Set([...retry, ...checkpoint.pending])]; for (const id of retry) delete checkpoint.attempts[id]; }
+          await writeCheckpoint(checkpoint);
+          if (retry.length) { skipped = skipped.filter(row => !(row.account === account && row.retry)); await writeSkipped(skipped); }
+          else state.skippedEmails = skipped.filter(row => row.account === account && !row.retry).length;
+        }
         // The saved place is somewhere in the older mail, and getting to the end
         // of that can take many runs. Mail that arrived since is at the top of
         // the list and goes first. `head` is that top as it was last seen.
-        if (resumed) {
+        let checkNewMail = resumed;
+        const refreshHead = async () => {
           const top = idsOf(await api.list({ query, pageToken: '', maxResults: Math.min(100, maxMessages), signal }));
           const known = new Set([...(Array.isArray(checkpoint.head) ? checkpoint.head : []), ...checkpoint.pending]), arrived = [];
           for (const id of top) if (!known.has(id) && !await isFinished(id)) arrived.push(id);
           checkpoint.pending = [...arrived, ...checkpoint.pending]; checkpoint.head = top;
           await writeCheckpoint(checkpoint);
-        }
+        };
         const unsure = new Map();
         // Counts a failed run against one email. At STRIKES_OUT the email is
         // set aside, with the reason, so everything behind it can be read.
@@ -280,7 +295,10 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         };
         while (tried.size < maxMessages) {
           signal.throwIfAborted();
-          if (!checkpoint.pending.length) {
+          const [restoreMessage, requested] = restoreQueue.next().value || [];
+          if (!requested && restoreOnly) { run.complete = !run.failed; break; }
+          if (!requested && checkNewMail) { await refreshHead(); checkNewMail = false; }
+          if (!requested && !checkpoint.pending.length) {
             if (checkpoint.atEnd) { run.complete = true; await writeCheckpoint(null); break; }
             const pageKey = checkpoint.pageToken || 'first';
             if (listedPages.has(pageKey)) throw new Error('Gmail repeated a page token. Retry the import later.');
@@ -301,40 +319,83 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
             for (const id of ids) {
               signal.throwIfAborted();
               if (!await isFinished(id)) checkpoint.pending.push(id);
-              else if (!tried.has(id)) { run.messages++; run.skipped += finished.get(id).length; }
+              else if (!tried.has(id) && !restores.has(id)) { run.messages++; run.skipped += finished.get(id).length; }
             }
             progress();
             checkpoint.nextPageToken = String(page.nextPageToken || ''); checkpoint.atEnd = !checkpoint.nextPageToken;
             await writeCheckpoint(checkpoint);
             if (!checkpoint.pending.length) { checkpoint.pageToken = checkpoint.nextPageToken; continue; }
           }
-          const messageId = checkpoint.pending.find(id => !tried.has(id));
+          const messageId = restoreMessage || checkpoint.pending.find(id => !tried.has(id));
           if (!messageId) break; // Failed messages remain queued for the next run.
-          tried.add(messageId); run.messages++; state.progress.phase = 'messages';
+          if (!requested) tried.add(messageId);
+          run.messages++; state.progress.phase = 'messages';
           const became = []; let askAgain = false;           // see readFinished
           let messageComplete = true, failedHere = 0, lastFailure = '', passed = false, sender = '', subject = '';
           const failed = (name, error) => { messageComplete = false; failedHere++; run.failed++; lastFailure = plain(error); if (passing(error)) passed = true; issue(name, lastFailure); };
+          // Only hold a receipt while publishing this part. Other requests,
+          // including siblings in the same message, remain cancellable.
+          const finishRestore = async (id, record) => {
+            const item = store.get(record.id);
+            if (!item || item.purged || (store.isHidden?.(item.id) ?? store.hiddenIds?.().has(item.id))) return;
+            // Preserve completed siblings without marking an unfinished
+            // message complete. A retry can reuse a previously saved file.
+            const previous = requested && finished.get(messageId);
+            if (previous && !previous.includes(item.id)) {
+              const records = [...previous, item.id];
+              await appendRow(readFile, { partsVersion: PARTS_VERSION, account, message: messageId, records });
+              finished.set(messageId, records);
+            }
+            if (store.isImportHeld?.(item)) {
+              if (item.importScreen?.evidence === 'user' || await screen.release(item) === false) return;
+            }
+            screen.restored(id);
+            requested?.delete(id);
+            run.restored++;
+          };
           try {
             const message = await api.message(messageId, { signal, limit: jsonLimit });
             sender = mime.header(message.payload, 'from'); subject = mime.header(message.payload, 'subject');
+            const bulk = !!mime.header(message.payload, 'list-unsubscribe') || /^(bulk|list|junk)\b/i.test(mime.header(message.payload, 'precedence'));
             for (const part of mime.attachments(message.payload)) {
               signal.throwIfAborted();
               const id = mime.recordId(account, messageId, part.partId), alias = aliases.get(id), prior = store.get(alias?.recordId || id);
+              if (requested && !requested.has(id)) continue;
               const hidden = store.hiddenIds?.() || new Set();
-              if (prior && hidden.has(prior.id)) { run.skipped++; became.push(prior.id); continue; }
-              if (prior && await verifiedRecord(prior, alias?.hash || prior.contentHash || prior.hash, signal)) { run.skipped++; became.push(prior.id); continue; }
+              if (prior && (prior.purged || hidden.has(prior.id))) { run.skipped++; became.push(prior.id); continue; }
               const original = mime.safeName(part.filename, part.mime);
-              state.progress.phase = 'attachment'; state.progress.currentFile = original; progress();
-              if (part.size > limitBytes) { askAgain = true; run.skipped++; issue(original, 'Larger than the configured attachment limit. Raise the limit to import it on a later scan.'); continue; }
-              let prepared, unlock;
+              let prepared, unlock, releaseClaim;
               try {
+                if (prior && await verifiedRecord(prior, alias?.hash || prior.contentHash || prior.hash, signal)) {
+                  if (requested) {
+                    releaseClaim = screen.claimRetry(id, account);
+                    if (releaseClaim) await finishRestore(id, prior);
+                    else requested.delete(id);
+                  }
+                  run.skipped++; became.push(prior.id); continue;
+                }
+                state.progress.phase = 'attachment'; state.progress.currentFile = original; progress();
+                if (part.size > limitBytes) { askAgain = true; run.skipped++; issue(original, 'Larger than the configured attachment limit. Raise the limit to import it on a later scan.'); continue; }
+                const kind = mime.mediaKind(part.mime, original);
+                const info = { id, source: 'gmail', kind, name: original, mime: part.mime, size: part.size,
+                  inline: part.inline, bulk, subject, sender, account, messageId, partId: part.partId, signal };
+                // Repairing an older file must never subject it to a new
+                // filter. The first pass sees no message body or file bytes.
+                const fresh = !prior && !alias;
+                const before = fresh || requested ? await screen?.before?.(info, aliases) : null;
+                signal.throwIfAborted();
+                const restoring = before?.action === 'keep';
+                // The queue is a snapshot. A cancellation may already have
+                // arrived while fetching this message or an earlier sibling.
+                if (requested && !restoring) { requested.delete(id); run.skipped++; continue; }
+                if (before?.action === 'skip') { run.autoSkipped++; run.skipped++; continue; }
                 const body = part.attachmentId ? await api.attachment(messageId, part.attachmentId, { signal, limit: jsonLimit }) : part;
                 const declaredSize = Number.isFinite(Number(body.size)) ? Number(body.size) : part.size;
                 if (declaredSize > limitBytes) { askAgain = true; run.skipped++; issue(original, 'Larger than the configured attachment limit.'); continue; }
                 // An empty attachment has nothing to save. It is not a failure to try again.
                 if (!body.data && !declaredSize) { run.skipped++; issue(original, 'Empty attachment - nothing to save.'); continue; }
                 const provenance = mime.provenance({ ...message, id: messageId }, account, part);
-                const kind = mime.mediaKind(part.mime, original), directory = kind === 'image' ? cfg.IMAGES_DIR : kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
+                const directory = kind === 'image' ? cfg.IMAGES_DIR : kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
                 const filename = new Date(provenance.originalTimestamp).toISOString().slice(0, 19).replace(/[-:T]/g, '') + '__gmail__' + id.slice(6, 38) + '__' + original;
                 prepared = await files.saveAttachment({ data: body.data, directory, filename, limitBytes, declaredSize, signal });
                 // Serialize the check and save by content across all importers.
@@ -346,6 +407,12 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                   if (verified.has(key) || hiddenIds.has(candidate.id) || await verifiedRecord(candidate, prepared.hash, signal)) { verified.add(key); canonical = candidate; break; }
                 }
                 canonical ||= await catalog.find(prepared, signal);
+                // A retry can still be cancelled during download, staging or
+                // deduplication. Claim before linking, releasing or committing.
+                if (restoring) {
+                  releaseClaim = screen.claimRetry(id, account);
+                  if (!releaseClaim) { requested?.delete(id); run.skipped++; continue; }
+                }
                 if (canonical) {
                   await catalog.link(canonical, 'gmail', original);
                   if (kind === 'image' && canonical.source === 'gmail' && !hiddenIds.has(canonical.id)) {
@@ -355,23 +422,40 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                   run.duplicates++; run.skipped++;
                 }
                 else {
-                  // Documents carry Windows' "downloaded from the internet" mark.
-                  await files.commitAttachment(prepared, signal, { fromInternet: kind !== 'image' && kind !== 'video' });
                   canonical = { id, ts: provenance.originalTimestamp, importedAt: Date.now(), dateSource: 'gmail', dir: 'in', kind, source: 'gmail', chat: provenance.sender || 'Gmail', number: '', mimetype: part.mime, filename, docName: part.filename, serve: '/media/' + (kind === 'image' ? 'images/' : kind === 'video' ? 'videos/' : 'files/') + encodeURIComponent(filename), size: prepared.size, caption: provenance.subject, generated: false, cloud: false, hash: prepared.hash, ...provenance };
                   const existing = store.get(id);
                   if (kind === 'image' && !existing) {
-                    canonical.gmailAsset = await assets.describe(canonical, prepared.temporary, settings.read().gmailHoldJunk !== false);
+                    canonical.gmailAsset = await assets.describe(canonical, prepared.temporary, !restoring && settings.read().gmailHoldJunk !== false);
                   } else if (kind === 'image' && existing.hash === prepared.hash) {
                     // Repairing a missing local file must not move an older
                     // record into the held list, even if the setting changed.
                     assets.observe(prepared.hash, provenance);
                     await assets.refresh(existing, prepared.temporary);
                   }
+                  // Only new, distinct bytes reach the second pass. A user
+                  // restore outweighs both the model and the legacy rules.
+                  let decision;
+                  if (restoring) decision = { action: 'keep', restore: true };
+                  else if (fresh && !existing) {
+                    decision = await screen?.inspect?.({ ...info, file: prepared.temporary, size: prepared.size, hash: prepared.hash, asset: canonical.gmailAsset || null });
+                  }
+                  // Verify the final file before apply can persist a label.
+                  // Documents carry Windows' "downloaded from the internet" mark.
+                  await files.commitAttachment(prepared, signal, { fromInternet: kind !== 'image' && kind !== 'video' });
+                  let held = !!canonical.gmailAsset?.held;
+                  if (decision && screen?.apply) {
+                    if (canonical.gmailAsset) canonical.gmailAsset.held = false;
+                    held = await screen.apply(canonical, decision);
+                  }
+                  if (restoring) canonical.importKept = true;
                   const added = store.addRecord(canonical);
                   if (added) {
                     run.saved++; run[kind === 'image' ? 'images' : kind === 'video' ? 'videos' : kind === 'audio' ? 'audio' : 'documents']++;
-                    if (canonical.gmailAsset?.held) run.held++;
-                    else {
+                    if (held) {
+                      run.held++;
+                      if (decision?.action === 'skip') run.autoSkipped++;
+                      else run.review++;
+                    } else {
                       try { noteNewMedia(canonical); } catch (_) {}
                       try { nudgeBackup(canonical); } catch (_) {}
                     }
@@ -381,16 +465,22 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
                 }
                 const row = { id, recordId: canonical.id, hash: prepared.hash, size: prepared.size, provenance, importedAt: Date.now() };
                 await appendRow(journalFile, row); aliases.set(id, row); became.push(canonical.id);
+                if (restoring) await finishRestore(id, canonical);
               } catch (error) {
                 signal.throwIfAborted(); if (error.reconnect || error.status === 401 || error.status === 403 || error.status === 429) throw error;
                 failed(original, error);
-              } finally { unlock?.(); if (prepared) await fs.unlink(prepared.temporary).catch(() => {}); progress(); }
+              } finally { releaseClaim?.(); unlock?.(); if (prepared) await fs.unlink(prepared.temporary).catch(() => {}); progress(); }
             }
           } catch (error) {
             signal.throwIfAborted();
             if (error.reconnect || error.status === 401 || error.status === 403 || error.status === 429) throw error;
             if (error.status === 404) { askAgain = true; run.skipped++; issue('Email no longer available', error.message); }
             else failed('Email attachment scan', error);
+          }
+          if (requested) {
+            if (requested.size && !failedHere) failed('Gmail attachment', new Error('The requested attachment could not be restored. Check that it is available and within your size limit.'));
+            progress();
+            continue;
           }
           const trouble = { sender, subject, error: lastFailure, failedHere };
           if (messageComplete && !askAgain) { finished.set(messageId, became); await appendRow(readFile, { partsVersion: PARTS_VERSION, account, message: messageId, records: became }); }
@@ -409,7 +499,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
           if (!checkpoint.pending.length && checkpoint.nextPageToken) { checkpoint.pageToken = checkpoint.nextPageToken; checkpoint.nextPageToken = ''; }
           await writeCheckpoint(checkpoint); progress();
         }
-        if (!checkpoint.pending.length && checkpoint.atEnd) { run.complete = true; await writeCheckpoint(null); }
+        if (!restoreOnly && !checkpoint.pending.length && checkpoint.atEnd) { run.complete = true; await writeCheckpoint(null); }
         state.status = run.failed ? 'error' : 'linked'; state.lastError = run.failed ? run.firstError : null;
         return { ok: !run.failed, ...run, resumable: state.resumable };
       } catch (error) {
@@ -428,7 +518,10 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
         state.status = state.linked ? run.cancelled ? 'linked' : 'error' : 'unlinked';
         return { ok: run.cancelled, error: run.cancelled ? undefined : plain(error), ...run, resumable: state.resumable };
       } finally {
-        run.finishedAt = Date.now(); state.lastRun = run; state.lastScanAt = run.finishedAt;
+        run.finishedAt = Date.now(); state.lastRun = run;
+        // Restoring an individual attachment must not delay the next scan.
+        if (reason === 'restore') run.lastScanAt = state.lastScanAt;
+        else state.lastScanAt = run.finishedAt;
         try { history.write('gmail', run); } catch (_) {}
         state.busy = false; state.stopping = false; state.progress = null; controller = null; activeRun = null;
         schedule();
@@ -491,7 +584,8 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     timer.unref?.();
   }
   async function init() {
-    closing = false; state.lastRun = history.read('gmail'); state.lastScanAt = state.lastRun?.finishedAt || null;
+    closing = false; state.lastRun = history.read('gmail');
+    state.lastScanAt = state.lastRun?.reason === 'restore' ? state.lastRun.lastScanAt : state.lastRun?.finishedAt || null;
     try {
       await loadTokens();
       state.resumable = !!tokens && (await readCheckpoint())?.account === state.account;
@@ -521,7 +615,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
 
 let instance;
 function current() {
-  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
+  if (!instance) instance = createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), screen: require('../import-screen'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
   return instance;
 }
 module.exports = { createConnector };

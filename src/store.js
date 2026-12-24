@@ -95,10 +95,11 @@ function unhide(ids) {
 }
 const hiddenIds = () => new Set(hidden);
 const isHidden = id => hidden.has(id);
-// A held Gmail asset still has its ordinary local file, so we can verify
-// duplicates and show its preview in Clean up. Quarantine is a separate step.
-const isImportHeld = rec => rec?.source === 'gmail' && rec.kind === 'image' &&
-  rec.gmailAsset?.held === true && rec.importKept !== true && !Object.keys(rec.alsoFrom || {}).length;
+// Staged files remain available for hashing, review and recovery. A second
+// source must not silently promote a screened file into the Library.
+const isImportHeld = rec => !!rec && rec.importKept !== true &&
+  (rec.importScreen?.action === 'skip' || rec.importScreen?.action === 'review' ||
+   (rec.source === 'gmail' && rec.kind === 'image' && rec.gmailAsset?.held === true && !Object.keys(rec.alsoFrom || {}).length));
 const heldImports = () => records.filter(r => isImportHeld(r) && !r.purged && !isHidden(r.id));
 
 function ensureDirs() {
@@ -518,17 +519,28 @@ function markPurged(ids) {
 // [{ id, field: value, ... }].
 function updateRecords(patches) {
   let changed = 0;
+  const undo = [];
   for (const patch of patches || []) {
     const r = patch && byId.get(patch.id);
     if (!r) continue;
     let touched = false;
     for (const key of Object.keys(patch)) {
       if (key === 'id' || r[key] === patch[key]) continue;
+      undo.push([r, key, Object.hasOwn(r, key), r[key]]);
       r[key] = patch[key]; touched = true;
     }
     if (touched) changed++;
   }
-  if (changed) rewriteIndex();
+  try { if (changed) rewriteIndex(); }
+  catch (error) {
+    // Keep the visible decision in sync with disk, even with several
+    // patches for the same record in this batch.
+    for (const [r, key, present, previous] of undo.reverse()) {
+      if (present) r[key] = previous;
+      else delete r[key];
+    }
+    throw error;
+  }
   return changed;
 }
 // One field learned later (a file's hash, say). Held in memory at once and

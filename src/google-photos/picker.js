@@ -23,7 +23,7 @@ function mediaUrl(value) {
 }
 const MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/tiff': 'tiff', 'image/bmp': 'bmp', 'image/x-adobe-dng': 'dng', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi', 'video/mpeg': 'mpeg', 'video/mp2t': 'mts', 'video/3gpp': '3gp' };
 
-function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
+function createConnector({ settings, cfg, paths, store, history, screen, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
   const catalog = createCatalog({ cfg, store, cloudPathsFor });
   const state = { status: 'unlinked', linked: false, hasSavedConnection: false, needsReconnect: false, connectionVerified: false, busy: false, stopping: false, lastError: null, lastRun: null, progress: null };
   const aliasesFile = path.join(paths.DATA_DIR, 'googlephotos-picker-seen.json');
@@ -240,6 +240,15 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
       throw error;
     } finally { idle.clear(); }
   }
+  // A deliberate selection takes precedence over automatic screening, even
+  // when another importer already has these bytes. Never undo Clean up.
+  async function selectedCopy(record, name, signal) {
+    signal.throwIfAborted();
+    if (record.purged || record.hidden || (store.isHidden ? store.isHidden(record.id) : store.hiddenIds?.().has(record.id))) return;
+    if (store.isImportHeld?.(record)) await screen?.release(record);
+    else if (!record.importKept) store.setField?.(record.id, 'importKept', true);
+    catalog.link(record, 'googlephotos', name);
+  }
   async function importSelected() {
     if (state.busy || disconnecting) return { ok: false, error: 'Google Photos is already busy.' };
     // A selection that has expired cannot be read any more. Say so on the
@@ -271,19 +280,19 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
             if (typeof item?.id !== 'string' || !item.id || item.id.length > 2000) throw new Error('Google returned an invalid selected-file ID.');
             const id = recordId(item.id), prior = byId.get(aliases[id]?.recordId || id);
             state.progress.currentFile = safeName(item.mediaFile?.filename);
-            if (hidden.has(id) || hidden.has(aliases[id]?.recordId) || (prior && hidden.has(prior.id))) { run.skipped++; continue; }
+            if (hidden.has(id) || hidden.has(aliases[id]?.recordId) || prior?.purged || prior?.hidden || (prior && hidden.has(prior.id))) { run.skipped++; continue; }
             // An earlier Picker selection can point to a file from any source,
             // including a WhatsApp original with a separate contentHash.
             const priorHash = prior && digestOf(prior);
             if (priorHash && (!aliases[id] || aliases[id].hash === priorHash)) {
               const existing = await catalog.find({ hash: priorHash, size: prior.size }, signal);
-              if (existing) { catalog.link(existing, 'googlephotos', state.progress.currentFile); run.skipped++; failures = 0; continue; }
+              if (existing) { await selectedCopy(existing, state.progress.currentFile, signal); run.skipped++; failures = 0; continue; }
             }
             prepared = await download(item, signal);
             unlock = await catalog.lock(prepared.hash, signal);
             let record = await catalog.find({ hash: prepared.hash, size: prepared.size }, signal);
             if (record) {
-              catalog.link(record, 'googlephotos', state.progress.currentFile);
+              await selectedCopy(record, state.progress.currentFile, signal);
               run.duplicates++; run.skipped++;
             }
             else {
@@ -292,7 +301,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
               const target = path.join(prepared.directory, filename);
               try { await fs.stat(target); if (await hashFile(target, signal) !== prepared.hash) throw new Error('A different archive file already uses this name. The existing file was kept.'); }
               catch (error) { if (error.code !== 'ENOENT') throw error; signal.throwIfAborted(); await fs.rename(prepared.temporary, target); }
-              record = { id, ts, dateSource: Number.isFinite(parsed) ? 'googlephotos' : 'import', importedAt: Date.now(), source: 'googlephotos', dir: 'in', kind: prepared.kind, chat: 'Google Photos', number: '', filename, docName: safeName(item.mediaFile.filename), mimetype: prepared.mime, serve: '/media/' + (prepared.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename), size: prepared.size, caption: '', hash: prepared.hash, cloud: false, generated: false, importMethod: 'picker', googlePhotosMediaId: item.id, googlePhotosDownload: prepared.kind === 'video' ? 'high-quality-transcoded-video' : 'photo-without-location-metadata' };
+              record = { id, ts, dateSource: Number.isFinite(parsed) ? 'googlephotos' : 'import', importedAt: Date.now(), source: 'googlephotos', dir: 'in', kind: prepared.kind, chat: 'Google Photos', number: '', filename, docName: safeName(item.mediaFile.filename), mimetype: prepared.mime, serve: '/media/' + (prepared.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename), size: prepared.size, caption: '', hash: prepared.hash, cloud: false, generated: false, importMethod: 'picker', importKept: true, googlePhotosMediaId: item.id, googlePhotosDownload: prepared.kind === 'video' ? 'high-quality-transcoded-video' : 'photo-without-location-metadata' };
               if (store.addRecord(record)) { run.saved++; run[prepared.kind === 'video' ? 'videos' : 'images']++; try { noteNewMedia(record); } catch (_) {} try { nudgeBackup(record); } catch (_) {} }
               else run.skipped++;
               byId.set(id, record);
@@ -339,6 +348,6 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   return { setVault, setClientSecret, init, shutdown, getState: status, checkLink, beginConnect, createSession, checkSession, importSelected, cancel, disconnect };
 }
 let instance;
-const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
+const current = () => instance ||= createConnector({ settings: require('../settings'), cfg: require('../config'), paths: require('../paths'), store: require('../store'), history: require('../source-history'), screen: require('../import-screen'), noteNewMedia: record => require('../ai').noteNewMedia(record), nudgeBackup: record => require('../backup').nudge(record), cloudPathsFor: record => require('../backup').cloudPathsFor(record) });
 module.exports = { createConnector, mediaUrl, validPickerUri, recordId };
 for (const method of ['setVault', 'setClientSecret', 'init', 'shutdown', 'getState', 'checkLink', 'beginConnect', 'createSession', 'checkSession', 'importSelected', 'cancel', 'disconnect']) module.exports[method] = (...args) => current()[method](...args);

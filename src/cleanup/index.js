@@ -553,8 +553,9 @@ function releaseImports(records) {
   // Make the decision durable before returning anything to the Library.
   const held = records.filter(rec => store.isImportHeld?.(rec));
   store.updateRecords(records.map(rec => ({ id: rec.id, importKept: true })));
+  try { require('../import-screen').invalidate(); } catch (_) {}
   for (const rec of held) {
-    try { require('../backup').nudge(rec); } catch (_) {}
+    if (rec.source !== 'pcloud') { try { require('../backup').nudge(rec); } catch (_) {} }
     try { require('../ai').noteNewMedia(rec); } catch (_) {}
   }
 }
@@ -695,8 +696,8 @@ async function restore(ids) {
         // these writes when a large group is restored in a single operation.
         if (entry.reason === 'import-review' || store.isImportHeld?.(rec)) store.setField(id, 'importKept', true);
         await appendManifest({ op: 'out', id, at: Date.now() }); store.unhide([id]); done.push(id);
-        if (entry.reason === 'import-review' || rec.gmailAsset?.held) {
-          try { require('../backup').nudge(rec); } catch (_) {}
+        if (entry.reason === 'import-review' || rec.gmailAsset?.held || rec.importScreen) {
+          if (rec.source !== 'pcloud') { try { require('../backup').nudge(rec); } catch (_) {} }
         }
       } catch (error) { failed.push({ id, error: error.message }); }
     }

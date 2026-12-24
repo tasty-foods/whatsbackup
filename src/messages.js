@@ -424,7 +424,7 @@ function ftsQuery(q, { mode = 'all' } = {}) {
 // the search inside the query. Applied afterwards, they filtered only the
 // best-ranked rows of all time, and a match inside the range could be cut off
 // by the limit before it was ever looked at.
-function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
+function search(q, limit, { chatId, mode = 'all', from, to, chatLike, includeMediaId = false } = {}) {
   init();
   const lim = limit || 200;
   const narrow = (col) => {
@@ -442,7 +442,7 @@ function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
       const f = narrow('m.');
       return readableRows(db.prepare(`
         SELECT m.id, m.chat_id AS chatId, m.chat_name AS chatName, m.ts, m.from_me AS fromMe,
-               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe,
+               m.author, m.author_name AS authorName, m.type, m.body, m.media_kind AS mediaKind, m.media_serve AS mediaServe${includeMediaId ? ', m.media_id AS mediaId' : ''},
                snippet(messages_fts, 0, '[[', ']]', '…', 14) AS snippet, bm25(messages_fts) AS rank
         FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
         WHERE messages_fts MATCH ? ${f.sql}
@@ -454,7 +454,7 @@ function search(q, limit, { chatId, mode = 'all', from, to, chatLike } = {}) {
   const f = narrow('');
   return readableRows(db.prepare(`
     SELECT id, chat_id AS chatId, chat_name AS chatName, ts, from_me AS fromMe,
-           author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe
+           author, author_name AS authorName, type, body, media_kind AS mediaKind, media_serve AS mediaServe${includeMediaId ? ', media_id AS mediaId' : ''}
     FROM messages WHERE body LIKE ? AND body != '' ${f.sql}
     ORDER BY ts DESC LIMIT ?`).all('%' + q + '%', ...f.args, lim)).filter((row) => row.body);
 }

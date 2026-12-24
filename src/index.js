@@ -197,12 +197,15 @@ function prepareStop() {
   require('./mcp/engine').stop();
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
   const parts = [() => require('./content/documents').stopAuto(), () => gmail.shutdown(), () => photosPicker.shutdown(), ...drives.map(drive => () => drive.shutdown())];
-  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer']) {
+  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer', './ai']) {
     const mod = loaded(name);
     if (mod && typeof mod.shutdown === 'function') parts.push(() => mod.shutdown());
   }
   return require('./shell').prepareStop(parts, {
     timeoutMs: 10000,
-    finish: () => { const messages = loaded('./messages'); if (messages && typeof messages.close === 'function') messages.close(); },
+    finish: () => {
+      loaded('./import-screen')?.close?.();
+      const messages = loaded('./messages'); if (messages && typeof messages.close === 'function') messages.close();
+    },
   });
 }

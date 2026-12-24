@@ -223,11 +223,13 @@ window.Connections = (() => {
   function renderGmail(state) {
     if (!$('gmail-status')) return;
     const progress = state.progress || {}, run = state.lastRun;
-    const held = stats => stats.held ? ` (${stats.held} held for Clean up)` : '';
-    let text = state.busy ? state.status === 'connecting' ? 'Complete Google sign-in in your normal browser.' : `${state.stopping ? 'Stopping…' : 'Importing…'} ${progress.messages || 0} messages checked · ${progress.saved || 0} saved${held(progress)} · ${progress.duplicates || 0} duplicate files · ${progress.failed || 0} failed${progress.currentFile ? ' · ' + progress.currentFile : ''}`
+    const saved = stats => Math.max(0,(stats.saved || 0) - (stats.held || 0));
+    const held = stats => (stats.review || (stats.held && !stats.autoSkipped) ? ' · ' + (stats.review || stats.held) + ' for review' : '') +
+      (stats.autoSkipped ? ' · ' + stats.autoSkipped + ' filtered' : '');
+    let text = state.busy ? state.status === 'connecting' ? 'Complete Google sign-in in your normal browser.' : `${state.stopping ? 'Stopping…' : 'Importing…'} ${progress.messages || 0} messages checked · ${saved(progress)} saved${held(progress)} · ${progress.duplicates || 0} duplicate files · ${progress.failed || 0} failed${progress.currentFile ? ' · ' + progress.currentFile : ''}`
       : state.lastError ? state.lastError : state.linked ? `${state.connectionVerified ? 'Connected' : 'Sign-in saved, awaiting verification'}${state.account ? ' as ' + state.account : ''}. Read-only access.` : !state.configured ? 'Setup required: add your Google Desktop OAuth client, then connect Gmail.' : 'Google client saved. Choose Connect Gmail to grant read-only access.';
     note('gmail-status', text, !!state.lastError && !state.busy);
-    const last = run ? `${run.saved || 0} attachments saved${held(run)} · ${run.duplicates || 0} duplicates · ${run.skipped || 0} skipped · ${run.failed || 0} failed · ${date(run.finishedAt || run.at)}${run.cancelled ? ' · stopped, completed files kept' : run.complete === false ? ' · incomplete' : ''}` : 'No attachment import completed yet.';
+    const last = run ? `${saved(run)} saved to Library${held(run)} · ${run.duplicates || 0} duplicates · ${run.skipped || 0} skipped · ${run.failed || 0} failed · ${date(run.finishedAt || run.at)}${run.cancelled ? ' · stopped, completed files kept' : run.complete === false ? ' · incomplete' : ''}` : 'No attachment import completed yet.';
     const skippedEmails = Number(state.skippedEmails) || 0;
     note('gmail-last', last + (state.nextScanAt && !state.busy ? ' · next import ' + date(state.nextScanAt) : '') + (skippedEmails ? ` · ${skippedEmails.toLocaleString()} ${skippedEmails === 1 ? 'email was' : 'emails were'} skipped after failing on every try` : ''));
     $('gmail-retry-skipped').classList.toggle('hidden', !skippedEmails);
@@ -352,6 +354,8 @@ window.Connections = (() => {
         : s.lastError || s.folder || s.account || (key === 'dropbox' && !s.configured ? 'Direct connection needs an app key.' : 'Ready to set up');
       note(key + '-state', label, !!s.lastError && !busy);
       const details = run ? [run.total.toLocaleString() + ' checked', run.saved + ' saved', run.duplicates + (run.duplicates === 1 ? ' duplicate' : ' duplicates'), run.unchanged + ' unchanged'] : [];
+      if (run?.autoSkipped) details.push(run.autoSkipped + ' filtered');
+      if (run?.held) details.push(run.held + ' for review');
       if (run?.skipped) details.push(run.skipped + ' skipped');
       if (run?.failed) details.push(run.failed + ' failed');
       if (run?.cancelled) details.push('Stopped');

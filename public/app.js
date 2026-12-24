@@ -1254,6 +1254,10 @@ const Cleanup = (function () {
   const imports = $c("cl-import-list"), importFilter = $c("cl-import-filter"), importAll = $c("cl-import-all");
   const keepImports = $c("cl-import-keep"), asideImports = $c("cl-import-aside"), moreImports = $c("cl-import-more");
   const importTotal = $c("cl-import-total"), importResult = $c("cl-import-result"), hold = $c("cl-hold");
+  const screenToggle = $c('cl-screen'), skipped = $c('cl-skipped'), skipList = $c('cl-skipped-list');
+  const sourceNames = { gmail:'Gmail', pcloud:'pCloud', googledrive:'Google Drive', googlephotos:'Google Photos', photofolder:'Photo folder', dropbox:'Dropbox', whatsapp:'WhatsApp' };
+  const deciding = () => importFilter.value === 'import-uncertain';
+  let screenOffset = 0, screenSequence = 0;
   const chosenImports = new Set();
   let importGroups = [], importRows = [], shown = 36, saving = false;
   if (!groupsEl) return { enter() {} };
@@ -1312,6 +1316,7 @@ const Cleanup = (function () {
 
   function selection() {
     const n = chosenImports.size;
+    asideImports.textContent = deciding() ? 'Skip' : 'Set aside';
     keepImports.disabled = asideImports.disabled = !n || saving;
     importAll.disabled = !importRows.length || saving;
     importAll.checked = !!n && n === importRows.length;
@@ -1320,18 +1325,17 @@ const Cleanup = (function () {
     importTotal.textContent = n ? n + ' selected' : importRows.length ? importRows.length + ' shown' : 'No imports need review';
   }
   function renderImports() {
-    const rows = importGroups.filter(g => importFilter.value === 'all' || g.reason === importFilter.value).flatMap(g => g.items);
+    const rows = importGroups.filter(g => importFilter.value === 'all' ? g.reason !== 'import-uncertain' : g.reason === importFilter.value).flatMap(g => g.items);
     importRows = rows.slice(0, shown);
     const available = new Set(importRows.map(r => r.id));
     for (const id of chosenImports) if (!available.has(id)) chosenImports.delete(id);
-    const sourceNames = { gmail:'Gmail', pcloud:'pCloud', googledrive:'Google Drive', googlephotos:'Google Photos', dropbox:'Dropbox', whatsapp:'WhatsApp' };
     imports.innerHTML = importRows.map((r,index) => {
       const name = r.originalFilename || r.filename || 'Attachment';
       const ext = name.match(/\.([a-z0-9]{1,6})$/i)?.[1]?.toUpperCase();
       const image = r.kind === 'image' || ext === 'PDF'
         ? '<img class="cl-thumb" loading="lazy" decoding="async" alt="" src="/api/thumbnail/' + encodeURIComponent(r.id) + '">'
         : '<span class="cl-thumb vid">' + escapeHtml(ext || 'File') + '</span>';
-      const evidence = r.held ? 'Held for review' : r.evidence === 'ai' ? 'AI suggestion' : r.evidence === 'text' ? 'Document text' : 'File details';
+      const evidence = r.evidence === 'ai' ? 'AI suggestion' : r.evidence === 'text' ? 'Document text' : r.held ? 'Waiting for review' : 'File details';
       const control = 'cl-choose-' + index;
       const preview = '<button type="button" class="cl-import-preview" data-preview="' + index + '" aria-label=' + q('Preview ' + name) + '>' + image + '</button>';
       return '<div class="cl-import-row"><input type="checkbox" id=' + q(control) + ' value=' + q(r.id) + (chosenImports.has(r.id) ? ' checked' : '') + '>' + preview
@@ -1343,28 +1347,47 @@ const Cleanup = (function () {
     moreImports.textContent = 'Show ' + Math.min(36, Math.max(0, rows.length - shown)) + ' more';
     selection();
   }
-  function showReview(groups) {
+  function showReview(groups, reset = false) {
     importGroups = groups.filter(g => g.review);
-    const previous = importFilter.value;
-    const total = importGroups.reduce((n,g) => n + g.items.length, 0);
-    importFilter.innerHTML = '<option value="all">All import suggestions (' + total + ')</option>' +
-      importGroups.map(g => '<option value=' + q(g.reason) + '>' + escapeHtml(g.label) + ' (' + g.items.length + ')</option>').join('');
-    importFilter.value = importGroups.some(g => g.reason === previous) ? previous : 'all';
+    const previous = reset ? '' : importFilter.value;
+    const older = importGroups.filter(g => g.reason !== 'import-uncertain');
+    const total = older.reduce((n,g) => n + g.items.length, 0);
+    const count = importGroups.find(g => g.reason === 'import-uncertain')?.items.length || 0;
+    const priority = screenToggle.checked || count > 0;
+    importFilter.innerHTML = (priority ? '<option value="import-uncertain">Needs your decision (' + count + ')</option>' : '') +
+      '<option value="all">Other suggestions (' + total + ')</option>' +
+      older.map(g => '<option value=' + q(g.reason) + '>' + escapeHtml(g.label) + ' (' + g.items.length + ')</option>').join('');
+    importFilter.value = [...importFilter.options].some(o => o.value === previous) ? previous : priority ? 'import-uncertain' : 'all';
     renderImports();
   }
   importFilter.onchange = () => { chosenImports.clear(); shown = 36; imports.scrollTop = 0; renderImports(); };
+  async function heldPreview(r) {
+    $c('cl-preview-title').textContent = r.originalFilename || r.name || 'File preview';
+    const body = $c('cl-preview-body');
+    const preview = document.createElement(r.kind === 'document' ? 'pre' : 'img');
+    body.replaceChildren(preview);
+    $c('cl-preview').showModal();
+    if (r.kind === 'document') {
+      preview.textContent = 'Reading a local preview…';
+      try {
+        const data = await requestJson('/api/media/' + encodeURIComponent(r.id) + '/document-preview?compact=1');
+        preview.textContent = data.chunks?.map(c => c.text).join(' ').slice(0,2000) || 'No readable text in the preview.';
+      } catch (_) { preview.textContent = 'No text preview available.'; }
+      if (/\.pdf$/i.test(r.originalFilename || r.name || '') && preview.isConnected) {
+        const image = document.createElement('img'); image.id='cl-preview-img'; image.alt='First page';
+        image.src = '/api/thumbnail/' + encodeURIComponent(r.id); image.onerror=()=>image.remove(); body.prepend(image);
+      }
+    } else {
+      preview.id = 'cl-preview-img'; preview.alt = 'Image preview';
+      preview.src = '/api/thumbnail/' + encodeURIComponent(r.id);
+    }
+  }
   imports.onclick = e => {
     const button = e.target.closest('.cl-import-preview');
     if (!button) return;
     const r = importRows[Number(button.dataset.preview)];
-    if (r.held) {
-      $c('cl-preview-title').textContent = r.originalFilename || 'Held image';
-      const preview = document.createElement('img');
-      preview.id = 'cl-preview-img'; preview.alt = '';
-      preview.src = '/api/thumbnail/' + encodeURIComponent(r.id);
-      $c('cl-preview-body').replaceChildren(preview);
-      $c('cl-preview').showModal();
-    } else openLightbox(allItems.find(item => item.id === r.id) || {...r, size:r.bytes, docName:r.originalFilename});
+    if (r.held) heldPreview(r);
+    else openLightbox(allItems.find(item => item.id === r.id) || {...r, size:r.bytes, docName:r.originalFilename});
   };
   imports.onchange = e => {
     if (!e.target.matches('input[type="checkbox"]')) return;
@@ -1378,10 +1401,64 @@ const Cleanup = (function () {
   };
   moreImports.onclick = () => { shown += 36; renderImports(); };
   function holdStatus() {
-    $c('cl-hold-status').textContent = hold.checked
+    $c('cl-legacy-hold').hidden = screenToggle.checked;
+    $c('cl-hold-status').textContent = screenToggle.checked
+      ? 'Obvious junk skips the Library and backup. Only uncertain files wait here. Your AI provider can check image previews within your AI settings. Document checks run on this PC.'
+      : (hold.checked
       ? 'Held images stay on this PC until you decide. They skip AI analysis and cloud backup. Other suggestions use file details, local text and existing AI descriptions.'
-      : 'New Gmail images go to the Library. You can still review earlier suggestions here.';
+      : 'New Gmail images go to the Library. Earlier suggestions stay here.') + ' Turn on screening to check new imports with your current AI and budget settings.';
   }
+  screenToggle.onchange = async () => {
+    screenToggle.disabled = true;
+    try {
+      const r = await post('/api/settings', {importScreening:screenToggle.checked});
+      if (r.settings?.importScreening !== screenToggle.checked) throw Error('Please try again.');
+      chosenImports.clear(); holdStatus(); showReview(importGroups,true); loadSkipped();
+    } catch (e) { screenToggle.checked = !screenToggle.checked; holdStatus(); importResult.textContent = e.message; }
+    finally { screenToggle.disabled = false; }
+  };
+  async function loadSkipped(offset = 0) {
+    const seq = ++screenSequence;
+    try {
+      const data = await requestJson('/api/cleanup/skipped-imports?offset=' + offset);
+      if (seq !== screenSequence) return;
+      if (!data.items.length && data.total && offset) return loadSkipped(Math.max(0,offset-40));
+      screenOffset = data.offset;
+      skipped.hidden = !data.total && !screenToggle.checked;
+      $c('cl-skipped-count').textContent = ' · ' + data.total + ' total · ' + data.beforeDownload + ' before download';
+      $c('cl-skip-back').hidden = !screenOffset;
+      $c('cl-skip-next').hidden = screenOffset + data.items.length >= data.total;
+      skipList.replaceChildren();
+      for (const item of data.items) {
+        const row = document.createElement('div'); row.className = 'cl-import-row';
+        const info = document.createElement('div'); info.className = 'cl-import-info';
+        const name = document.createElement('b'); name.dir = 'auto'; name.title = name.textContent = item.name;
+        const why = document.createElement('span'); why.className = 'cl-import-why'; why.textContent = item.reason;
+        const facts = document.createElement('span'); facts.className = 'muted small';
+        facts.textContent = [sourceNames[item.source] || 'File',item.local ? 'On this PC' : 'At source',mb(item.size),new Date(item.at).toLocaleDateString()].join(' · ');
+        info.append(name, why, facts); row.appendChild(info);
+        if (item.local) {
+          const preview = document.createElement('button'); preview.className='btn small'; preview.textContent='Preview';
+          preview.onclick=()=>heldPreview(item); row.appendChild(preview);
+        }
+        const keep = document.createElement('button'); keep.className = 'btn small';
+        keep.textContent = item.local ? 'Keep' : item.retry ? 'Cancel retry' : 'Import';
+        keep.onclick=async()=>{
+          keep.disabled=true;
+          try {
+            const answer=await post('/api/cleanup/recover-import',{id:item.id,cancel:!!item.retry});
+            if (!answer.ok) throw Error(answer.error);
+            $c('cl-skip-result').textContent = item.retry ? 'Further retries cancelled. An import already in progress can finish.' : answer.queued ? 'Queued for the next check of this source.' : 'Kept in your Library.';
+            await loadSkipped(screenOffset);
+            if (answer.restored && typeof loadItems==='function') loadItems(true);
+          } catch(e) { keep.disabled=false; $c('cl-skip-result').textContent=e.message; }
+        };
+        row.appendChild(keep); skipList.appendChild(row);
+      }
+    } catch (_) { $c('cl-skip-result').textContent='Could not load skipped items. Choose Check again.'; }
+  }
+  $c('cl-skip-back').onclick=()=>loadSkipped(Math.max(0,screenOffset-40));
+  $c('cl-skip-next').onclick=()=>loadSkipped(screenOffset+40);
   hold.onchange = async () => {
     hold.disabled = true;
     try {
@@ -1393,14 +1470,15 @@ const Cleanup = (function () {
   };
   async function reviewAction(keep) {
     if (saving || !chosenImports.size) return;
+    const skip = !keep && deciding();
     saving = true; selection(); imports.inert = true; moreImports.disabled = true;
-    importResult.textContent = keep ? 'Keeping selected files…' : 'Moving selected files to Set aside…';
+    importResult.textContent = keep ? 'Keeping selected files…' : skip ? 'Skipping selected files…' : 'Moving selected files to Set aside…';
     try {
-      const r = await post(keep ? '/api/cleanup/keep-imports' : '/api/cleanup/quarantine', {ids:[...chosenImports], reason:'import-review'});
+      const r = await post(keep ? '/api/cleanup/keep-imports' : skip ? '/api/cleanup/skip-imports' : '/api/cleanup/quarantine', {ids:[...chosenImports], reason:'import-review'});
       if (!r.ok) throw Error(r.error || 'Please check again.');
       chosenImports.clear();
       for (const item of r.failed || []) chosenImports.add(item.id);
-      importResult.textContent = (keep ? r.kept + ' kept in your Library.' : r.moved + ' moved to Set aside. You can restore them below.')
+      importResult.textContent = (keep ? r.kept + ' kept in your Library.' : skip ? r.skipped + ' skipped. Find them in Skipped imports.' : r.moved + ' moved to Set aside. You can restore them below.')
         + (r.failed?.length ? ' ' + r.failed.length + ' unchanged. ' + r.failed[0].error : '');
       await load();
       if (typeof loadItems === 'function') loadItems(true);
@@ -1427,8 +1505,10 @@ const Cleanup = (function () {
 
   async function load() {
     summary.textContent = "Checking your library…";
-    if (hold.disabled && !saving) requestJson('/api/settings').then(r => {
+    if (hold.disabled && !saving) await requestJson('/api/settings').then(r => {
       hold.checked = r.settings.gmailHoldJunk !== false;
+      screenToggle.checked = !!r.settings.importScreening;
+      screenToggle.disabled = false;
       hold.disabled = false; holdStatus();
     }).catch(() => { $c('cl-hold-status').textContent = 'Could not read Gmail settings. Choose Check again.'; });
     // requestJson, so an error reply is an error here too, not a list with no groups.
@@ -1441,6 +1521,7 @@ const Cleanup = (function () {
       return;
     }
     showReview(fresh.groups);
+    loadSkipped();
     data = { ...fresh, groups: fresh.groups.filter(g => !g.review) };
     $c('cl-other').hidden = !data.groups.length;
     // Drop ticks for things that are no longer suggested.

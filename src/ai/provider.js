@@ -389,9 +389,11 @@ async function completeChatCompletions(cfg, req) {
   // server that accepts the connection and then goes quiet hangs the run.
   let res, raw;
   for (;;) {
+    req.signal?.throwIfAborted();
     const timer = new AbortController();
     const to = setTimeout(() => timer.abort(), TIMEOUT_MS);
-    if (req.signal) req.signal.addEventListener('abort', () => timer.abort(), { once: true });
+    const abort = () => timer.abort();
+    req.signal?.addEventListener('abort', abort, { once: true });
     try {
       res = await fetch(`${base}/chat/completions`, {
         method: 'POST', redirect: 'error', headers, body: JSON.stringify(body), signal: timer.signal,
@@ -399,7 +401,7 @@ async function completeChatCompletions(cfg, req) {
       raw = await res.text();
     } catch (e) {
       throw wrapNetworkError(e, label);
-    } finally { clearTimeout(to); }
+    } finally { clearTimeout(to); req.signal?.removeEventListener('abort', abort); }
     // Refused for the thinking setting, not for the item: one step up, again.
     if (res.status === 400 && step < ladder.length - 1 && /thinking[ _](level|budget|config)|reasoning[_ ]effort/i.test(raw)) {
       step++;
@@ -582,6 +584,14 @@ async function beforeSending(cfg, most) {
   await cfg.beforeCall(limits.onFreePlan(cfg.provider) ? 0 : most() || 0);
 }
 const roughTokens = (text) => Math.ceil(String(text || '').length / 3);
+// Reserve the schema and reasoning allowance too. A 1280px high-detail image
+// can use more patches than a low-detail search thumbnail.
+function completionCap(cfg, req) {
+  const input = roughTokens(req.system) + roughTokens(req.user) + (req.schema ? roughTokens(JSON.stringify(req.schema)) : 0)
+    + (req.images || []).length * (req.imageDetail === 'high' ? 4096 : 2048);
+  const output = cfg.provider === 'openai' ? openaiOutputLimit(cfg, req) : req.maxTokens || 1024;
+  return capCostOf(cfg.provider, cfg.model, input, output);
+}
 function noteDone(provider, model, out) {
   if (out && out.headers) { try { limits.noteHeaders(provider, out.headers); } catch (_) {} delete out.headers; }
   try { limits.noteSuccess(provider, model); } catch (_) {}
@@ -616,8 +626,8 @@ async function complete(cfg, req) {
   // A steady pace per provider and model, so free per-minute limits are
   // rarely hit at all; told "too many", the gap widens by itself.
   const lane = cfg.provider + '|' + cfg.model;
-  if (api !== 'demo' && !preset.local) await limits.pace(lane, preset.minIntervalMs || 0);
-  await beforeSending(cfg, () => capCostOf(cfg.provider, cfg.model, roughTokens(req.system) + roughTokens(req.user) + (req.images || []).length * 2048, req.maxTokens || 1024));
+  if (api !== 'demo' && !preset.local) await limits.pace(lane, preset.minIntervalMs || 0, req.signal);
+  await beforeSending(cfg, () => completionCap(cfg, req));
   const started = Date.now();
   // `local` is a property of the provider, not of whatever the caller passed —
   // reading it off cfg let an overridden provider look remote and be handed a key.
@@ -641,4 +651,4 @@ async function complete(cfg, req) {
   return bookCompletion(cfg, out, started);
 }
 
-module.exports = { complete, transcribe, embed, reachable, AiError, parseJson };
+module.exports = { complete, transcribe, embed, reachable, AiError, parseJson, completionCap };

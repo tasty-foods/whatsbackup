@@ -14,7 +14,7 @@ const message = e => e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'Folder or fi
   : e.syscall ? 'Could not read or save a file (' + (e.code || 'I/O error') + ').'
   : String(e.message || 'Check the connection and try again.').slice(0, 350);
 
-function createImporter({ source, cfg, store, paths, settings, history, remote, cloudPathsFor, noteNewMedia, nudgeBackup }) {
+function createImporter({ source, cfg, store, paths, settings, history, remote, screen, cloudPathsFor, noteNewMedia, nudgeBackup }) {
   if (!Object.hasOwn(sources, source)) throw Error('Unknown source.');
   const file = path.join(paths.DATA_DIR, source + '-files.ndjson');
   const catalog = create({ cfg, store, cloudPathsFor });
@@ -73,6 +73,13 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
     const name = safeName(item.name, item.mime);
     const kind = mediaKind(item.mime, name);
     if (item.size === 0 || (source === 'photofolder' && !['image','video'].includes(kind))) { run.skipped++; return; }
+    // A skip refers to a particular revision. Keep the account, path and
+    // provider ID out of its identifier. There is no receipt until saved.
+    const candidate = source + '_' + sha(JSON.stringify([source, key, item.revision ?? '']));
+    const before = await screen?.before({ id: candidate, source, kind, name, mime: item.mime, size: item.size, signal });
+    signal.throwIfAborted();
+    if (before?.action === 'skip') { run.autoSkipped++; return; }
+    const restoring = before?.action === 'keep';
     const sub = kind === 'image' ? 'images' : kind === 'video' ? 'videos' : 'files';
     const directory = kind === 'image' ? cfg.IMAGES_DIR : kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
     await fs.mkdir(directory, { recursive: true });
@@ -87,9 +94,18 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
       const size = (await fs.stat(temporary)).size;
       if (!size || (item.size != null && item.size !== size)) throw Error('Download size changed. The file will be retried.');
       const hash = await hashFile(temporary, signal), release = await catalog.lock(hash, signal);
+      let releaseClaim;
       try {
         let record = await catalog.find({ hash, size }, signal);
+        if (restoring && screen.claimRetry) {
+          releaseClaim = screen.claimRetry(candidate);
+          if (!releaseClaim) { run.autoSkipped++; return; }
+        }
         if (record) {
+          if (restoring && !record.purged && !record.hidden && store.isImportHeld?.(record) &&
+              !(store.isHidden ? store.isHidden(record.id) : store.hiddenIds?.().has(record.id))) {
+            await screen.release(record);
+          }
           catalog.link(record, origin, name);
           run.duplicates++;
         } else {
@@ -97,28 +113,43 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
           const ts = Number(item.date) > 0 && Number(item.date) < 8640000000000000 ? Number(item.date) : Date.now();
           const filename = existing?.filename || new Date(ts).toISOString().slice(0, 10).replaceAll('-', '') + '__' + source + '__' + hash.slice(0, 24) + '__' + name;
           const destination = !existing ? directory : existing.kind === 'image' ? cfg.IMAGES_DIR : existing.kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
-          signal.throwIfAborted();
-          await commitAttachment({ temporary, target: path.join(destination, filename), hash }, signal, { fromInternet: sub === 'files' });
           record = existing || { id, source: origin, kind, filename, hash, size, ts, dir:'in', chat: sources[source],
             importedAt: Date.now(), dateSource: source, importMethod: local ? 'folder' : 'api',
             originalFilename: name, docName: name, mimetype: item.mime, number:'', caption:'', generated:false, cloud:false,
             serve:'/media/' + sub + '/' + encodeURIComponent(filename) };
+          // Repairing a missing copy reuses its original decision. Inspect
+          // only genuinely new bytes, while this hash's import lock is held.
+          let decision;
+          if (!existing && screen) {
+            decision = restoring ? before : await screen.inspect({
+              id, source: origin, kind, name, mime: item.mime, size, signal, file: temporary, hash,
+            });
+            if (restoring) record.importKept = true;
+          }
+          signal.throwIfAborted();
+          await commitAttachment({ temporary, target: path.join(destination, filename), hash }, signal, { fromInternet: sub === 'files' });
+          // Applying can persist a label. Wait for a verified local file.
+          const held = existing ? store.isImportHeld?.(existing) : await screen?.apply(record, decision);
           if (existing || store.addRecord(record)) {
-            run.saved++; run[kind === 'image' ? 'images' : kind === 'video' ? 'videos' : 'files']++;
-            noteNewMedia(record);
-            if (source !== 'pcloud') nudgeBackup(record);
+            if (held) run[decision?.action === 'skip' ? 'autoSkipped' : 'held']++;
+            else {
+              run.saved++; run[kind === 'image' ? 'images' : kind === 'video' ? 'videos' : 'files']++;
+              noteNewMedia(record);
+              if (source !== 'pcloud') nudgeBackup(record);
+            }
           }
         }
         const receipt = { key, id: record.id, revision: item.revision, hash, size };
         await fs.appendFile(file, '\n' + JSON.stringify(receipt), { mode: 0o600 });
         seen.set(key, receipt);
-      } finally { release(); }
+        if (restoring) screen.restored(candidate);
+      } finally { releaseClaim?.(); release(); }
     } finally { await fs.unlink(temporary).catch(() => {}); }
   }
   const origin = source === 'photofolder' ? 'googlephotos' : source;
   async function scan(options, signal) {
     const run = progress = { at: Date.now(), total:0, saved:0, images:0, videos:0, files:0, duplicates:0,
-      unchanged:0, failed:0, skipped:0, firstError:null, complete:false, cancelled:false };
+      unchanged:0, failed:0, skipped:0, autoSkipped:0, held:0, firstError:null, complete:false, cancelled:false };
     const issue = e => { run.failed++; run.firstError ||= message(e); };
     try {
       await fs.mkdir(paths.DATA_DIR, { recursive:true });
@@ -211,7 +242,7 @@ function get(source) {
     const remote = ['googledrive','dropbox'].includes(source) ? require('./remote-drives').createDrive({
       source, settings, onLinked: () => get(source).schedule(true),
     }) : null;
-    const importer = createImporter({ source, remote, cfg:require('./config'), store:require('./store'), settings,
+    const importer = createImporter({ source, remote, screen:require('./import-screen'), cfg:require('./config'), store:require('./store'), settings,
       history:require('./source-history'), paths:require('./paths'), cloudPathsFor:r => require('./backup').cloudPathsFor(r),
       noteNewMedia:r => require('./ai').noteNewMedia(r), nudgeBackup:r => require('./backup').nudge(r) });
     instances.set(source, importer);

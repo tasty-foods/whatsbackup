@@ -606,10 +606,14 @@
       <div class="cl-import-heading">
         <h3 id="cl-imports-title">Review imports</h3>
         <label class="row toggle">
-          <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
-          <span>Hold likely Gmail logos and tracking pixels here</span>
+          <input type="checkbox" id="cl-screen" aria-describedby="cl-hold-status" disabled><span class="switch"></span>
+          <span>Check before importing</span>
         </label>
       </div>
+      <label class="row toggle" id="cl-legacy-hold">
+        <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
+        <span>Hold likely Gmail logos and tracking pixels here</span>
+      </label>
       <p class="muted small" id="cl-hold-status" role="status"></p>
       <div class="cl-import-actions">
         <select aria-label="Filter import suggestions" id="cl-import-filter" class="txt"></select>
@@ -621,6 +625,16 @@
       <div id="cl-import-list"></div>
       <button class="btn small" id="cl-import-more" hidden>Show more</button>
       <p class="muted small" id="cl-import-result" role="status"></p>
+      <details id="cl-skipped">
+        <summary>Skipped imports <span id="cl-skipped-count"></span></summary>
+        <p class="muted small">Originals stay at the source. Files skipped before download can be fetched again while the original is available. Staged copies stay on this PC.</p>
+        <div id="cl-skipped-list"></div>
+        <div class="cl-import-actions">
+          <button class="btn small" id="cl-skip-back" hidden>Previous</button>
+          <button class="btn small" id="cl-skip-next" hidden>Next</button>
+          <span class="muted small" id="cl-skip-result" role="status"></span>
+        </div>
+      </details>
     </section>
     <dialog id="cl-preview" class="wb-action-dialog" aria-labelledby="cl-preview-title">
       <header><h2 id="cl-preview-title">Held image</h2><form method="dialog"><button class="btn small">Close</button></form></header>
@@ -774,6 +788,16 @@
   </div>
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
+    <article>
+      <p class="release-version">Version 2.15.0</p>
+      <div><h2>Check files before they enter your Library</h2>
+        <ul>
+          <li>Turn on <b>Clean up → Review imports → Check before importing</b> to filter common email graphics and look for junk in new imports.</li>
+          <li>Choose <b>Keep in Library</b> or <b>Skip</b> for uncertain files. Recover mistakes from <b>Skipped imports</b>.</li>
+          <li>Document checks run locally. Image checks use your existing AI permissions and budget.</li>
+        </ul>
+      </div>
+    </article>
     <article>
       <p class="release-version">Version 2.14.0</p>
       <div><h2>Find files across your accounts</h2>

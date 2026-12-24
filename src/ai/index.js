@@ -16,7 +16,7 @@ const label = require('./label');
 const arrange = require('./arrange');
 const probeMod = require('./probe');
 const { probe } = probeMod;
-const { PRESETS, costOf, audioCapCostOf } = require('./presets');
+const { PRESETS, costOf, audioCapCostOf, priceFor } = require('./presets');
 const { AiError, reachable } = require('./provider');
 // Who is resting, for how long, and how fast to ask: see limits.js.
 const limits = require('./limits');
@@ -640,6 +640,15 @@ function noteNewMedia(rec) {
     if (kind !== 'image' && kind !== 'video' && !(kind === 'document' && s.aiSendDocumentText)) return;
   }
   if (!kindOn(s, kind)) return;
+  if (kind === 'image') {
+    const digest = rec.hash || rec.contentHash;
+    if (digest && paidScreenFailures.has(digest)) return;
+    if (digest && screened.has(digest)) {
+      try { if (rememberImportLabel(rec, screened.get(digest))) return; }
+      catch (_) { return; } // The paid result remains available if the index was temporarily busy.
+    }
+    if (digest && ai.isLabelled('image', rec.id, label.imageHash(digest))) return;
+  }
   if (label.unreadReason(rec)) return;
   ai.enqueue(JOB_FOR_KIND[kind], rec.id);
   kick();
@@ -664,8 +673,9 @@ function noteNewMessages(chatId) {
 // when the runner takes the job, before any provider gets the file.
 const recordById = (id) => {
   const rec = store.get(id);
-  return rec && !rec.purged && !rec.hidden && !store.isHidden?.(id) ? rec : null;
+  return rec && !rec.purged && !rec.hidden && !store.isHidden?.(id) && !store.isImportHeld?.(rec) ? rec : null;
 };
+const heldMember = set => set?.members?.some(id => store.isImportHeld?.(store.get(id)));
 
 const needsOf = (job) => {
   const context = { task: job.type, record: recordById(job.ref_id) };
@@ -740,7 +750,14 @@ async function runJobOnChain(job, forceYiddish = false) {
     const onUsage = (receipt) => { recordUsage(receipt); settleCost(item); if ((receipt.costCap || receipt.cost || 0) > 0) hadUsage = true; };
     // The cap is looked at before every single request, not only between
     // batches: a job of many calls stops at the first one over it.
-    const beforeCall = (most) => clearToSend(item, most);
+    const beforeCall = async (most) => {
+      await clearToSend(item, most);
+      // A file can be set aside while decoding or waiting for the provider.
+      if ((MEDIA_JOBS.includes(job.type) && !recordById(job.ref_id)) ||
+          (job.type === 'finals_set' && heldMember(ai.getFinalSet(job.ref_id)))) {
+        throw new AiError('File is no longer in the Library.', { kind: 'hidden' });
+      }
+    };
     const jobCfg = { ...cfg, onUsage, beforeCall };
     // A voice note is two calls: speech to text, then a summary by a chat
     // model - whichever one in the chain is free to take it, not only the
@@ -774,6 +791,7 @@ async function runJobOnChain(job, forceYiddish = false) {
     } catch (e) {
       const status = e instanceof AiError ? e.status : 0;
       const kind = e instanceof AiError ? e.kind : '';
+      if (kind === 'hidden') return { skipped: e.message };
       // Over the cap: nothing more is asked. The job is handed back as it was.
       if (kind === 'budget') throw e;
       // Who refused, when it was not the model the job started on (the chat
@@ -865,6 +883,7 @@ async function runOneJob(cfg, job, opts = {}) {
     const set = ai.getFinalSet(job.ref_id);
     if (!set) return { skipped: 'set no longer exists' };
     if (set.status !== 'pending') return { cached: true };
+    if (heldMember(set)) return { skipped: 'A file in this set is awaiting import review.' };
     state.current = 'versions in ' + (set.chat || '');
     const r = await finals().judgeSet(cfg, set);
     // Its files are gone: the set leaves "waiting to be judged", or it would
@@ -930,6 +949,11 @@ function budgetExceeded() {
 // fit if the others came back free waits for them. One on its own is sent as
 // long as anything is left.
 const openCosts = new Map();              // who sent it -> the most it may cost
+function reservedCost() {
+  let total = 0;
+  for (const amount of openCosts.values()) total += amount;
+  return total;
+}
 let costWaiters = [];
 function settleCost(who) {
   if (!openCosts.delete(who)) return;
@@ -940,9 +964,9 @@ async function clearToSend(who, most = 0) {
   settleCost(who);
   for (;;) {
     if (budgetExceeded()) throw new AiError('The monthly budget cap was reached.', { kind: 'budget', retryable: true });
-    let others = 0;
-    for (const cost of openCosts.values()) others += cost;
-    if (!others || remainingBudget() > others) break;
+    const others = reservedCost();
+    const room = remainingBudget();
+    if (!others || (room >= others + most && room > others)) break;
     await new Promise((resolve) => costWaiters.push(resolve));
   }
   if (most > 0) openCosts.set(who, most);
@@ -1099,6 +1123,11 @@ function unpark() {
 }
 
 const vectorsOff = () => settings.read().aiEmbeddings === false;
+function heldVector(job) {
+  if (!store.isImportHeld) return false;
+  const match = /^(?:image|video|document|audio):(.+)$/.exec(job.ref_id);
+  return !!match && store.isImportHeld(store.get(match[1]));
+}
 // Vectors the owner asked for by name are made again even when they are there,
 // whoever comes to do them; over the switch only if it was off at that time.
 let vectorsAsked = new Set(), overSwitch = false;               // job ids
@@ -1116,9 +1145,10 @@ let embedThere = false;                   // whether its provider was there at t
 // when none is, it is the service. Returns [{ jobs, r }] or [{ jobs, error }];
 // `own` marks that one text.
 async function embedParts(who, batch, remake) {
-  const beforeCall = (most) => {
+  const beforeCall = async (most) => {
     if (stopAsked() || (vectorsOff() && !(remake && overSwitch))) throw new AiError('Search by meaning was switched off.', { kind: 'paused' });
-    return clearToSend('embed', most);
+    await clearToSend('embed', most);
+    if (batch.some(heldVector)) throw new AiError('A file was set aside before indexing.', { kind: 'paused' });
   };
   const send = (jobs) => embedMod().embedBatch({ ...who, onUsage: recordUsage, beforeCall }, jobs, { keep: !remake }).finally(() => settleCost('embed'));
   const made = (part) => !part.error && part.r.embedded !== 0;
@@ -1191,6 +1221,13 @@ async function drainQueue(cfg, selection = {}, { leave = [] } = {}) {
       const remake = vectorsAsked.has(batch[0].id);
       ai.releaseJobs(batch.filter((j) => vectorsAsked.has(j.id) !== remake).map((j) => j.id));
       batch = batch.filter((j) => vectorsAsked.has(j.id) === remake);
+      // A queued embedding could still contain a previous image description.
+      batch = batch.filter(j => {
+        if (!heldVector(j)) return true;
+        endVector(j, 'skipped', 'File is awaiting import review.');
+        return false;
+      });
+      if (!batch.length) continue;
       state.current = 'embedding ' + batch.length + ' items';
       // Queued before search by meaning was switched off.
       const off = vectorsOff() && !(remake && overSwitch);
@@ -1623,7 +1660,8 @@ async function run(options = {}, again = null) {
 const cancel = () => {
   // Nothing running and nothing waiting: there is nothing to pause. Setting
   // the pause anyway quietly switched automatic sorting off.
-  if (!state.running && !ai.jobCounts().queued) return { ok: true, idle: true, message: 'Nothing is running.' };
+  if (!state.running && !ai.jobCounts().queued && !screenController) return { ok: true, idle: true, message: 'Nothing is running.' };
+  screenController?.abort();
   cancelRequested = true; settings.write({ aiPaused: true }); state.message = 'Paused. The current item finishes; queued work is kept for Resume.'; return { ok: true };
 };
 
@@ -1819,6 +1857,118 @@ async function kick() {
   }
 }
 
+// Importers may be scanning several sources at once. Allow one extra image
+// request across all of them, sharing the runner's pacing and reservations.
+// No Library label is stored until the caller keeps the original.
+const screened = new Map(), paidScreenFailures = new Set();
+let screenController = null, screenTail = Promise.resolve(), screeningClosed = false;
+function rememberImportLabel(rec, result) {
+  if (!rec?.id || rec.kind !== 'image' || store.isImportHeld?.(rec) || !result?.label || result.provider === 'demo' ||
+      !/^[a-f0-9]{64}$/.test(result.hash) || result.hash !== (rec.hash || rec.contentHash)) return false;
+  const contentHash = label.imageHash(result.hash);
+  if (!ai.isLabelled('image', rec.id, contentHash)) {
+    ai.putLabel({ kind: 'image', refId: rec.id, contentHash, label: result.label,
+      model: result.model, provider: result.provider, usage: result.usage, cost: result.cost });
+  }
+  screened.delete(result.hash);
+  return true;
+}
+function screeningOn() {
+  const s = settings.read();
+  return !screeningClosed && s.importScreening === true && s.aiEnabled && s.aiConsent &&
+    !s.aiPaused && s.aiAnalyseImages !== false && ['imports', 'assist', 'auto'].includes(s.aiMode);
+}
+async function screenImportImage({ file, expectedHash, signal, canSend } = {}) {
+  if (!file || signal?.aborted || !screeningOn()) return null;
+  const controller = screenController ||= new AbortController();
+  const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const allowed = () => !combined.aborted && screeningOn() && (!canSend || canSend() === true);
+  const task = screenTail.then(async () => {
+    if (!allowed()) return null;
+    const { prepare, protect } = require('./import-image');
+    const prepared = await prepare(file, combined);
+    if (!prepared || !allowed()) return null;
+    const { hash } = prepared;
+    // A Takeout path can be replaced between deduplication and this read.
+    // Match the exact bytes held by the decoder before any cache or AI use.
+    if (expectedHash !== undefined && expectedHash !== hash) return null;
+    if (paidScreenFailures.has(hash)) return null;
+    if (screened.has(hash)) return screened.get(hash);
+    const saved = ai.labelByHash('image', label.imageHash(hash));
+    if (saved?.label && saved.provider !== 'demo') {
+      return { hash, label: protect(saved.label), model: saved.model, provider: saved.provider, cost: 0, cached: true };
+    }
+    if (budgetExceeded()) return null;
+    await prepareAutoRouting();
+    if (!allowed()) return null;
+    const request = label.imageRequest(await prepared.pixels(), null, combined);
+    const needs = { task: 'label_image', needsVision: true, request };
+    const tried = new Set();
+    while (allowed() && !budgetExceeded()) {
+      const cfg = pickProvider(needs);
+      if (!cfg || cfg.provider === 'demo' || (!priceFor(cfg.provider, cfg.model) && !limits.onFreePlan(cfg.provider))) return null;
+      const lane = cfg.provider + '|' + cfg.model;
+      if (tried.has(lane)) return null;
+      tried.add(lane);
+      const meter = require('./request-meter').createRequestMeter({ store: ai, kind: 'import', model: cfg.model, provider: cfg.provider });
+      let answered = false, received = false, reserve = 0;
+      const beforeCall = most => {
+        // Pacing can take time. Confirm the same consent, key, endpoint and
+        // model are still selected immediately before releasing the pixels.
+        const current = allowed() && pickProvider(needs);
+        if (!current || ['provider','model','apiKey','baseUrl'].some(k => current[k] !== cfg[k]) ||
+            !Number.isFinite(most) || most < 0 || budgetExceeded() || !(remainingBudget() >= reservedCost() + most)) {
+          throw new AiError('Import image analysis unavailable.', { kind: 'paused' });
+        }
+        reserve = most;
+        if (reserve > 0) openCosts.set(request, reserve);
+        if (cfg.automatic) lastAutoChoice = { model: cfg.model, role: cfg.autoRole, reason: cfg.autoReason, task: needs.task, at: Date.now() };
+      };
+      const onUsage = receipt => {
+        if (received) return;
+        received = true;
+        // A missing token count on a paid model must not quietly reopen its
+        // budget. Keep reported costs separate from this provisional cap.
+        meter.onUsage(reserve && !receipt.costCap && !receipt.cost && !receipt.freePlan
+          ? { ...receipt, costCap: reserve } : receipt);
+        settleCost(request);
+      };
+      try {
+        const response = await require('./provider').complete({ ...cfg, beforeCall, onUsage }, request);
+        onUsage(response);
+        const result = { hash, label: protect(label.imageLabel(response.json, true)),
+          provider: cfg.provider, model: cfg.model, usage: response.usage, cost: response.cost };
+        answered = true;
+        // Covers concurrent copies and a recently held image later released.
+        // Never retain pixels or persist a discarded image in the search index.
+        if (screened.size >= 128) screened.delete(screened.keys().next().value);
+        screened.set(hash, result);
+        return allowed() ? result : null;
+      } catch (error) {
+        if (received || error.usageCharged || error.paidResponse) {
+          if (paidScreenFailures.size >= 2048) paidScreenFailures.delete(paidScreenFailures.values().next().value);
+          paidScreenFailures.add(hash);
+          return null;
+        }
+        if (combined.aborted || error.kind === 'paused' || !limits.restAfter(error, cfg)) return null;
+      } finally {
+        settleCost(request);
+        meter.finish({ ok: answered });
+      }
+    }
+    return null;
+  }).catch(() => null);
+  screenTail = task;
+  try { return await task; }
+  finally { if (screenTail === task) screenController = null; }
+}
+async function shutdown() {
+  screeningClosed = true;
+  screenController?.abort();
+  await screenTail;
+  screened.clear(); paidScreenFailures.clear();
+}
+
 // One text call for the search box ("interpret with AI"), on whichever
 // provider will take it, booked on the ledger like everything else.
 let searching = false;
@@ -1827,7 +1977,7 @@ async function searchCompletion(request) {
   const beforeCall = (most) => {
     const s = settings.read();
     if (!s.aiEnabled || !s.aiConsent) throw new Error('Enable AI and accept its notice in Settings to interpret natural language.');
-    if (budgetExceeded()) throw new Error('The monthly AI budget is reached.');
+    if (budgetExceeded() || (most > 0 && reservedCost() + most > remainingBudget())) throw new Error('The monthly AI budget is reached.');
     if (most > 0) openCosts.set(request, most);
   };
   beforeCall();
@@ -1877,7 +2027,7 @@ async function findCompletion(request, { task = 'find_plan', complex = false, ca
     if (request.signal?.aborted) throw refuseFind('Search cancelled.', 'cancelled');
     if (!s.aiEnabled || !s.aiConsent) throw refuseFind('AI is switched off.', 'off');
     if (needsVision && (s.aiAnalyseImages === false || !canSendImages?.(s))) throw refuseFind('Picture review is unavailable.', 'off');
-    if (budgetExceeded()) throw refuseFind('The monthly AI budget is reached.', 'budget');
+    if (budgetExceeded() || (most > 0 && reservedCost() + most > remainingBudget())) throw refuseFind('The monthly AI budget is reached.', 'budget');
     if (most > 0) openCosts.set(request, most);         // the queue leaves room for it
   };
   beforeCall();
@@ -1984,6 +2134,7 @@ function embedConfig() {
 }
 
 module.exports = {
+  screenImportImage, rememberImportLabel, shutdown,
   setYiddishToolsKey, hasYiddishToolsKey,
   setKey, setKeys, forgetKey, hasKey, config, configFor, status, estimate, census, chainProviders, capabilities, embedConfig, vectorCount, pickProvider, prepareAutoRouting, autoRoutingStatus, remainingBudget,
   listModels: (options = {}) => {

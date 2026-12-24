@@ -1,6 +1,6 @@
 # WhatsBackUp
 
-**Version 2.14.0** · Search photos and documents from Gmail, pCloud Drive, Google Drive and Dropbox in one Library. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
+**Version 2.15.0** · Search photos and documents from Gmail, pCloud Drive, Google Drive and Dropbox in one Library. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
 
 Choose an archive folder, then link WhatsApp now or later. Search opens with recent files. In Library, use **Files & audio** for documents and recordings. **Show original message** opens a matching saved WhatsApp message. **Back** (Alt + Left) returns to your last view. The website lets visitors try these paths with fictional data.
 

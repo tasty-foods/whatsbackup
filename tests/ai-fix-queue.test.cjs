@@ -13,7 +13,7 @@ const limitsLib = require('../src/ai/limits');
 
 const DAY = 24 * 3600 * 1000;
 const load = (file, deps, extra = {}) => {
-  const context = { module: { exports: {} }, require: (name) => { if (!(name in deps)) throw new Error('Unexpected dependency: ' + name); return deps[name]; }, console, setTimeout, clearTimeout, Buffer, ...extra };
+  const context = { module: { exports: {} }, require: (name) => { if (!(name in deps)) throw new Error('Unexpected dependency: ' + name); return deps[name]; }, console, setTimeout, clearTimeout, Buffer, AbortController, AbortSignal, ...extra };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/ai', file), 'utf8'), context);
   return context.module.exports;
 };
@@ -59,6 +59,215 @@ const jobs = (db) => Object.fromEntries(db.prepare('SELECT type, ref_id, state, 
 const age = (db, ms) => db.prepare('UPDATE ai_jobs SET updated_at = updated_at - ?').run(ms);
 const paid = (cfg, cost = 0.01) => cfg.onUsage({ usage: { in: 100, out: 10 }, cost, costCap: cost });
 const cutOff = (cfg) => { paid(cfg); throw new AiError('ran out of room mid-answer', { kind: 'length', retryable: false }); };
+
+// The same SQLite ledger as the queue, with only the network boundary mocked.
+async function screenFixture(t, overrides = {}) {
+  const sharp = require('sharp'), crypto = require('node:crypto');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'wb-screen-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'private-mail-subject.part');
+  const pixels = await sharp({ create: { width: 1500, height: 90, channels: 3, background: '#355568' } })
+    .withExif({ IFD0: { Artist: 'private-artist' } }).png().toBuffer();
+  fs.writeFileSync(file, pixels);
+  const hash = crypto.createHash('sha256').update(pixels).digest('hex');
+  const sent = [];
+  const provider = { ...require('../src/ai/provider'), complete: async (cfg, request) => {
+    await provider.paced?.(request, cfg);
+    await cfg.beforeCall(provider.completionCap(cfg, request));
+    sent.push({ model: cfg.model, provider: cfg.provider, request });
+    if (provider.answer) return provider.answer(cfg, request);
+    const receipt = { usage: { in: 1600, out: 300 }, cost: 0.001, costCap: 0.001 };
+    cfg.onUsage(receipt);
+    return { ...receipt, json: provider.json || { caption: 'A sales offer with a coupon', kind: 'design',
+      details: ['Large lettering'], cleanupHint: 'promotion', cleanupConfidence: 0.99 } };
+  } };
+  const h = harness(t, async () => ({}), { prefs: { aiProvider: 'openai', aiModel: 'gpt-5-mini',
+    aiMode: 'imports', aiMonthlyBudget: 1, importScreening: true, ...overrides },
+    deps: { './presets': require('../src/ai/presets'), './provider': provider,
+      './models': { getModels: async () => ({ ok: true, models: ['gpt-5-mini', 'gpt-6-luna'] }) } } });
+  const label = load('label.js', { ...h.deps, fs, path, '../content/files': { extract: async () => ({ hash }) },
+    '../content/label-data': require('../src/content/label-data') });
+  Object.assign(h.deps['./label'], label);
+  h.deps['./import-image'] = load('import-image.js', { sharp, 'node:fs/promises': fs.promises, 'node:crypto': crypto, './label': label,
+    '../cleanup/import-review': require('../src/cleanup/import-review') });
+  h.runner.setKey('test-key');
+  return { ...h, file, hash, provider, label, sent, screen: options => h.runner.screenImportImage({ file, ...options }) };
+}
+
+test('screening reads temporary raster bytes once, strips metadata and reuses the same searchable label', async t => {
+  const h = await screenFixture(t);
+  const [r, copy] = await Promise.all([h.screen(), h.screen()]);
+  assert.equal(h.sent.length, 1);
+  assert.equal(r.hash, h.hash);
+  assert.equal(copy.label.cleanupHint, 'promotion');
+  assert.equal(r.label.cleanupConfidence, 0.99);
+  assert.equal(r.label.details[0], 'Large lettering');
+  const { request } = h.sent[0];
+  assert.ok(request.schema.required.includes('cleanupConfidence'));
+  assert.ok(request.schema.properties.cleanupHint.enum.includes('review'));
+  assert.doesNotMatch(JSON.stringify(request), /private-mail|private-artist/);
+  const image = await require('sharp')(Buffer.from(request.images[0].data, 'base64')).metadata();
+  assert.equal(image.format, 'jpeg'); assert.equal(image.width, 1280); assert.equal(image.exif, undefined);
+  const rec = { id: 'kept', source: 'gmail', kind: 'image', hash: h.hash, size: 2048 };
+  assert.equal(h.ledger.getLabel('image', rec.id), null, 'preflight alone does not add a Library label');
+  assert.equal(h.runner.rememberImportLabel({ ...rec, hash: 'unrelated' }, r), false);
+  assert.equal(h.runner.rememberImportLabel(rec, r), true);
+  h.runner.noteNewMedia(rec);
+  assert.equal(h.ledger.jobCounts().queued, 0);
+  assert.equal(h.label.currentLabel(h.ledger.getLabel('image', rec.id)), true);
+  assert.equal((await h.label.labelImage({}, rec)).cached, true);
+  assert.equal((await h.screen()).cached, true);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.ledger.spendCapSince(0), 0.001);
+});
+
+test('screening respects opt-in, image and mode controls, credential changes, and rejects disguised documents', async t => {
+  const h = await screenFixture(t);
+  for (const [key, value] of Object.entries({ importScreening:false, aiConsent:false, aiEnabled:false, aiPaused:true,
+    aiMode:'manual', aiAnalyseImages:false, aiModel:'unpriced-model', aiMonthlyBudget:0.003 })) {
+    const old = h.prefs[key]; h.prefs[key] = value;
+    assert.equal(await h.screen(), null, key); h.prefs[key] = old;
+  }
+  h.provider.paced = () => { h.prefs.aiPaused = true; };
+  assert.equal(await h.screen(), null);
+  h.prefs.aiPaused = false;
+  let allow = true;
+  h.provider.paced = () => { allow = false; };
+  assert.equal(await h.screen({ canSend: () => allow }), null);
+  h.provider.paced = () => h.runner.setKey('replaced');
+  assert.equal(await h.screen(), null);
+  h.provider.paced = null;
+  for (const bytes of ['%PDF-1.6\nprivate invoice', '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"></svg>']) {
+    fs.writeFileSync(h.file, bytes); assert.equal(await h.screen(), null);
+  }
+  assert.equal(h.sent.length, 0); assert.equal(h.ledger.spendCapSince(0), 0);
+});
+
+test('a replaced Takeout file cannot use another digest or reach the vision provider', async t => {
+  const h = await screenFixture(t);
+  const original = fs.readFileSync(h.file);
+  const other = await require('sharp')(original).flop().jpeg().toBuffer();
+  fs.writeFileSync(h.file, other);
+  assert.equal(await h.screen({ expectedHash: h.hash }), null);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.ledger.spendSince(0), 0);
+  fs.writeFileSync(h.file, original);
+  assert.equal((await h.screen({ expectedHash: h.hash })).hash, h.hash);
+  assert.equal(await h.screen({ expectedHash: 'f'.repeat(64) }), null, 'cached results must match too');
+  assert.equal(h.sent.length, 1);
+});
+
+test('screening uses Auto, preserves personal content, and reuses a held result only after release', async t => {
+  const h = await screenFixture(t, { aiOpenaiModelMode:'auto' });
+  h.provider.json = { caption:'Invoice number 7582', kind:'design', cleanupHint:'promotion', cleanupConfidence:1 };
+  const result = await h.screen();
+  assert.equal(result.model, 'gpt-6-luna');
+  assert.equal(result.label.cleanupHint, 'keep');
+  const rec = { id:'release', source:'googlephotos', kind:'image', contentHash:h.hash, size:4096 };
+  h.deps['../store'].isImportHeld = () => true;
+  assert.equal(h.runner.rememberImportLabel(rec, result), false);
+  h.runner.noteNewMedia(rec);
+  assert.equal(h.ledger.getLabel('image', rec.id), null);
+  h.deps['../store'].isImportHeld = () => false;
+  h.runner.noteNewMedia(rec);
+  assert.equal(h.ledger.getLabel('image', rec.id).label.cleanupHint, 'keep');
+  assert.equal(h.sent.length, 1);
+});
+
+test('stale media and embedding jobs skip held files, including a file held during provider pacing', async t => {
+  const held = new Set(['held']);
+  const sent = [], vectors = [];
+  const records = ['held', 'late', 'kept'].map(id => ({ id, kind:'image', source:'gmail' }));
+  const h = harness(t, async (type, cfg, id) => {
+    if (id === 'late') held.add(id);
+    await cfg.beforeCall(0.01);
+    sent.push(id); paid(cfg); return {};
+  }, { records, prefs:{ aiEmbeddings:true }, embed:vectorsOf({ embedBatch:async (cfg, list) => {
+    await cfg.beforeCall(0);
+    vectors.push(...list.map(j => j.ref_id));
+    return { results:new Map(list.map(j => [j.id, {}])) };
+  } }) });
+  h.deps['../store'].isImportHeld = rec => held.has(rec?.id);
+  h.ledger.putFinalSet({ setKey:'with-held', kind:'image', members:['kept','held'], status:'pending' });
+  h.ledger.enqueue('finals_set', 'with-held');
+  for (const { id } of records) {
+    h.ledger.enqueue('label_image', id);
+    h.ledger.enqueue('embed', 'image:' + id);
+  }
+  await h.runner.kick();
+  assert.deepEqual(sent, ['kept']);
+  assert.deepEqual(vectors, ['image:kept']);
+  assert.equal(h.ledger.spendSince(0), 0.01);
+  assert.equal(jobs(h.db)['label_image held'].state, 'skipped');
+  assert.equal(jobs(h.db)['label_image late'].state, 'skipped');
+  assert.equal(jobs(h.db)['embed image:held'].state, 'skipped');
+  assert.equal(jobs(h.db)['finals_set with-held'].state, 'skipped');
+});
+
+test('paid invalid image responses are metered once without retry by another provider or automatic labelling', async t => {
+  const h = await screenFixture(t, { aiChainEnabled:true, aiChain:['gemini'] });
+  h.runner.setKeys({ openai: 'test-key', gemini: 'backup' });
+  h.provider.answer = cfg => { paid(cfg); throw new AiError('Incomplete', { kind: 'length' }); };
+  assert.equal(await h.screen(), null);
+  assert.equal(await h.screen(), null);
+  h.runner.noteNewMedia({ id:'failed', source:'gmail', kind:'image', hash:h.hash, size:2048 });
+  assert.equal(h.ledger.jobCounts().queued, 0);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.ledger.spendCapSince(0), 0.01);
+});
+
+test('an unpaid refusal can fall back once, with review distinct from a confident skip and missing usage reserved', async t => {
+  const h = await screenFixture(t, { aiChainEnabled:true, aiChain:['gemini'] });
+  h.runner.setKeys({ openai: 'test-key', gemini: 'backup' });
+  h.provider.answer = cfg => {
+    if (cfg.provider === 'openai') throw new AiError('Access denied', { kind:'auth', status:401 });
+    return { json:{ caption:'A stylized offer', kind:'design', cleanupHint:'review', cleanupConfidence:'1' },
+      usage:{ in:0, out:0 }, cost:0, costCap:0 };
+  };
+  const result = await h.screen();
+  assert.deepEqual(h.sent.map(s => s.provider), ['openai', 'gemini']);
+  assert.equal(result.label.cleanupHint, 'review');
+  assert.equal(result.label.cleanupConfidence, 0);
+  assert.ok(h.ledger.spendCapSince(0) > 0);
+  assert.equal(h.ledger.spendSince(0), 0);
+});
+
+test('cancelling a paced image request is immediate', async () => {
+  const limits = limitsLib.create({ file: null }), controller = new AbortController();
+  await limits.pace('test|vision', 30000);
+  const waiting = limits.pace('test|vision', 30000, controller.signal);
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+});
+
+test('an active search and a screening request cannot both spend the same remaining budget', async t => {
+  const h = await screenFixture(t, { aiMonthlyBudget:0.02 });
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  h.provider.answer = async cfg => { started.resolve(); await finish.promise; paid(cfg); return { json:{} }; };
+  const work = h.runner.searchCompletion({ system:'Search', user:'Test', maxTokens:4500 });
+  await started.promise;
+  try { assert.equal(await h.screen(), null); }
+  finally { finish.resolve(); await work; }
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.ledger.spendCapSince(0), 0.01);
+});
+
+test('shutdown and pause abort screening in flight without changing settings during shutdown', async t => {
+  for (const action of ['shutdown', 'cancel']) {
+    const h = await screenFixture(t);
+    const started = Promise.withResolvers();
+    h.provider.answer = async (_, req) => new Promise((resolve, reject) => {
+      req.signal.addEventListener('abort', () => reject(req.signal.reason), { once:true }); started.resolve();
+    });
+    const work = h.screen();
+    await started.promise;
+    await h.runner[action]();
+    assert.equal(await work, null);
+    assert.equal(h.prefs.aiPaused, action === 'cancel');
+    assert.equal(await h.screen(), null);
+    assert.equal(h.sent.length, 1);
+  }
+});
 
 test('import-only analysis respects source, document sharing, chat and pause boundaries', async t => {
   const records = ['gmail','pcloud','googlephotos','googledrive','dropbox','whatsapp','chatgpt'].map(source => ({ id:source, kind:'image', source }));

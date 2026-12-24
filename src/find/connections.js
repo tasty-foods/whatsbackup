@@ -61,7 +61,7 @@ function createStatus({ cfg, store, google, picker, backup, archiveBackup, readS
     let imported = 0;
     const perSource = {};
     for (const row of store.everyRecord()) {
-      if (row.purged || row.sample || store.isHidden(row.id)) continue;
+      if (row.purged || row.sample || store.isHidden(row.id) || store.isImportHeld?.(row)) continue;
       for (const key of [row.source, ...Object.keys(row.alsoFrom || {})]) {
         if (key === 'googlephotos') imported++;
         if (key) perSource[key] = (perSource[key] || 0) + 1;

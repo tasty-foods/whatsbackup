@@ -252,33 +252,50 @@ const tidyList = (v, n = 8) => (Array.isArray(v) ? v : []).map((x) => String(x |
 const IMPORT_IMAGE_SCHEMA = {
   ...IMAGE_SCHEMA,
   properties: { ...IMAGE_SCHEMA.properties, cleanupHint: {
-    type: 'string', enum: ['keep', 'logo', 'newsletter', 'promotion', 'flyer'],
-    description: 'For manual review only. Pick logo only for a standalone email decoration. Newsletter, promotion or flyer must clearly be mass mail or a public announcement. Choose keep for personal photos, business designs, records, receipts and anything uncertain.',
+    type: 'string', enum: ['keep', 'review', 'logo', 'newsletter', 'promotion', 'flyer'],
+    description: 'Pick logo only for a standalone email decoration. Newsletter, promotion or flyer must clearly be mass mail or a public announcement. Use review when spam clues are mixed. Choose keep for ordinary personal photos, business designs, records and receipts.',
+  }, cleanupConfidence: {
+    type: 'number', description: 'Confidence from 0 to 1 in the cleanup category. Use a number close to 1 only for unambiguous visual evidence.',
   } },
-  required: [...IMAGE_SCHEMA.required, 'cleanupHint'],
+  required: [...IMAGE_SCHEMA.required, 'cleanupHint', 'cleanupConfidence'],
 };
+const imageHash = hash => `v${LABEL_VERSION}:${hash}:facts`;
+// No record is supplied while screening an import. The request then contains
+// just the same fixed instructions and pixels as an imported Library image.
+function imageRequest(image, rec, signal) {
+  const imported = !rec;
+  const hint = imported ? '' : (rec.caption || '').trim();
+  return {
+    system: IMAGE_SYSTEM,
+    user: imported ? 'Describe this imported image. Use only visual evidence for cleanupHint and cleanupConfidence. Keep people, personal photos, work products, documents, orders, invoices and personal records. Use review for possible junk with genuine spam clues but mixed evidence. Reserve logo, newsletter, promotion and flyer for unmistakable cases. With no clear junk clues choose keep.' :
+      `This photo was ${rec.dir === 'out' ? 'sent by the owner' : 'received'} in a chat called "${rec.chat}" on ${new Date(rec.ts).toISOString().slice(0, 10)}.`
+      + (hint ? `\ncaption: ${hint}` : '')
+      + '\nDescribe it.',
+    images: [image], ...(signal ? { signal } : {}),
+    imageDetail: 'high',
+    schema: imported ? IMPORT_IMAGE_SCHEMA : IMAGE_SCHEMA, schemaName: 'image_label', maxTokens: 3500,
+  };
+}
+function imageLabel(json, imported) {
+  const label = { ...visualLabel(json), ...extraFacts(json), index_version: LABEL_VERSION, index_profile: profile('image', require('../settings').read()), visual: true };
+  if (imported) {
+    const valid = IMPORT_IMAGE_SCHEMA.properties.cleanupHint.enum.includes(json.cleanupHint);
+    label.cleanupHint = valid ? json.cleanupHint : 'keep';
+    const confidence = json.cleanupConfidence;
+    label.cleanupConfidence = valid && Number.isFinite(confidence) && confidence >= 0 && confidence <= 1 ? confidence : 0;
+  }
+  return label;
+}
 async function labelImage(cfg, rec) {
   const prepared = await contentFiles.extract({ ...rec, kind: 'image' });
-  const hash = `v${LABEL_VERSION}:${prepared.hash}:facts`;
+  const hash = imageHash(prepared.hash);
   if (ai.isLabelled('image', rec.id, hash)) return { cached: true };
   // The same bytes read before under another id (a forward, a copy).
   const duplicate = ai.labelByHash('image', hash);
   if (duplicate) { ai.putLabel({ kind: 'image', refId: rec.id, contentHash: hash, label: duplicate.label, model: duplicate.model, provider: duplicate.provider, cost: 0 }); return { cached: true }; }
-
   const imported = ['gmail','pcloud','googledrive','dropbox','googlephotos'].includes(rec.source);
-  const hint = imported ? '' : (rec.caption || '').trim();
-  const res = await complete(cfg, {
-    system: IMAGE_SYSTEM,
-    user: imported ? 'Describe this imported image. Suggest a cleanup category using only visual evidence. Keep the image when uncertain.' :
-      `This photo was ${rec.dir === 'out' ? 'sent by the owner' : 'received'} in a chat called "${rec.chat}" on ${new Date(rec.ts).toISOString().slice(0, 10)}.`
-      + (hint ? `\ncaption: ${hint}` : '')
-      + '\nDescribe it.',
-    images: [prepared.image],
-    imageDetail: 'high',
-    schema: imported ? IMPORT_IMAGE_SCHEMA : IMAGE_SCHEMA, schemaName: 'image_label', maxTokens: 3500,
-  });
-  const label = { ...visualLabel(res.json), ...extraFacts(res.json), index_version: LABEL_VERSION, index_profile: profile('image', require('../settings').read()), visual: true };
-  if (imported && IMPORT_IMAGE_SCHEMA.properties.cleanupHint.enum.includes(res.json?.cleanupHint)) label.cleanupHint = res.json.cleanupHint;
+  const res = await complete(cfg, imageRequest(prepared.image, imported ? null : rec));
+  const label = imageLabel(res.json, imported);
   ai.putLabel({ kind: 'image', refId: rec.id, contentHash: hash, label, model: cfg.model, provider: cfg.provider, usage: res.usage, cost: res.cost });
   return { usage: res.usage, cost: res.cost, costCap: res.costCap };
 }
@@ -653,5 +670,6 @@ async function labelChat(cfg, chat) {
 }
 
 module.exports = { census, eachCandidate, skipReason, unreadReason, fileFor, kindOf, extOf, currentLabel, VISIBLE_KINDS,
+  imageRequest, imageLabel, imageHash, MAX_IMAGE_BYTES,
   labelImage, labelVideo, labelDocument, labelAudio, labelChat,
   IMAGE_SCHEMA, CHAT_SCHEMA, DOC_SCHEMA, AUDIO_SCHEMA, LABEL_VERSION, MAX_AUDIO_BYTES };

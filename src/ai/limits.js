@@ -300,7 +300,8 @@ function create({ file = null } = {}) {
   // A steady trickle rather than bursts: each provider/model has a minimum gap
   // between requests, which widens when told "too many this minute" and slowly
   // narrows back after successes. Requests queue for their slot in order.
-  async function pace(key, baseMs) {
+  async function pace(key, baseMs, signal) {
+    signal?.throwIfAborted();
     if (!baseMs || baseMs <= 0) return;
     const lane = lanes.get(key) || { next: 0, interval: baseMs, base: baseMs };
     lane.base = baseMs;
@@ -309,7 +310,16 @@ function create({ file = null } = {}) {
     const at = Math.max(now, lane.next);
     lane.next = at + lane.interval;
     lanes.set(key, lane);
-    if (at > now) await new Promise((r) => setTimeout(r, at - now));
+    if (at > now) await new Promise((resolve, reject) => {
+      const reserved = lane.next;
+      const stop = () => {
+        clearTimeout(timer);
+        if (lane.next === reserved) lane.next = at;
+        reject(signal.reason);
+      };
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, at - now);
+      signal?.addEventListener('abort', stop, { once: true });
+    });
   }
   function slower(key) { const l = lanes.get(key); if (l) l.interval = Math.min(30 * SEC, Math.round(l.interval * 1.6)); }
   function faster(key) { const l = lanes.get(key); if (l) l.interval = Math.max(l.base, Math.round(l.interval * 0.95)); }

@@ -19,6 +19,7 @@ const path = require('path');
 const cfg = require('./config');
 const settings = require('./settings');
 const messages = require('./messages');
+const store = require('./store');
 
 const FOLDER = 'Archive data';
 const NAMES = ['conversations.db', 'index.ndjson', 'library.json', 'quarantine.json', 'quarantine-manifest.ndjson'];
@@ -51,6 +52,30 @@ async function snapshotDatabase(file) {
   const sqlite = require('node:sqlite');
   if (typeof sqlite.backup === 'function') await sqlite.backup(db, file, { rate: 2000 });
   else db.exec("VACUUM INTO '" + file.replace(/'/g, "''") + "'");
+}
+
+// Held files stay on this PC, including their names and email details. Read
+// one generation of the index up to its original length so new appends wait
+// until the next copy. Filter locally, before staging anything in the cloud.
+async function snapshotIndex(live, file) {
+  const input = await fs.promises.open(live, 'r');
+  async function* rows() {
+    const { size } = await input.stat();
+    if (!size) return;
+    let batch = '';
+    for await (const line of input.readLines({ end: size - 1 })) {
+      if (!line.trim()) continue;
+      let rec;
+      try { rec = JSON.parse(line); }
+      catch (_) { throw new Error('The list of saved files has a damaged line. The cloud copy was left unchanged.'); }
+      if (store.isImportHeld(rec)) continue;
+      batch += line + '\n';
+      if (batch.length >= 256 * 1024) { yield batch; batch = ''; }
+    }
+    if (batch) yield batch;
+  }
+  try { await fs.promises.writeFile(file, rows()); }
+  finally { await input.close(); }
 }
 
 // Every new copy is first written beside the old one ("staged"); only when
@@ -169,7 +194,8 @@ async function run({ force = false, reason = 'manual' } = {}) {
       if (!live || !(await sizeOf(live))) continue;
       const still = path.join(cfg.DATA_DIR, 'archive-backup-' + name);
       temps.push(still);
-      await fs.promises.copyFile(live, still);
+      if (name === 'index.ndjson') await snapshotIndex(live, still);
+      else await fs.promises.copyFile(live, still);
       plan.push({ src: still, name });
     }
     // The same for the index: a cut-down list of files must not replace a

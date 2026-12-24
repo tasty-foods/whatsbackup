@@ -244,7 +244,7 @@ async function mediaHits(plan, m, ctx) {
   if (!wantTypes.length) return [];
   const nameOf = (chat) => normalizedName(tables.names, chat);
   const passes = (rec) => {
-    if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id)) return false;
+    if (!rec || rec.sample || rec.purged || rec.hidden || store.isHidden?.(rec.id) || store.isImportHeld?.(rec)) return false;
     if (plan.from && rec.ts < plan.from) return false;
     if (plan.to && rec.ts >= plan.to) return false;
     if (plan.dir && rec.dir !== plan.dir) return false;
@@ -391,7 +391,7 @@ function messageHits(plan, m, ctx, { loose = false } = {}) {
 const visibleMessage = (row, store) => ![row.id, row.mediaId].some(id => {
   if (!id) return false;
   const rec = store.get(id);
-  return store.isHidden?.(id) || rec?.purged || rec?.hidden || rec?.sample;
+  return store.isHidden?.(id) || rec?.purged || rec?.hidden || rec?.sample || (rec && store.isImportHeld?.(rec));
 });
 
 // A caption may live on a separate message. Use the actual chat ID and
@@ -535,7 +535,7 @@ function vectorHits(hits, plan, ctx) {
       const rec = store.get(h.refId);
       // Embeddings can outlive a visible file. The quarantine list is kept
       // separately from the record, so check it before handing results to AI.
-      if (!rec || rec.sample || rec.hidden || rec.purged || store.isHidden?.(rec.id)) continue;
+      if (!rec || rec.sample || rec.hidden || rec.purged || store.isHidden?.(rec.id) || store.isImportHeld?.(rec)) continue;
       const type = typeOfKind(rec.kind);
       if (plan.kinds.length && !plan.kinds.includes(type)) continue;
       if ((plan.from && rec.ts < plan.from) || (plan.to && rec.ts >= plan.to) || (plan.dir && rec.dir !== plan.dir)) continue;

@@ -14,6 +14,7 @@ const auth = require('./auth');
 const takeout = require('./takeout');
 const lock = require('./lock');
 const { create: createCatalog, digestOf } = require('../import-catalog');
+const screen = require('../import-screen');
 const catalog = createCatalog({ cfg, store, cloudPathsFor: row => require('../backup').cloudPathsFor?.(row) || [] });
 
 const PROFILE_DIR = paths.GOOGLE_PHOTOS_DIR;
@@ -224,6 +225,33 @@ function rememberRun(run) {
   try { history.write('googlephotos', other ? { ...run, other } : run); } catch (_) {}
 }
 
+// Timeline scans and whole-folder imports can contain incidental graphics.
+// Screen a new file once, after byte deduplication and before committing it.
+// Explicit Picker selections take a separate path in picker.js.
+async function screenPhoto(rec, file, signal) {
+  signal.throwIfAborted();
+  const decision = await screen.inspect({
+    id: rec.id, source: rec.source, kind: rec.kind, name: rec.docName, mime: rec.mimetype,
+    size: rec.size, hash: rec.hash, file, signal,
+  });
+  signal.throwIfAborted();
+  return decision;
+}
+async function addPhoto(rec, run, decision) {
+  // Apply only after the copy succeeds so a failed copy leaves no AI label.
+  const held = await screen.apply(rec, decision);
+  if (!store.addRecord(rec)) return false;
+  if (held) {
+    run[decision?.action === 'skip' ? 'autoSkipped' : 'held']++;
+    return true;
+  }
+  run.saved++;
+  if (run.method === 'browser' && rec.kind === 'video') run.videos++;
+  try { require('../ai').noteNewMedia(rec); } catch (_) {}
+  try { require('../backup').nudge(rec); } catch (_) {}
+  return true;
+}
+
 // Google Takeout is the supported full-library path. Read only the selected,
 // extracted directory; leave the export untouched and keep a separate original.
 // Checks a chosen Takeout folder without importing anything, so a wrong
@@ -242,8 +270,8 @@ async function importFolderNow({ folder, reason = 'takeout' } = {}) {
   clearSchedule();
   controller = new AbortController();
   const signal = controller.signal;
-  const run = { method: 'takeout', images: 0, videos: 0, saved: 0, skipped: 0, ignored: 0, failed: 0, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
-  state.progress = { phase: 'takeout', found: 0, images: 0, videos: 0, saved: 0, skipped: 0, ignored: 0, failed: 0 };
+  const run = { method: 'takeout', images: 0, videos: 0, saved: 0, skipped: 0, autoSkipped: 0, held: 0, ignored: 0, failed: 0, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
+  state.progress = { phase: 'takeout', found: 0, images: 0, videos: 0, saved: 0, skipped: 0, autoSkipped: 0, held: 0, ignored: 0, failed: 0 };
   try {
     const root = await takeout.validateFolder(folder, [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR, cfg.FILES_DIR, paths.DATA_DIR, PROFILE_DIR]);
     const metadataFor = takeout.metadataReader();
@@ -268,23 +296,18 @@ async function importFolderNow({ folder, reason = 'takeout' } = {}) {
         const directory = item.kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.IMAGES_DIR;
         await fs.promises.mkdir(directory, { recursive: true });
         const target = path.join(directory, filename);
-        await takeout.copyOriginal(original, target, signal);
-        // Copy completion and byte count are checked before the archive index is
-        // changed. On an index failure, the unchanged export can safely retry.
-        const size = (await fs.promises.stat(target)).size;
         const rec = {
           id, ...dated, importedAt: Date.now(), dir: 'in', kind: item.kind, source: 'googlephotos', chat: 'Google Photos', number: '',
           mimetype: item.mime, filename, docName: item.name,
           serve: '/media/' + (item.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename),
-          size, caption: typeof metadata?.description === 'string' ? metadata.description.slice(0, 3000) : '',
+          size: original.size, caption: typeof metadata?.description === 'string' ? metadata.description.slice(0, 3000) : '',
           generated: false, cloud: false, hash: original.hash, importMethod: 'takeout',
         };
-        if (store.addRecord(rec)) {
-          run.saved++;
-          try { require('../ai').noteNewMedia(rec); } catch (_) {}
-          // Only this file needs a cloud copy; no sweep of the whole archive.
-          try { require('../backup').nudge(rec); } catch (_) {}
-        } else run.skipped++;
+        const decision = await screenPhoto(rec, original.file, signal);
+        // copyOriginal verifies the size and hash again before the archive
+        // index is changed, even when the export changed during inspection.
+        await takeout.copyOriginal(original, target, signal);
+        if (!await addPhoto(rec, run, decision)) run.skipped++;
         consecutiveFailures = 0;
       } catch (error) {
         if (signal.aborted) throw error;
@@ -292,7 +315,7 @@ async function importFolderNow({ folder, reason = 'takeout' } = {}) {
         if (++consecutiveFailures >= 3) throw new Error('Three exported files failed in a row. Import stopped; fix the storage problem and retry. ' + run.firstError);
       } finally {
         unlock?.();
-        Object.assign(state.progress, { images: run.images, videos: run.videos, saved: run.saved, skipped: run.skipped, failed: run.failed });
+        Object.assign(state.progress, { images: run.images, videos: run.videos, saved: run.saved, skipped: run.skipped, autoSkipped: run.autoSkipped, held: run.held, failed: run.failed });
       }
     }
     if (!run.images && !run.videos) throw new Error('No supported photos or videos were found. Extract every Google Photos Takeout ZIP, then choose its extracted Google Photos folder.');
@@ -320,8 +343,8 @@ async function scanNow({ reason = 'manual' } = {}) {
   clearSchedule();
   controller = new AbortController();
   const signal = controller.signal;
-  const run = { method: 'browser', images: 0, videos: 0, saved: 0, skipped: 0, failed: 0, itemFailures: 0, knownFailures: 0, fatal: false, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
-  state.progress = { phase: 'photos', images: 0, saved: 0, skipped: 0, failed: 0 };
+  const run = { method: 'browser', images: 0, videos: 0, saved: 0, skipped: 0, autoSkipped: 0, held: 0, failed: 0, itemFailures: 0, knownFailures: 0, fatal: false, complete: false, cancelled: false, firstError: null, at: Date.now(), reason };
+  state.progress = { phase: 'photos', images: 0, saved: 0, skipped: 0, autoSkipped: 0, held: 0, failed: 0 };
   let staging = null, downloader = null;
   const failedItems = readFailed();
   const automatic = reason === 'scheduled' || reason === 'startup';
@@ -379,6 +402,13 @@ async function scanNow({ reason = 'manual' } = {}) {
         const directory = download.kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.IMAGES_DIR;
         await fs.promises.mkdir(directory, { recursive: true });
         const target = path.join(directory, filename);
+        const rec = {
+          id, ...dated, importedAt, dir: 'in', kind: download.kind, source: 'googlephotos', chat: 'Google Photos', number: '',
+          mimetype: download.mime, filename, docName: path.win32.basename(download.filename),
+          serve: '/media/' + (download.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename),
+          size, caption: '', generated: false, cloud: false, hash, importMethod: 'browser',
+        };
+        const decision = await screenPhoto(rec, download.file, signal);
         // Staging and the chosen media folder can be on different drives.
         try { await fs.promises.copyFile(download.file, target, fs.constants.COPYFILE_EXCL); }
         catch (error) {
@@ -386,20 +416,9 @@ async function scanNow({ reason = 'manual' } = {}) {
           if (error.code !== 'EEXIST' || await hashFile(target, signal) !== hash) throw error;
         }
         if ((await fs.promises.stat(target)).size !== size) throw new Error('Incomplete Google Photos file. Retry the import.');
-        const rec = {
-          id, ...dated, importedAt, dir: 'in', kind: download.kind, source: 'googlephotos', chat: 'Google Photos', number: '',
-          mimetype: download.mime, filename, docName: path.win32.basename(download.filename),
-          serve: '/media/' + (download.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename),
-          size, caption: '', generated: false, cloud: false, hash, importMethod: 'browser',
-        };
-        if (store.addRecord(rec)) {
+        if (await addPhoto(rec, run, decision)) {
           consecutiveFailures = 0;
           if (failedItems[id]) { delete failedItems[id]; writeFailed(failedItems); }
-          run.saved++;
-          if (download.kind === 'video') run.videos++;
-          try { require('../ai').noteNewMedia(rec); } catch (_) {}
-          // Only this file needs a cloud copy; no sweep of the whole archive.
-          try { require('../backup').nudge(rec); } catch (_) {}
         }
       } catch (error) {
         if (signal.aborted || !state.linked) throw error;
@@ -413,7 +432,7 @@ async function scanNow({ reason = 'manual' } = {}) {
       } finally {
         unlock?.();
         if (download) { try { await fs.promises.unlink(download.file); } catch (_) {} }
-        Object.assign(state.progress, { saved: run.saved, skipped: run.skipped, failed: run.failed });
+        Object.assign(state.progress, { saved: run.saved, skipped: run.skipped, autoSkipped: run.autoSkipped, held: run.held, failed: run.failed });
       }
     }, { signal });
     run.complete = walked.complete && !run.failed && !run.knownFailures;

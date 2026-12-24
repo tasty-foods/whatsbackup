@@ -173,7 +173,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Sources, connection health and fi
     await waitText('#gmail-status', 'expired');
     assert.match(await text('#gmail-count'), /2 saved attachments.*1 images?.*1 also found elsewhere/);
     assert.match(await text('#gmail-connect'), /Reconnect/);
-    assert.match(await text('#gmail-last'), /2 attachments saved \(1 held for Clean up\)/);
+    assert.match(await text('#gmail-last'), /1 saved to Library · 1 for review/);
     assert.equal(await page.$('#gmail-enabled'), null);
     for (const value of ['15', '0', '60']) {
       await visible('#gmail-sync-minutes:enabled');

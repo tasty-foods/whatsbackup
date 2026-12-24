@@ -153,7 +153,7 @@ test('a download that keeps receiving data outlasts the timeout; only silence en
   await downloader.close();
 });
 
-function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIndexOnce = false } = {}) {
+function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIndexOnce = false, screen } = {}) {
   const root = temporary(t), data = path.join(root, 'data'), profile = path.join(root, 'google-photos-session');
   fs.mkdirSync(data); fs.mkdirSync(profile); fs.writeFileSync(path.join(profile, 'linked.json'), '{}');
   const records = [], summaries = [], downloads = [], timers = [], nudges = [];
@@ -166,6 +166,7 @@ function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIn
     '../paths': { DATA_DIR: data, APP_HOME: root, GOOGLE_PHOTOS_DIR: profile },
     '../config': cfg,
     '../import-catalog': require('../src/import-catalog'),
+    '../import-screen': screen || { inspect: async () => null, apply: async () => false },
     '../settings': { read: () => prefs },
     '../store': {
       has: id => records.some(rec => rec.id === id), get: id => records.find(rec => rec.id === id), listRecords: () => records,
@@ -440,6 +441,44 @@ test('Takeout folder import preserves originals and sidecar dates, deduplicates 
   assert.ok(fs.existsSync(exported.photo));
   assert.ok(fs.existsSync(exported.video));
   assert.equal(f.api.getState().takeoutSupported, true);
+});
+
+for (const method of ['takeout', 'browser']) test(method + ' screens each new Google Photos file once and leaves held media out of AI and backup', async t => {
+  const inspected = [], applied = [];
+  const f = connector(t, {
+    localCancelAfter: 1, // noteNewMedia on any of these would cancel the import
+    screen: {
+      async inspect(item) {
+        assert.equal(item.source, 'googlephotos');
+        assert.equal(item.signal.aborted, false);
+        assert.equal(fs.statSync(item.file).size, item.size);
+        assert.match(item.hash, /^[0-9a-f]{64}$/);
+        assert.equal(item.caption, undefined);
+        inspected.push(item.id);
+        return { action: item.kind === 'image' ? 'review' : 'skip' };
+      },
+      async apply(record, decision) {
+        assert.equal(f.records.includes(record), false);
+        applied.push(record.id);
+        record.screened = decision.action;
+        return true;
+      },
+    },
+  });
+  const exported = method === 'takeout' ? takeoutFolder(f) : null;
+  const scan = () => exported ? f.api.importFolder({ folder: exported.root }) : f.api.scan({ reason: 'scheduled' });
+  const first = await scan();
+  assert.equal(first.complete, true, first.firstError);
+  assert.equal(first.held, 1);
+  assert.equal(first.autoSkipped, 1);
+  assert.equal(first.saved, 0);
+  assert.equal(first.skipped, 1);
+  assert.equal(first.cancelled, false);
+  assert.deepEqual(f.records.map(r => r.screened).sort(), ['review', 'skip']);
+  assert.deepEqual(applied, inspected);
+  assert.equal(f.nudges.length, 0);
+  assert.equal((await scan()).skipped, 3);
+  assert.equal(inspected.length, 2);
 });
 
 test('Takeout links existing Gmail bytes and leaves the failed browser status and retry intact across restarts', async t => {

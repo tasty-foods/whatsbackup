@@ -88,6 +88,7 @@ const DEFAULTS = {
   googlePhotosTokensEnc:'',
   gmailEnabled: false,
   gmailHoldJunk: true,
+  importScreening: false,    // Enable per PC. Never opts anyone into a provider.
   gmailClientId: '',
   gmailClientSecretEnc: '',
   gmailTokensEnc: '',

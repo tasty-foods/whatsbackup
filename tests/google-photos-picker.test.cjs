@@ -11,7 +11,7 @@ const CLIENT = '123-picker.apps.googleusercontent.com';
 const PHOTO = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
 const json = value => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 const item = (id, type = 'PHOTO') => ({ id, type, createTime: '2021-06-14T12:00:00Z', mediaFile: { filename: type === 'VIDEO' ? 'original.mov' : 'photo #1.png', mimeType: type === 'VIDEO' ? 'video/quicktime' : 'image/png', baseUrl: 'https://lh3.googleusercontent.com/' + id, ...(type === 'VIDEO' ? { mediaFileMetadata: { videoMetadata: { processingStatus: 'READY' } } } : {}) } });
-function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VIDEO')], fetchOverride, onSaved = () => {}, failIndex = false } = {}) {
+function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VIDEO')], fetchOverride, onSaved = () => {}, failIndex = false, screen, hidden = new Set() } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-google-picker-'));
   t.after(() => { assert.equal(path.dirname(root), os.tmpdir()); assert.ok(path.basename(root).startsWith('wb-google-picker-')); fs.rmSync(root, { recursive: true, force: true }); });
   const cfg = { IMAGES_DIR: path.join(root, 'images'), LOCAL_VIDEO_DIR: path.join(root, 'videos'), DOWNLOAD_TIMEOUT_MS: 1000 };
@@ -33,8 +33,8 @@ function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VI
     }
     throw new Error('Unexpected test URL: ' + url);
   };
-  const api = createConnector({ settings: { read: () => ({ gmailClientId: CLIENT }) }, cfg, paths: { DATA_DIR: path.join(root, 'data') }, store: {
-    listRecords: () => records, hiddenIds: () => new Set(),
+  const api = createConnector({ settings: { read: () => ({ gmailClientId: CLIENT }) }, cfg, screen, paths: { DATA_DIR: path.join(root, 'data') }, store: {
+    listRecords: () => records, hiddenIds: () => hidden, isImportHeld: record => !!record.held,
     setField: (id, key, value) => { records.find(row => row.id === id)[key] = value; },
     addRecord: record => { if (failed) { failed = false; throw Error('Disk full'); } records.push(record); return true; },
   }, history: { read: () => summaries.at(-1) || null, write: (_source, run) => summaries.push({ ...run }) }, fetchImpl, noteNewMedia: record => onSaved(record, api) });
@@ -51,6 +51,7 @@ test('official Picker imports selected image/video downloads locally, preserves 
   const result = await f.api.importSelected();
   assert.equal(result.complete, true); assert.equal(result.saved, 2); assert.equal(result.duplicates, 1);
   const image = f.records.find(r => r.kind === 'image'), video = f.records.find(r => r.kind === 'video');
+  assert.ok(image.importKept && video.importKept);
   assert.deepEqual(fs.readFileSync(path.join(f.cfg.IMAGES_DIR, image.filename)), PHOTO);
   assert.equal(image.hash, crypto.createHash('sha256').update(PHOTO).digest('hex'));
   assert.equal(image.ts, 1623672000000); assert.equal(image.source, 'googlephotos'); assert.equal(image.importMethod, 'picker');
@@ -62,6 +63,50 @@ test('official Picker imports selected image/video downloads locally, preserves 
   await f.api.createSession(); const repeat = await f.api.importSelected(); assert.equal(repeat.saved, 0); assert.equal(repeat.skipped, 3);
   assert.equal(f.calls.filter(c => c.url.startsWith('https://lh3.')).length, 3);
   for (const directory of [f.cfg.IMAGES_DIR, f.cfg.LOCAL_VIDEO_DIR]) assert.equal(fs.readdirSync(directory).some(name => name.endsWith('.part')), false);
+});
+
+test('deliberate Picker choices release a held duplicate before linking and protect later selections by alias', async t => {
+  const releases = [];
+  const f = fixture(t, { picked: [item('selected')], screen: {
+    async inspect() { throw Error('Picker selections must never be screened automatically'); },
+    async release(record) {
+      releases.push({ id: record.id, alias: record.alsoFrom?.googlephotos });
+      record.held = false; record.importKept = true;
+    },
+  } });
+  const prior = { id: 'held', held: true, kind: 'image', source: 'gmail', filename: 'embedded.png', size: PHOTO.length,
+    hash: crypto.createHash('sha256').update(PHOTO).digest('hex') };
+  f.records.push(prior);
+  fs.mkdirSync(f.cfg.IMAGES_DIR);
+  fs.writeFileSync(path.join(f.cfg.IMAGES_DIR, prior.filename), PHOTO);
+  await f.api.init(); await f.api.createSession();
+  assert.equal((await f.api.importSelected()).duplicates, 1);
+  assert.deepEqual(releases, [{ id: 'held', alias: undefined }]);
+  assert.equal(prior.alsoFrom.googlephotos, 'photo #1.png');
+  assert.ok(prior.importKept);
+  prior.held = true; prior.importKept = false;
+  await f.api.createSession();
+  assert.equal((await f.api.importSelected()).skipped, 1);
+  assert.equal(f.calls.filter(c => c.url.startsWith('https://lh3.')).length, 1);
+  assert.equal(releases.length, 2);
+  assert.equal(f.records.length, 1);
+});
+
+test('the Picker never restores an explicitly set-aside or purged record', async t => {
+  for (const purged of [true, false]) {
+    const releases = [];
+    const f = fixture(t, { picked: [item('selected')], hidden: new Set(purged ? [] : ['other']),
+      screen: { release: record => releases.push(record) } });
+    f.records.push({ id: 'other', source: 'pcloud', purged, held: true, filename: 'other.png', size: PHOTO.length,
+      hash: crypto.createHash('sha256').update(PHOTO).digest('hex') });
+    await f.api.init(); await f.api.createSession();
+    const outcome = await f.api.importSelected();
+    assert.equal(outcome.failed, 0);
+    assert.equal(outcome.saved, 0);
+    assert.equal(f.records.length, 1);
+    assert.equal(f.records[0].importKept, undefined);
+    assert.equal(releases.length, 0);
+  }
 });
 
 test('Picker links a pre-existing contentHash from another source and reuses it for subsequent selections', async t => {
