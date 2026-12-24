@@ -23,6 +23,11 @@ window.ArchiveDesk = (() => {
   });
   const icons = {
     google:'<g stroke="none"><path fill="#ffcb45" d="M12 12H2a5 5 0 0 1 10 0"/><path fill="#f7665d" d="M12 12V2a5 5 0 0 1 0 10"/><path fill="#5795fb" d="M12 12h10a5 5 0 0 1-10 0"/><path fill="#47ce8c" d="M12 12v10a5 5 0 0 1 0-10"/></g>',
+    gmail:'<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/>',
+    pcloudsource:'<path d="M7 19a5 5 0 0 1-1-10 6 6 0 0 1 11.9 1A4.5 4.5 0 0 1 18 19Z"/><path d="M12 9v7m-3-3 3 3 3-3"/>',
+    photofolder:'<path d="M2 5h8l2 3h10v12H2Z"/><circle cx="12" cy="14" r="3"/>',
+    googledrive:'<path d="M9 3h6l7 12-3 6H5l-3-6zM5 21l7-13m-3-5 7 12m-14 0h20"/>',
+    dropbox:'<path d="m2 7 5-3 5 3-5 3zm10 0 5-3 5 3-5 3zM2 13l5-3 5 3-5 3zm10 0 5-3 5 3-5 3zm-5 5 5-3 5 3-5 3z"/>',
     pcloud:'<path d="M7 19a5 5 0 0 1-1-10 6 6 0 0 1 11.9 1A4.5 4.5 0 0 1 18 19Z"/><path d="m10 15 5-5m-4 0h4v4"/>',
     local:'<path d="M3 13 6 5h12l3 8"/><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M6 16h.1M9 16h.1"/>',
     backup:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2"/>',
@@ -80,8 +85,7 @@ window.ArchiveDesk = (() => {
     const ok=account?.verified && account.connected;
     const missing=account?.connected===false && !account.error;
     const label=ok?'Connected':missing?'Not connected':account?.connected?'Sign-in saved':'Unverified';
-    Object.assign(cloud,{label,state:ok?'connected':missing?'unconfigured':'unknown',
-      detail:(ok?'pCloud confirmed access. ':missing?'No pCloud account linked. ':account?.connected?'Ask to verify the saved sign-in. ':'Account access could not be verified. ')+cloud.detail});
+    cloud.detail += ' Sharing links · ' + label + '.';
   }
   function header() {
     const backup=facts.backup;
@@ -100,6 +104,9 @@ window.ArchiveDesk = (() => {
     }).catch(()=>{facts=null;services.innerHTML='<button type="button" class="btn small" data-retry>Retry connection status</button>';})
       .finally(()=>{flight=null;});
   }
+  $('connection-list').addEventListener('toggle', event => {
+    if (event.newState === 'open') refresh();
+  });
   $('connection-list').addEventListener('click',event=>{
     if (event.target.closest('[data-service],[data-settings-tab]')) {
       $('connection-list').hidePopover();
@@ -165,6 +172,7 @@ window.ArchiveDesk = (() => {
       const mark=visual?'photo':['audio','voice'].includes(r.kind)?'voice':'layers';
       return '<button type="button" data-recent="'+i+'" title="'+title+'"><span class="recent-art">'+icon(mark)+image+'</span><strong>'+title+'</strong><small>'+esc(r.chat || date(r.ts))+'</small></button>';
     }).join('');
+    strip.querySelectorAll('[data-recent]').forEach(button=>window.FileActions.enableDrag(button, rows[button.dataset.recent]));
     strip.closest('section').hidden=!rows.length;
     const empty=$('desk-empty');
     if (empty) empty.hidden=rows.length>0;
@@ -363,6 +371,8 @@ window.ArchiveDesk = (() => {
       }
     };
     if (hero) {
+      result.querySelectorAll('[data-desk="choose"]').forEach(button=>window.FileActions.enableDrag(button, all[button.dataset.item].record));
+      window.FileActions.enableDrag(result.querySelector('.desk-origin img'), hit.record);
       active={it:hit,search:s,reply};
       const isolate=s.plan?.isolate || s.plan?.visual==='logo';
       loadImage(!isolate,isolate?hit.crop:null);
@@ -433,7 +443,13 @@ window.ArchiveDesk = (() => {
     const task=job=new AbortController(), state=active;
     $('desk-adjust').hidden=true;
     $('desk-region').hidden=true;
-    const canvas=$('desk-preview').parentNode;
+    const preview=$('desk-preview'), canvas=preview.parentNode;
+    // Never attach the full source while showing a crop or an isolated logo.
+    if (bridge?.dragFiles) {
+      preview.draggable=false;
+      delete preview.dataset.fileDrag;
+      preview.removeAttribute('title');
+    }
     canvas.classList.remove('editing');
     const controls=result.querySelectorAll('.desk-downloads button, [data-desk="crop"], [data-desk="cut"]');
     controls.forEach(b=>b.disabled=true);
@@ -453,6 +469,7 @@ window.ArchiveDesk = (() => {
       }
       if (task.signal.aborted) return;
       Object.assign(state,{assetKey,asset:out,original,crop});
+      if (original && !crop && !editing) window.FileActions.enableDrag(preview,state.it.record);
       $('desk-dimensions').textContent=out.size;
       note(out.note || (original?'Saved picture':'Review the isolated picture before exporting.'));
       controls.forEach(b=>b.disabled=editing);

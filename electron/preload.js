@@ -7,6 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // visible draft in this isolated world before dashboard handlers run. Neither
 // a scripted click nor a later IPC invocation can reuse a different draft.
 let intent = null, shareIntent = null, spaceIntent = null, contactIntent = null;
+let dragIntent = null;
 function captureSms(event) {
   intent = null;
   if (!event.isTrusted || event.defaultPrevented || document.hidden) return;
@@ -19,6 +20,14 @@ function captureSms(event) {
   intent = { recipient: recipient.textContent, text: field.value, time: performance.now() };
 }
 if (typeof window !== 'undefined') {
+  // Resolve file locations only for the current mouse gesture. A late reply
+  // from a disconnected drive must not start a drag after the mouse is up.
+  window.addEventListener('dragstart', event => {
+    dragIntent = event.isTrusted && !document.hidden && event.target.closest?.('[data-file-drag]') ? performance.now() : null;
+  }, true);
+  for (const type of ['mousedown', 'mouseup', 'dragend', 'blur']) {
+    window.addEventListener(type, () => { dragIntent = null; }, type !== 'blur');
+  }
   window.addEventListener('click', captureSms, true);
   window.addEventListener('click', event => {
     shareIntent = null;
@@ -83,6 +92,8 @@ contextBridge.exposeInMainWorld('desktop', {
     return ipcRenderer.invoke('wb:sendSms', { recipient, text });
   },
   configureGmail: options => ipcRenderer.invoke('wb:gmailConfigure', options || {}),
+  connectDrive: source => ipcRenderer.invoke('wb:driveConnect', source),
+  watchFolder: source => ipcRenderer.invoke('wb:watchFolder', source),
   connectGmail: () => ipcRenderer.invoke('wb:gmailConnect'),
   connectGooglePhotos:()=>ipcRenderer.invoke('wb:connectGooglePhotos'),
   chooseGooglePhotos:()=>ipcRenderer.invoke('wb:chooseGooglePhotos'),
@@ -93,6 +104,13 @@ contextBridge.exposeInMainWorld('desktop', {
   copyPaths: (targets) => ipcRenderer.invoke('wb:copyPaths', targets),
   copyFileLinks: (targets) => ipcRenderer.invoke('wb:copyFileLinks', targets),
   copyFiles: (targets) => ipcRenderer.invoke('wb:copyFiles', targets),
+  dragFiles: targets => {
+    const started = dragIntent;
+    dragIntent = null;
+    if (started === null || performance.now() - started > 5000)
+      return Promise.resolve({ ok: false, error: 'Drag again, or use Copy for attachment and paste with Ctrl+V.' });
+    return ipcRenderer.invoke('wb:dragFiles', targets);
+  },
   setStartup: (enabled) => ipcRenderer.invoke('wb:setStartup', !!enabled),
   getStartup: () => ipcRenderer.invoke('wb:getStartup'),
   restart: () => ipcRenderer.invoke('wb:restart'),

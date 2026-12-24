@@ -60,6 +60,18 @@ const age = (db, ms) => db.prepare('UPDATE ai_jobs SET updated_at = updated_at -
 const paid = (cfg, cost = 0.01) => cfg.onUsage({ usage: { in: 100, out: 10 }, cost, costCap: cost });
 const cutOff = (cfg) => { paid(cfg); throw new AiError('ran out of room mid-answer', { kind: 'length', retryable: false }); };
 
+test('import-only analysis respects source, document sharing, chat and pause boundaries', async t => {
+  const records = ['gmail','pcloud','googlephotos','googledrive','dropbox','whatsapp','chatgpt'].map(source => ({ id:source, kind:'image', source }));
+  records.push({ id:'pdf', source:'gmail', kind:'document' }, { id:'recording', source:'pcloud', kind:'audio' });
+  const h = harness(t, async () => ({ cached:true }), { records, prefs:{ aiMode:'imports', aiSendDocumentText:false } });
+  h.runner.noteNewMessages('c1');
+  for (const row of records) { h.runner.noteNewMedia(row); await idle(h.runner); }
+  assert.deepEqual(h.calls.map(c=>c.id), ['gmail','pcloud','googlephotos','googledrive','dropbox']);
+  h.prefs.aiPaused = true;
+  h.runner.noteNewMedia({ id:'paused', kind:'image', source:'pcloud' });
+  assert.equal(h.ledger.jobCounts().queued,0);
+});
+
 test('I1: a chat whose answer was paid for and failed is not bought again by the messages that follow', async (t) => {
   const h = harness(t, async (type, cfg) => (type === 'topics' ? cutOff(cfg) : { cached: true }));
   for (let i = 0; i < 6; i++) { h.runner.noteNewMessages('c1'); await idle(h.runner); }

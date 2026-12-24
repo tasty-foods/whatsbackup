@@ -249,6 +249,14 @@ const tidyList = (v, n = 8) => (Array.isArray(v) ? v : []).map((x) => String(x |
 
 /* ---------------- the labellers ---------------- */
 
+const IMPORT_IMAGE_SCHEMA = {
+  ...IMAGE_SCHEMA,
+  properties: { ...IMAGE_SCHEMA.properties, cleanupHint: {
+    type: 'string', enum: ['keep', 'logo', 'newsletter', 'promotion', 'flyer'],
+    description: 'For manual review only. Pick logo only for a standalone email decoration. Newsletter, promotion or flyer must clearly be mass mail or a public announcement. Choose keep for personal photos, business designs, records, receipts and anything uncertain.',
+  } },
+  required: [...IMAGE_SCHEMA.required, 'cleanupHint'],
+};
 async function labelImage(cfg, rec) {
   const prepared = await contentFiles.extract({ ...rec, kind: 'image' });
   const hash = `v${LABEL_VERSION}:${prepared.hash}:facts`;
@@ -257,17 +265,20 @@ async function labelImage(cfg, rec) {
   const duplicate = ai.labelByHash('image', hash);
   if (duplicate) { ai.putLabel({ kind: 'image', refId: rec.id, contentHash: hash, label: duplicate.label, model: duplicate.model, provider: duplicate.provider, cost: 0 }); return { cached: true }; }
 
-  const hint = (rec.caption || '').trim();
+  const imported = ['gmail','pcloud','googledrive','dropbox','googlephotos'].includes(rec.source);
+  const hint = imported ? '' : (rec.caption || '').trim();
   const res = await complete(cfg, {
     system: IMAGE_SYSTEM,
-    user: `This photo was ${rec.dir === 'out' ? 'sent by the owner' : 'received'} in a chat called "${rec.chat}" on ${new Date(rec.ts).toISOString().slice(0, 10)}.`
+    user: imported ? 'Describe this imported image. Suggest a cleanup category using only visual evidence. Keep the image when uncertain.' :
+      `This photo was ${rec.dir === 'out' ? 'sent by the owner' : 'received'} in a chat called "${rec.chat}" on ${new Date(rec.ts).toISOString().slice(0, 10)}.`
       + (hint ? `\ncaption: ${hint}` : '')
       + '\nDescribe it.',
     images: [prepared.image],
     imageDetail: 'high',
-    schema: IMAGE_SCHEMA, schemaName: 'image_label', maxTokens: 3500,
+    schema: imported ? IMPORT_IMAGE_SCHEMA : IMAGE_SCHEMA, schemaName: 'image_label', maxTokens: 3500,
   });
   const label = { ...visualLabel(res.json), ...extraFacts(res.json), index_version: LABEL_VERSION, index_profile: profile('image', require('../settings').read()), visual: true };
+  if (imported && IMPORT_IMAGE_SCHEMA.properties.cleanupHint.enum.includes(res.json?.cleanupHint)) label.cleanupHint = res.json.cleanupHint;
   ai.putLabel({ kind: 'image', refId: rec.id, contentHash: hash, label, model: cfg.model, provider: cfg.provider, usage: res.usage, cost: res.cost });
   return { usage: res.usage, cost: res.cost, costCap: res.costCap };
 }

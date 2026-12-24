@@ -20,6 +20,7 @@ function start({ shell = true, startClient = () => {} } = {}) {
     './messages': part('messages', { unknownChatIds: () => [], close: () => stopped.push('messages') }),
     './shell': { accept: () => false, prepareStop: async (parts, { finish }) => { for (const p of parts) await p(); finish(); } },
     './gmail': part('gmail'), './google-photos/picker': part('picker'),
+    './drive-import': { all: () => [part('pcloud', { remote:null })] },
   };
   const port = new EventEmitter();
   port.postMessage = (m) => said.push('to shell: ' + m.type);
@@ -53,6 +54,8 @@ test('a stop asked for right at the start still closes every part and answers th
   e.port.emit('message', { data: { type: 'prepare-stop' } });
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(e.said.includes('whatsapp.shutdown'));
+  assert.ok(e.said.includes('pcloud.shutdown'));
+  assert.ok(e.said.includes('content/documents.stopAuto'));
   assert.deepEqual(e.stopped, ['messages']);
   assert.equal(e.said.at(-1), 'to shell: prepared-stop');
 });

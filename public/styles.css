@@ -620,6 +620,32 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .cl-head h2 { margin: 0 0 4px; font-size: 18px; }
 .cl-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .cl-note { margin: 10px 0 18px; max-width: 70ch; }
+#cl-imports { border-block:1px solid var(--line); padding-block:14px; margin-bottom:18px; }
+.cl-import-heading,.cl-import-actions { display:flex; gap:10px 16px; align-items:center; flex-wrap:wrap; }
+.cl-import-heading { justify-content:space-between; }
+.cl-import-heading h3,.cl-import-heading .toggle { margin:0; }
+#cl-hold-status { margin:6px 0 14px; }
+#cl-import-total { margin-inline-end:auto; }
+#cl-import-filter { width:auto; max-width:100%; flex:1 1 230px; }
+#cl-import-list { margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr)); column-gap:24px; max-height:clamp(230px,43vh,520px); overflow-y:auto; scrollbar-gutter:stable; }
+.cl-import-row { display:flex; gap:11px; align-items:center; padding:10px 4px; border-top:1px solid var(--line); cursor:pointer; min-width:0; }
+.cl-import-row:has(input:checked) { background:var(--ok-soft); }
+.cl-import-row input { width:17px; height:17px; flex:none; }
+.cl-import-row .cl-thumb { width:60px; height:60px; flex:none; border-radius:5px; object-fit:contain; font-size:13px; }
+.cl-import-preview { border:0; padding:0; background:transparent; border-radius:5px; cursor:zoom-in; }
+.cl-import-preview:hover,.cl-import-preview:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#cl-preview-img { display:block; max-width:100%; max-height:55vh; margin:20px auto; object-fit:contain; }
+#cl-preview-title { overflow-wrap:anywhere; }
+#cl-other { margin-bottom:12px; align-items:center; }
+#cl-other[hidden],#cl-import-more[hidden] { display:none; }
+#cl-other h3 { margin:0; }
+.cl-import-info { flex:1; cursor:pointer; }
+.cl-import-info { display:grid; gap:3px; min-width:0; }
+.cl-import-info b { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:13px; }
+.cl-import-info span { overflow-wrap:anywhere; line-height:1.4; }
+.cl-import-why { font-size:12px; color:var(--text); }
+#cl-import-more { margin-top:8px; }
+#cl-import-result:empty,#cl-import-list:empty { display:none; }
 .cl-group { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; background: var(--card); }
 .cl-group-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .cl-all { display: flex; align-items: center; gap: 8px; cursor: pointer; }

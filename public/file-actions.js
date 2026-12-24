@@ -1,8 +1,8 @@
 'use strict';
 window.FileActions = (() => {
   const notify = text => window.Workspace?.toast(text);
-  const locations = (id, preview = false) => requestJson('/api/media/' + encodeURIComponent(id) + '/where' + (preview ? '?origin=1' : ''));
-  const preferred = where => where.local || where.cloud;
+  const locations = (id, query = '') => requestJson('/api/media/' + encodeURIComponent(id) + '/where' + query);
+  const preferred = where => where.preferred || where.local || where.cloud;
   const label = { folder: 'Open folder', paths: 'Copy path', links: 'Copy local link', pcloud: 'pCloud link…', files: 'Copy for attachment' };
   const description = {
     folder: 'Open Explorer with this file selected',
@@ -11,13 +11,13 @@ window.FileActions = (() => {
     links: 'Copy a file:/// link. It works only on computers that can access the same path; it is not a public share link.',
     files: 'Copy original files, then press Ctrl+V in a chat, email or folder that accepts file attachments.',
   };
-  async function resolveSelection(records) {
+  async function resolveSelection(records, attachments = false) {
     if (!records.length) throw new Error('Select a file first.');
-    if (records.length > 1000) throw new Error('Select 1,000 files or fewer for clipboard actions.');
+    if (records.length > 1000) throw new Error('Select 1,000 files or fewer at a time.');
     const result = [];
     // Bound filesystem work when a large selection lives on a mounted drive.
     for (let i = 0; i < records.length; i += 8) result.push(...await Promise.all(records.slice(i, i + 8).map(async record => {
-      const where = await locations(record.id);
+      const where = await locations(record.id, attachments ? '?preferred=1' : '');
       if (!preferred(where)) throw new Error('A selected file is unavailable. Reconnect its drive and try again.');
       return where;
     })));
@@ -32,16 +32,18 @@ window.FileActions = (() => {
       return 'Folder opened with the file selected.';
     }
     const method = { paths: 'copyPaths', links: 'copyFileLinks', files: 'copyFiles' }[action];
+    let count = paths.length;
     if (bridge?.[method]) {
       const result = await bridge[method](paths);
       if (!result?.ok) throw new Error(result?.error || 'Could not copy. Try again.');
+      count = result.count ?? count;
     } else {
       if (action === 'files') throw new Error('Copy for attachment is available in the updated desktop app.');
       const text = action === 'links' ? targets.map(w => w.local ? w.localLink : w.cloudLink).join('\r\n') : paths.join('\r\n');
       if (!text) throw new Error('This file has no available path to copy.');
       await navigator.clipboard.writeText(text);
     }
-    if (action === 'files') return `${paths.length === 1 ? 'File' : paths.length + ' files'} copied. Press Ctrl+V where you want to attach ${paths.length === 1 ? 'it' : 'them'}.`;
+    if (action === 'files') return `${count === 1 ? 'File' : count + ' files'} copied. Press Ctrl+V where you want to attach ${count === 1 ? 'it' : 'them'}.`;
     if (action === 'links') return 'File link copied. It requires access to the same storage path; it is not a public link.';
     return paths.length === 1 ? 'Full file path copied.' : paths.length + ' file paths copied.';
   }
@@ -50,16 +52,62 @@ window.FileActions = (() => {
     if (action === 'pcloud') return window.CloudSharing.open(records);
     const original = button?.textContent;
     if (button) { button.dataset.fileBusy = '1'; button.disabled = true; button.textContent = 'Working…'; }
-    try { notify(await perform(action, await resolveSelection(records))); }
+    try { notify(await perform(action, await resolveSelection(records, action === 'files'))); }
     catch (error) { notify(error.message); }
     finally { if (button?.isConnected) { delete button.dataset.fileBusy; button.textContent = original; button.disabled = false; if (button.dataset.fileAction) window.Workspace?.refreshFileActions(); } }
   }
+  // A file drag must replace Chromium's default thumbnail/link drag. Only the
+  // record ID lives in the page. The desktop rechecks every path before use.
+  function enableDrag(element, record) {
+    if (!bridge?.dragFiles || !element || !record?.id || DashPure.isKeyphonePreview(record)) return;
+    element.dataset.fileDrag = record.id;
+    element.draggable = true;
+    if (!element.title) element.title = 'Drag to attach the original file';
+  }
+  if (bridge?.dragFiles) {
+    let dragged = null;
+    document.addEventListener('mousedown', () => { dragged = null; }, true);
+    document.addEventListener('click', event => {
+      // Releasing a cancelled HTML drag over its source can also fire a click.
+      if (event.detail && dragged?.source.contains(event.target)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      dragged = null;
+    }, true);
+    document.addEventListener('dragstart', async event => {
+      const source = event.target.closest('[data-file-drag]');
+      if (!source) return;
+      event.preventDefault();
+      const attempt = dragged = { source };
+      const id = source.dataset.fileDrag;
+      const view = source.closest('#view-search') ? window.Find : window.Workspace;
+      const ids = view.dragIds(id);
+      try {
+        const targets = await resolveSelection(ids.map(id => ({ id })), true);
+        if (dragged !== attempt) return;
+        const result = await bridge.dragFiles(targets.map(preferred));
+        if (!result?.ok) notify(result?.error || 'Could not drag the files. Try Copy for attachment.');
+      } catch (error) { if (dragged === attempt) notify(error.message); }
+    });
+  }
+  document.addEventListener('keydown', event => {
+    if (!bridge?.copyFiles || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'c' ||
+        event.altKey || event.shiftKey || event.defaultPrevented || event.repeat ||
+        event.target.closest('textarea, select, input:not([type=checkbox]), [contenteditable]') ||
+        !window.getSelection().isCollapsed || document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden), :popover-open')) return;
+    const button = document.querySelector('#view-media:not(.hidden) [data-file-action="files"], #view-search:not(.hidden) #find-copy');
+    if (button && !button.disabled && button.getClientRects().length) {
+      event.preventDefault();
+      button.click();
+    }
+  });
   async function viewer(record) {
     const host = document.getElementById('lb-file-actions');
     if (!host) return;
     host.textContent = 'Checking file locations…';
     try {
-      const where = await locations(record.id, true);
+      const where = await locations(record.id, '?origin=1');
       if (!host.isConnected || lbId !== record.id) return;
       host.replaceChildren();
       if (where.origin?.id === record.id) {
@@ -119,5 +167,5 @@ window.FileActions = (() => {
       }
     } catch (_) { if (host.isConnected) host.textContent = 'Could not check file locations. Reconnect the storage drive and reopen this preview.'; }
   }
-  return { run, viewer };
+  return { run, viewer, enableDrag };
 })();

@@ -9,6 +9,7 @@ const auth = require('./picker-auth');
 const lock = require('./lock');
 const { hashFile } = require('./download');
 const { idleDeadline } = require('../gmail/idle-deadline');
+const { create: createCatalog, digestOf } = require('../import-catalog');
 const API = 'https://photospicker.googleapis.com/v1';
 const MAX_ITEMS = 2000, MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const recordId = id => 'googlephotos_picker_' + crypto.createHash('sha256').update(id).digest('hex');
@@ -23,23 +24,45 @@ function mediaUrl(value) {
 const MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif', 'image/tiff': 'tiff', 'image/bmp': 'bmp', 'image/x-adobe-dng': 'dng', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-matroska': 'mkv', 'video/x-msvideo': 'avi', 'video/mpeg': 'mpeg', 'video/mp2t': 'mts', 'video/3gpp': '3gp' };
 
 function createConnector({ settings, cfg, paths, store, history, fetchImpl = fetch, noteNewMedia = () => {}, nudgeBackup = () => {}, cloudPathsFor = () => [] }) {
-  const state = { status: 'unlinked', linked: false, busy: false, stopping: false, lastError: null, lastRun: null, progress: null };
+  const catalog = createCatalog({ cfg, store, cloudPathsFor });
+  const state = { status: 'unlinked', linked: false, hasSavedConnection: false, needsReconnect: false, connectionVerified: false, busy: false, stopping: false, lastError: null, lastRun: null, progress: null };
   const aliasesFile = path.join(paths.DATA_DIR, 'googlephotos-picker-seen.json');
   let vault = null, tokens = null, loaded = false, loading = null, refreshing = null, clientSecret = '', oauth = null, selection = null, controller = null, epoch = 0, disconnecting = false;
   const work = new Set(), saves = new Set();
   const clientId = () => String(settings.read().gmailClientId || '').trim();
   const readyVault = () => !!vault && ['load', 'save', 'clear'].every(key => typeof vault[key] === 'function');
   const tracked = task => { work.add(task); task.finally(() => work.delete(task)).catch(() => {}); return task; };
-  const status = () => ({ ...state, configured: !!clientId(), vaultConfigured: readyVault(), progress: state.progress ? { ...state.progress } : null, session: selection ? { ready: selection.ready, pickerUri: selection.pickerUri, expiresAt: selection.expiresAt, pollIntervalMs: selection.pollIntervalMs, nextCheckAt: selection.nextCheckAt } : null, maxSelection: MAX_ITEMS, maxDownloadBytes: MAX_BYTES });
-  function setVault(value) { vault = value; tokens = null; loaded = false; }
+  function unusable() {
+    if (!tokens) return null;
+    if (tokens.clientId !== clientId()) return 'Google client changed. Connect the Photos Picker again.';
+    if (!String(tokens.scope || '').split(/\s+/).includes(auth.SCOPE)) return 'Picker permission is missing. Connect the Photos Picker again.';
+    if (!tokens.refreshToken && !(tokens.accessToken && Number(tokens.expiresAt) > Date.now() + 60000)) return 'Picker authorization expired. Connect the Photos Picker again.';
+    if (tokens.needsReconnect) return 'Picker authorization expired or was revoked. Connect the Photos Picker again.';
+    return null;
+  }
+  function status() {
+    const invalid = !state.busy && unusable();
+    return { ...state, ...(invalid ? { status: 'unlinked', linked: false, needsReconnect: true, connectionVerified: false, lastError: invalid } : {}),
+      configured: !!clientId(), vaultConfigured: readyVault(), progress: state.progress ? { ...state.progress } : null,
+      session: selection ? { ready: selection.ready, pickerUri: selection.pickerUri, expiresAt: selection.expiresAt, pollIntervalMs: selection.pollIntervalMs, nextCheckAt: selection.nextCheckAt } : null,
+      maxSelection: MAX_ITEMS, maxDownloadBytes: MAX_BYTES };
+  }
+  function setVault(value) {
+    vault = value; tokens = null; loaded = false;
+    state.connectionVerified = state.linked = state.needsReconnect = state.hasSavedConnection = false;
+    state.lastError = null;
+  }
   function setClientSecret(value) { clientSecret = typeof value === 'string' ? value.slice(0, 16384) : ''; }
   async function loadTokens() {
     if (loaded) return tokens;
     if (!readyVault()) throw new Error('Connect Google Photos in the updated desktop app so credentials can be stored securely.');
     if (!loading) loading = (async () => {
       const value = await vault.load();
-      tokens = value && value.clientId === clientId() && (typeof value.refreshToken === 'string' || typeof value.accessToken === 'string') && String(value.scope || '').split(/\s+/).includes(auth.SCOPE) ? value : null;
-      loaded = true; state.linked = !!tokens; return tokens;
+      tokens = value && typeof value === 'object' ? value : null;
+      loaded = true; state.hasSavedConnection = !!tokens;
+      state.lastError = unusable(); state.needsReconnect = !!state.lastError;
+      state.linked = !!tokens && !state.needsReconnect;
+      return tokens;
     })().finally(() => { loading = null; });
     return loading;
   }
@@ -49,18 +72,30 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     let result; try { result = await task; } finally { saves.delete(task); }
     if (result === false || result?.ok === false) throw new Error('The Google Photos connection could not be saved securely.');
     if (version !== epoch || disconnecting) throw new Error('Google Photos connection was stopped.');
-    tokens = value; loaded = true; state.linked = true;
+    tokens = value; loaded = true; state.hasSavedConnection = true;
+    state.needsReconnect = !!tokens.needsReconnect;
+    state.linked = state.connectionVerified = !state.needsReconnect;
   }
   async function access(signal, force = false) {
     await loadTokens(); signal?.throwIfAborted();
-    if (!tokens || tokens.clientId !== clientId()) throw new Error('Connect Google Photos first. Check the shared Google Desktop OAuth client setup.');
+    const invalid = unusable();
+    if (!tokens || invalid) { state.connectionVerified = state.linked = false; throw new Error(invalid || 'Connect Google Photos Picker first. Check the shared Google Desktop OAuth client setup.'); }
     if (!force && tokens.accessToken && Number(tokens.expiresAt) > Date.now() + 60000) return tokens.accessToken;
-    if (!tokens.refreshToken) { state.linked = false; throw new Error('Google Photos authorization expired. Connect again.'); }
+    if (!tokens.refreshToken) { state.connectionVerified = state.linked = false; throw new Error('Google Photos authorization expired. Connect again.'); }
     if (!refreshing) {
       const version = epoch, previous = tokens;
       refreshing = auth.tokenRequest({ client_id: clientId(), grant_type: 'refresh_token', refresh_token: previous.refreshToken, ...(clientSecret ? { client_secret: clientSecret } : {}) }, { fetchImpl, signal })
         .then(async fresh => { signal?.throwIfAborted(); await persist({ ...previous, ...fresh, refreshToken: fresh.refreshToken || previous.refreshToken }, version); return fresh.accessToken; })
-        .catch(error => { if (error.reconnect) { state.linked = false; state.status = 'unlinked'; } throw error; }).finally(() => { refreshing = null; });
+        .catch(async error => {
+          state.connectionVerified = false;
+          if (error.reconnect && version === epoch && !disconnecting) {
+            state.linked = false; state.needsReconnect = true; state.status = 'unlinked'; state.lastError = error.message;
+            // A restart must not display an already revoked grant as connected.
+            // Transient network errors leave the existing grant alone.
+            await persist({ ...previous, needsReconnect: true }, version).catch(() => {});
+          }
+          throw error;
+        }).finally(() => { refreshing = null; });
     }
     return refreshing;
   }
@@ -72,14 +107,17 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     const value = await auth.readJson(response, 4 * 1024 * 1024);
     if (!response.ok) {
       const error = new Error(response.status === 401 ? 'Google Photos authorization expired. Connect again.' : response.status === 403 ? 'Google Photos access was denied. Enable Google Photos Picker API in your Google project and allow selected-photo access.' : response.status === 404 || response.status === 410 ? 'This Google Photos selection expired. Choose photos again.' : response.status === 429 ? 'Google Photos is rate limiting this request. Wait a minute and retry.' : 'Google Photos could not complete this request. Retry the connection or selection.');
-      error.status = response.status; if (response.status === 401) state.linked = false; throw error;
+      error.status = response.status; if (response.status === 401) state.linked = false; if ([401, 403].includes(response.status)) state.connectionVerified = false; throw error;
     }
+    state.connectionVerified = true;
     return value;
   }
   // Verify authorization only on explicit request. Creating a picking session
   // here would replace the user's current selection.
   async function checkLink(signal) {
-    if (state.busy || disconnecting || !state.linked) return null;
+    if (state.busy || disconnecting) return null;
+    if (status().needsReconnect) return false;
+    if (!state.linked) return null;
     const release = lock.acquire('picker-access');
     if (!release) return null;
     state.busy = true;
@@ -104,6 +142,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   }
   async function beginConnect() {
     if (state.busy || disconnecting) return { ok: false, error: 'Stop the current Google Photos operation before reconnecting.' };
+    if (selection) return { ok: false, error: 'Finish or cancel the current photo selection before switching Picker accounts.' };
     if (!readyVault()) return { ok: false, error: 'Connect Google Photos from the updated desktop app.' };
     const release = lock.acquire('picker-sign-in'); if (!release) return { ok: false, error: 'Another Google Photos operation is running.' };
     state.busy = true; state.status = 'connecting'; state.lastError = null;
@@ -155,15 +194,6 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
   }
   async function readAliases() { try { if ((await fs.stat(aliasesFile)).size > 20 * 1024 * 1024) return {}; const value = JSON.parse(await fs.readFile(aliasesFile, 'utf8')); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch (_) { return {}; } }
   async function writeAliases(value) { await fs.mkdir(paths.DATA_DIR, { recursive: true }); await fs.writeFile(aliasesFile + '.tmp', JSON.stringify(value), { mode: 0o600 }); await fs.rename(aliasesFile + '.tmp', aliasesFile); }
-  async function recordFile(record, signal) {
-    if (!record || !/^[a-f0-9]{64}$/.test(record.hash || '')) return null;
-    const dirs = record.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : [cfg.IMAGES_DIR];
-    const candidates = dirs.filter(Boolean).map(dir => path.join(dir, record.filename));
-    for (const file of new Set([...candidates, ...cloudPathsFor(record)])) {
-      try { if (await hashFile(file, signal) === record.hash) return file; } catch (_) { signal?.throwIfAborted(); }
-    }
-    return null;
-  }
   async function download(item, signal) {
     const type = item.type === 'PHOTO' ? 'image' : item.type === 'VIDEO' ? 'video' : null;
     if (!type || !item.mediaFile || typeof item.id !== 'string') throw new Error('Google returned an unsupported selected media item.');
@@ -187,7 +217,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
       }
       break;
     }
-    if (!response?.ok) { const error = new Error('Google could not download this selected file. Choose it again if the selection expired.'); error.status = response?.status; if (error.status === 401) state.linked = false; throw error; }
+    if (!response?.ok) { const error = new Error('Google could not download this selected file. Choose it again if the selection expired.'); error.status = response?.status; if (error.status === 401) state.connectionVerified = state.linked = false; throw error; }
     const mime = String(response.headers.get('content-type') || '').split(';')[0].toLowerCase();
     const actualMime = MIME[mime] ? mime : !mime || mime === 'application/octet-stream' ? item.mediaFile.mimeType : '';
     const ext = MIME[actualMime]; if (!ext || !actualMime.startsWith(type + '/')) { await response.body?.cancel().catch(() => {}); throw new Error('Google returned a web page or unsupported file instead of the selected media.'); }
@@ -232,20 +262,30 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
           pageToken = page.nextPageToken || ''; if (pageToken && (typeof pageToken !== 'string' || pages.has(pageToken))) throw new Error('Google repeated a selection page. Choose photos again.'); pages.add(pageToken);
         } while (pageToken);
         state.progress.selected = picked.length;
-        const aliases = await readAliases(), records = (typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({})).filter(rec => rec.source === 'googlephotos'), byId = new Map(records.map(rec => [rec.id, rec])), byHash = new Map(records.filter(rec => rec.hash).map(rec => [rec.hash, rec]));
+        const aliases = await readAliases(), records = typeof store.everyRecord === 'function' ? store.everyRecord() : store.listRecords({});
+        const byId = new Map(records.map(rec => [rec.id, rec]));
         const hidden = store.hiddenIds?.() || new Set(); let failures = 0;
         for (const item of picked) {
-          signal.throwIfAborted(); let prepared;
+          signal.throwIfAborted(); let prepared, unlock;
           try {
             if (typeof item?.id !== 'string' || !item.id || item.id.length > 2000) throw new Error('Google returned an invalid selected-file ID.');
             const id = recordId(item.id), prior = byId.get(aliases[id]?.recordId || id);
             state.progress.currentFile = safeName(item.mediaFile?.filename);
             if (hidden.has(id) || hidden.has(aliases[id]?.recordId) || (prior && hidden.has(prior.id))) { run.skipped++; continue; }
-            if (prior && await recordFile(prior, signal)) { run.skipped++; failures = 0; continue; }
+            // An earlier Picker selection can point to a file from any source,
+            // including a WhatsApp original with a separate contentHash.
+            const priorHash = prior && digestOf(prior);
+            if (priorHash && (!aliases[id] || aliases[id].hash === priorHash)) {
+              const existing = await catalog.find({ hash: priorHash, size: prior.size }, signal);
+              if (existing) { catalog.link(existing, 'googlephotos', state.progress.currentFile); run.skipped++; failures = 0; continue; }
+            }
             prepared = await download(item, signal);
-            const duplicate = byHash.get(prepared.hash);
-            let record = duplicate && await recordFile(duplicate, signal) ? duplicate : null;
-            if (record) { run.duplicates++; run.skipped++; }
+            unlock = await catalog.lock(prepared.hash, signal);
+            let record = await catalog.find({ hash: prepared.hash, size: prepared.size }, signal);
+            if (record) {
+              catalog.link(record, 'googlephotos', state.progress.currentFile);
+              run.duplicates++; run.skipped++;
+            }
             else {
               const parsed = Date.parse(item.createTime), ts = Number.isFinite(parsed) ? parsed : Date.now();
               const filename = new Date(ts).toISOString().slice(0, 19).replace(/[-:T]/g, '') + '__googlephotos_picker__' + id.slice(-32) + '.' + prepared.ext;
@@ -255,7 +295,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
               record = { id, ts, dateSource: Number.isFinite(parsed) ? 'googlephotos' : 'import', importedAt: Date.now(), source: 'googlephotos', dir: 'in', kind: prepared.kind, chat: 'Google Photos', number: '', filename, docName: safeName(item.mediaFile.filename), mimetype: prepared.mime, serve: '/media/' + (prepared.kind === 'video' ? 'videos/' : 'images/') + encodeURIComponent(filename), size: prepared.size, caption: '', hash: prepared.hash, cloud: false, generated: false, importMethod: 'picker', googlePhotosMediaId: item.id, googlePhotosDownload: prepared.kind === 'video' ? 'high-quality-transcoded-video' : 'photo-without-location-metadata' };
               if (store.addRecord(record)) { run.saved++; run[prepared.kind === 'video' ? 'videos' : 'images']++; try { noteNewMedia(record); } catch (_) {} try { nudgeBackup(record); } catch (_) {} }
               else run.skipped++;
-              byId.set(id, record); byHash.set(prepared.hash, record);
+              byId.set(id, record);
             }
             aliases[id] = { recordId: record.id, hash: prepared.hash }; await writeAliases(aliases); failures = 0;
           } catch (error) {
@@ -263,6 +303,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
             if (run.issues.length < 25) run.issues.push({ name: safeName(item?.mediaFile?.filename), error: error.message });
             if (++failures >= 3 || error.status === 401 || error.status === 403) throw error;
           } finally {
+            unlock?.();
             if (prepared) await fs.unlink(prepared.temporary).catch(() => {});
             run.processed++; Object.assign(state.progress, { processed: run.processed, saved: run.saved, skipped: run.skipped, duplicates: run.duplicates, failed: run.failed });
           }
@@ -289,7 +330,7 @@ function createConnector({ settings, cfg, paths, store, history, fetchImpl = fet
     disconnecting = true; epoch++; oauth?.cancel(); controller?.abort(new Error('Google Photos disconnected.'));
     await Promise.allSettled([...work, loading, refreshing].filter(Boolean)); await Promise.allSettled([...saves]);
     const release = lock.acquire('picker-disconnect');
-    try { if (!release) throw new Error('Another Google Photos operation is running. Stop it before disconnecting.'); await deleteSelection(); if (!readyVault()) throw new Error('Disconnect Google Photos from the updated desktop app.'); const result = await vault.clear(); if (result === false || result?.ok === false) throw new Error('Could not clear Google Photos authorization. Retry.'); tokens = null; loaded = true; state.linked = false; state.status = 'unlinked'; state.lastError = null; return { ok: true }; }
+    try { if (!release) throw new Error('Another Google Photos operation is running. Stop it before disconnecting.'); await deleteSelection(); if (!readyVault()) throw new Error('Disconnect Google Photos from the updated desktop app.'); const result = await vault.clear(); if (result === false || result?.ok === false) throw new Error('Could not clear Google Photos authorization. Retry.'); tokens = null; loaded = true; state.connectionVerified = state.linked = state.needsReconnect = state.hasSavedConnection = false; state.status = 'unlinked'; state.lastError = null; return { ok: true }; }
     catch (error) { state.lastError = error.message; return { ok: false, error: error.message }; }
     finally { release?.(); disconnecting = false; state.busy = false; state.stopping = false; }
   }

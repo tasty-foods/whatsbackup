@@ -39,6 +39,11 @@ const googleVault=type=>({
 });
 gmail.setVault(googleVault('gmail-vault'));photosPicker.setVault(googleVault('googlephotos-vault'));
 
+const drives = require('./drive-import').all();
+for (const drive of drives) {
+  if (drive.remote) drive.remote.setVault(googleVault(drive.getState().source + '-vault'));
+}
+
 store.ensureDirs();
 
 const app = createApp();
@@ -70,7 +75,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
         return;
       }
       if(msg?.type==='prepare-stop'){prepareStop().then(()=>{try{process.parentPort.postMessage({type:'prepared-stop'});}catch(_){}});return;}
-      if(msg?.type==='gmail-secret'){gmail.setClientSecret(msg.secret||'');photosPicker.setClientSecret(msg.secret||'');}
+      if(msg?.type==='gmail-secret'){gmail.setClientSecret(msg.secret||'');photosPicker.setClientSecret(msg.secret||'');require('./drive-import').get('googledrive').remote.setClientSecret(msg.secret||'');}
       if (msg?.type === 'yiddish-tools-key') require('./ai').setYiddishToolsKey(msg.key || '');
       if (msg && msg.type === 'ai-keys') {
         const keys = msg.keys || {};
@@ -99,6 +104,8 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   try { require('./gemini').init(); } catch (e) { console.error('[gemini] failed to start:', e.message); }
   try { require('./google-photos').init(); } catch (e) { console.error('[google-photos] failed to start:', e.message); }
   try { require('./keyphone-import').init(); } catch (e) { console.error('[keyphone] failed to start:', e.message); }
+  require('./content/documents').startAuto();
+  for (const drive of drives) drive.init().catch(error => console.error('[drive] startup:',error.message));
   gmail.init().catch(error=>console.error('[gmail] startup:',error.message));
   photosPicker.init().catch(error=>console.error('[google-photos-picker] startup:',error.message));
 
@@ -129,7 +136,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   require('./cleanup').init({ busy: () => {
     const wa = require('./whatsapp').getState();
     return wa.backfill.running || wa.sync.running || require('./keyphone-import').status().running ||
-      [gmail, photosPicker, require('./chatgpt'), require('./gemini'), require('./google-photos')].some(source => source.getState().busy);
+      [gmail, photosPicker, ...drives, require('./chatgpt'), require('./gemini'), require('./google-photos')].some(source => source.getState().busy);
   } });
 
   // Run the history import on a schedule when one is set. Checked every ten
@@ -189,7 +196,7 @@ function prepareStop() {
   require('./cleanup').shutdown();
   require('./mcp/engine').stop();
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
-  const parts = [() => gmail.shutdown(), () => photosPicker.shutdown()];
+  const parts = [() => require('./content/documents').stopAuto(), () => gmail.shutdown(), () => photosPicker.shutdown(), ...drives.map(drive => () => drive.shutdown())];
   for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer']) {
     const mod = loaded(name);
     if (mod && typeof mod.shutdown === 'function') parts.push(() => mod.shutdown());

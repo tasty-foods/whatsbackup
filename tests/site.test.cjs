@@ -36,6 +36,9 @@ test('website shows the same published release and installer without JavaScript'
   assert.ok(download.includes('data-download href="'+base+'download/v'+release+'/WhatsBackUp-Setup-'+release+'.exe"'));
   assert.ok(download.includes('data-release href="'+base+'tag/v'+release+'"'));
   assert.ok(guide.includes('Version covered here: '+release));
+  const demo = fs.readFileSync('docs/assets/demo.js','utf8');
+  assert.ok(demo.includes("head('WhatsBackUp "+release+"'"), 'Demo release notes must match the installer');
+  for (const topic of ['drive-import','review-imports']) assert.ok(download.includes('href="/faq.html#'+topic+'"'));
 });
 test('the download page links to archive search help and Windows alert controls',()=>{
   const download = fs.readFileSync('docs/download.html','utf8');

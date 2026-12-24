@@ -35,7 +35,7 @@ function passages(record, label) {
     }
   }
   out.push({ text: titleFor(record, label), evidence: 'Library name', metadata: true, generatedName: true });
-  out.push({ text: [record.chat, record.caption, record.docName, record.originalFilename, record.filename].filter(Boolean).join(' '), evidence: 'Name or caption', metadata: true });
+  out.push({ text: [record.chat, record.caption, record.docName, record.originalFilename, record.filename, ...Object.keys(record.alsoFrom || {}), ...Object.values(record.alsoFrom || {})].filter(Boolean).join(' '), evidence: 'Name or caption', metadata: true });
   return out.filter(p => p.text).map(p => ({ ...p, normalized: normalize(p.text) }));
 }
 function rank(entries, plan, { partial = false, scope = 'all' } = {}) {
@@ -72,7 +72,7 @@ function rank(entries, plan, { partial = false, scope = 'all' } = {}) {
 // Released after five idle minutes.
 let cache = null, building = null, idleTimer = null;
 const IDLE_MS = 5 * 60 * 1000;
-const metaOf = rec => [rec.kind, rec.chat, rec.caption, rec.docName, rec.filename].map(x => x == null ? '' : String(x)).join('\u0001');
+const metaOf = rec => [rec.kind, rec.chat, rec.caption, rec.docName, rec.filename, rec.originalFilename, JSON.stringify(rec.alsoFrom)].map(x => x == null ? '' : String(x)).join('\u0001');
 function invalidate() { cache = null; checked.clear(); if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } }
 function touch() {
   if (idleTimer) clearTimeout(idleTimer);
@@ -149,8 +149,19 @@ async function search({ query, understand = false, scope = 'all' }) {
       usedAI = true;
     } catch (e) { notice = e.message + ' Showing local index matches.'; }
   }
-  let matches = rank(await entries(), plan, { scope });
+  const indexed = await entries();
+  let matches = rank(indexed, plan, { scope });
   let verified = false;
+  // Keep every part of a private document local, including generated titles
+  // and OCR. The query plan can still be applied to its contents on this PC.
+  let localDocs = [];
+  if (usedAI && matches.length) {
+    if (require('../settings').read().aiSendDocumentText !== true) {
+      const docs = new Set(indexed.filter(entry => entry.kind === 'document').map(entry => entry.id));
+      localDocs = matches.filter(hit => docs.has(hit.id));
+      matches = matches.filter(hit => !docs.has(hit.id));
+    }
+  }
   if (usedAI && matches.length) {
     try {
       const candidates = matches.slice(0, 40);
@@ -170,6 +181,10 @@ async function search({ query, understand = false, scope = 'all' }) {
       verified = true;
       if (candidates.length === 40) notice = 'AI checked the 40 strongest candidates. Narrow the description to explore more.';
     } catch (e) { notice = 'AI could not verify the matches. Showing local index matches. ' + e.message; }
+  }
+  if (localDocs.length) {
+    matches = matches.concat(localDocs).sort((a, b) => b.score - a.score);
+    notice = [notice, 'Document matches were checked locally.'].filter(Boolean).join(' ');
   }
   return { query, matches: matches.map(({ verificationText, ...match }) => match), total: matches.length, understood: usedAI, verified, concepts: plan.groups.map(g => g[0]), notice };
 }

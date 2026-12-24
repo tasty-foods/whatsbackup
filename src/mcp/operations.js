@@ -72,6 +72,7 @@ const sources = {
   gemini: ['/api/gemini/state', '/api/gemini/scan', '/api/gemini/cancel'],
   googlephotos: ['/api/google-photos/state', '/api/google-photos/scan', '/api/google-photos/cancel'],
   googlephotos_picker: ['/api/google-photos/picker/state', '/api/google-photos/picker/import', '/api/google-photos/picker/cancel'],
+  ...Object.fromEntries(['googledrive','dropbox','pcloud','photofolder'].map(source => [source, ['state','sync','cancel'].map(action => '/api/drives/' + source + '/' + action)])),
   gmail: ['/api/gmail/state', '/api/gmail/sync', '/api/gmail/cancel'],
 };
 const runFields = 'phase at finishedAt messages conversations of total images videos saved skipped failed duplicates unchanged ignored waitingUntil cancelled complete selected processed knownFailures';
@@ -80,14 +81,14 @@ const phoneFields = 'available enabled running total saved skipped failed lastCh
 async function sourceStatus(_, ctx) {
   const summary = await get(ctx, '/api/sources/summary');
   const counts = {};
-  for (const name of ['whatsapp', 'chatgpt', 'gemini', 'googlephotos', 'gmail', 'keyphone']) {
-    counts[name] = pick(summary[name], 'count bytes');
+  for (const name of ['whatsapp', 'chatgpt', 'gemini', 'googlephotos', 'gmail', 'keyphone', 'pcloud', 'googledrive', 'dropbox']) {
+    counts[name] = pick(summary[name], 'count bytes shared images');
   }
   const imports = { keyphone: pick(await get(ctx, '/api/keyphone/import'), phoneFields) };
   await Promise.all(Object.entries(sources).map(async ([name, [route]]) => {
     const s = await get(ctx, route);
     imports[name] = {
-      ...pick(s, 'linked busy stopping status enabled configured lastScanAt nextScanAt hasSavedSession connectionVerified scanHours syncMinutes resumable skippedEmails'),
+      ...pick(s, 'linked busy stopping status enabled configured lastScanAt nextScanAt hasSavedSession connectionVerified needsReconnect hasSavedConnection retrying needsSignIn scanHours syncMinutes resumable skippedEmails'),
       hasError: !!s.lastError,
       progress: s.progress ? pick(s.progress, runFields) : null,
       lastRun: s.lastRun ? pick(s.lastRun, runFields) : null,

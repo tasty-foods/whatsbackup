@@ -36,6 +36,18 @@ function fixture(t) {
   return { api: sandbox.module.exports, cfg, records, add, labels, catalog, reopen, advance: ms => { now += ms; }, cloud: rec => path.join(cfg.CLOUD_ROOT, 'Images', rec.filename) };
 }
 
+test('pCloud originals and matches from other sources are not uploaded again', async t => {
+  const f = fixture(t);
+  const photo = f.add('original'), alias = f.add('duplicate'), other = f.add('new');
+  photo.source = 'pcloud';
+  alias.alsoFrom = { pcloud: 'renamed.jpg' };
+  assert.equal(f.api.cloudPathFor(photo), null);
+  assert.equal((await f.api.sweep()).copied, 1);
+  assert.equal(fs.existsSync(f.cloud(photo)), false);
+  assert.equal(fs.existsSync(f.cloud(alias)), false);
+  assert.equal(fs.existsSync(f.cloud(other)), true);
+});
+
 test('rejects a partial cloud copy and repairs it on demand', async t => {
   const f = fixture(t), rec = f.add('one');
   fs.writeFileSync(f.cloud(rec), 'part');

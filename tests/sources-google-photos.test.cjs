@@ -15,6 +15,7 @@ function load(t, { walk, download } = {}) {
   let closed = 0;
   const overrides = {
     '../paths': { DATA_DIR: data, APP_HOME: root, GOOGLE_PHOTOS_DIR: profile },
+    '../import-catalog': require('../src/import-catalog'),
     '../config': { IMAGES_DIR: path.join(root, 'images'), LOCAL_VIDEO_DIR: path.join(root, 'videos'), FILES_DIR: path.join(root, 'files'), DOWNLOAD_TIMEOUT_MS: 1000 },
     '../settings': { read: () => ({ googlePhotosEnabled: true, googlePhotosScanHours: 6 }) },
     '../store': { has: () => false, listRecords: () => [], addRecord: () => true },

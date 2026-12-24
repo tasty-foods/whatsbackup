@@ -56,6 +56,18 @@ test('the header reports only known facts without launching sign-in or walking c
   assert.equal(degraded.counts.total, null);
 });
 
+test('a zero Gmail interval is manual and an expired Picker with no timeline needs its own sign-in', async () => {
+  const { sources } = fixture();
+  const status = createStatus({ ...sources,
+    picker: { getState: () => ({ needsReconnect: true, linked: false }) },
+    google: { getState: () => ({ enabled: false, hasSavedSession: false }) },
+    readSource: () => ({ linked: true, enabled: true, syncMinutes: 0, connectionVerified: true, lastRun: {} }),
+  });
+  const { services } = await status({ ids: ['gmail', 'google'] });
+  assert.equal(services.find(s => s.id === 'google').label, 'Reconnect Picker');
+  assert.equal(services.find(s => s.id === 'gmail').label, 'Manual import');
+});
+
 test('the mixed request keeps the logo query intact and checks only the requested connections', async () => {
   const f = fixture();
   const q = 'Give me the Avello logo, which is the logo only.';

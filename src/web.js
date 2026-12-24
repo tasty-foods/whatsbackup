@@ -126,6 +126,7 @@ const SETTING_SPEC = {
   cloudRoot: { type: 'dir', restart: true },
   cloudLayout: {type:'enum',values:['content','flat','source-date']},
   gmailEnabled:{type:'bool'},
+  gmailHoldJunk:{type:'bool'},
   gmailQuery:{type:'path'},
   gmailSyncMinutes:{type:'int',min:0,max:10080},
   gmailMaxAttachmentMB:{type:'int',min:1,max:100},
@@ -170,11 +171,12 @@ const SETTING_SPEC = {
   aiOpenaiModelMode: { type: 'enum', values: ['manual', 'auto'] },
   aiOpenaiStrength: { type: 'enum', values: ['light', 'balanced', 'strong'] },
   aiOpenaiReasoningEffort: { type: 'enum', values: ['auto', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
-  aiMode: { type: 'enum', values: ['manual', 'assist', 'auto'] },
+  aiMode: { type: 'enum', values: ['manual', 'imports', 'assist', 'auto'] },
   aiAnalyseImages: { type: 'bool' },
   aiAnalyseChats: { type: 'bool' },
   aiAnalyseVideos: { type: 'bool' },
   aiAnalyseDocuments: { type: 'bool' },
+  autoReadImportedDocuments: { type: 'bool' },
   aiVideoFrames: { type: 'int', min: 2, max: 12 },
   aiDocumentPages: { type: 'int', min: 1, max: 200 },
   aiOcrPages: { type: 'int', min: 0, max: 12 },
@@ -211,7 +213,7 @@ const SETTING_SPEC = {
   geminiEnabled: { type: 'bool' },
   geminiScanHours: { type: 'int', min: 1, max: 168 },
   googlePhotosEnabled: { type: 'bool' },
-  googlePhotosScanHours: { type: 'int', min: 1, max: 168 },
+  googlePhotosScanHours: { type: 'scanHours', min: 1, max: 168 },
 };
 
 function coerce(spec, value) {
@@ -222,7 +224,8 @@ function coerce(spec, value) {
   }
   if (spec.type === 'enum') return spec.values.includes(value) ? value : undefined;
   if (spec.type === 'bool') return typeof value === 'boolean' ? value : undefined;
-  if (spec.type === 'int') {
+  if (spec.type === 'scanHours' && Number(value) === 0.25) return 0.25;
+  if (spec.type === 'int' || spec.type === 'scanHours') {
     const n = typeof value === 'number' ? Math.floor(value) : parseInt(value, 10);
     if (!Number.isFinite(n) || n < spec.min || n > spec.max) return undefined;
     return n;
@@ -632,6 +635,9 @@ function createApp() {
     delete s.gmailClientSecretEnc;
     delete s.gmailTokensEnc;
     delete s.googlePhotosTokensEnc;
+    delete s.googleDriveTokensEnc;
+    delete s.dropboxTokensEnc;
+    delete s.previousCloudRoots;
     return s;
   };
 
@@ -691,6 +697,9 @@ function createApp() {
       const keys = patch.aiKeysEnc || current.aiKeysEnc;
       if (keys && keys.custom) { patch.aiKeysEnc = { ...keys }; delete patch.aiKeysEnc.custom; forgetCustomKey = true; }
     }
+    if ('cloudRoot' in patch && current.cloudRoot && patch.cloudRoot !== current.cloudRoot) {
+      patch.previousCloudRoots = [...new Set([...(current.previousCloudRoots || []), current.cloudRoot])];
+    }
     settings.write(patch);
     if (forgetCustomKey && typeof ai.forgetKey === 'function') { try { ai.forgetKey('custom'); } catch (_) {} }
     if('cloudLayout' in patch)cfg.CLOUD_LAYOUT=patch.cloudLayout;
@@ -725,11 +734,15 @@ function createApp() {
   // Per source: how many, how much, where — so Settings can say it.
   app.get('/api/sources/summary', (req, res) => {
     const hidden = store.hiddenIds();
-    const out = { whatsapp: { count: 0, bytes: 0 }, chatgpt: { count: 0, bytes: 0 }, gemini: { count: 0, bytes: 0 }, googlephotos: { count: 0, bytes: 0 }, gmail:{count:0,bytes:0}, keyphone:{count:0,bytes:0} };
+    const out = { whatsapp: { count: 0, bytes: 0 }, chatgpt: { count: 0, bytes: 0 }, gemini: { count: 0, bytes: 0 }, googlephotos: { count: 0, bytes: 0 }, gmail:{count:0,bytes:0}, pcloud:{count:0,bytes:0}, googledrive:{count:0,bytes:0}, dropbox:{count:0,bytes:0}, keyphone:{count:0,bytes:0} };
     for (const r of store.listRecords({})) {
       if (hidden.has(r.id) || r.sample) continue;
       const k = Object.hasOwn(out, r.source) ? r.source : 'whatsapp';
       out[k].count++; out[k].bytes += r.size || 0;
+      if (k === 'gmail' && r.kind === 'image') out.gmail.images = (out.gmail.images || 0) + 1;
+      for (const other of Object.keys(r.alsoFrom || {})) {
+        if (Object.hasOwn(out, other) && other !== k) out[other].shared = (out[other].shared || 0) + 1;
+      }
     }
     res.json({
       ...out,
@@ -931,7 +944,7 @@ function createApp() {
     const scrub = reportScrubber(homes, knownNames(st.me));
     const tail = scrub(logTail(logger.FILE));
     const shownSettings = publicSettings();
-    for (const key of ['excludedChats', 'gmailQuery', 'gmailClientId', 'statusAiPrompt', 'statusFooter', 'statusFolder']) delete shownSettings[key];
+    for (const key of ['excludedChats', 'gmailQuery', 'gmailClientId', 'dropboxAppKey', 'pcloudFolder', 'dropboxFolder', 'googledriveFolder', 'photofolderFolder', 'statusAiPrompt', 'statusFooter', 'statusFolder']) delete shownSettings[key];
     for (const key of ['mediaRoot', 'cloudRoot']) if (typeof shownSettings[key] === 'string') shownSettings[key] = scrub(shownSettings[key]);
     // Which files this engine really uses, with their sizes, so a copy of the
     // data folder in the wrong place shows up in the same report.
@@ -1015,6 +1028,29 @@ function createApp() {
     }
     catch(error){res.status(400).json({ok:false,error:error.message});}
   });
+  const drives = require('./drive-import');
+  for (const source of Object.keys(drives.sources || {})) {
+    const base = '/api/drives/' + source;
+    app.get(base + '/state', (_req,res) => res.json(drives.get(source).getState()));
+    const actions = {
+      connect: drive => drive.connect(),
+      sync: drive => drive.start(),
+      cancel: drive => drive.stop(),
+      disconnect: drive => drive.disconnect(),
+      options: (drive, body) => drive.configure({ minutes:body.minutes, appKey:body.appKey }),
+      folder: (drive, body, req) => {
+        if (!isLocalDir(body.directory || '') || req.headers.origin || !process.parentPort) return { ok:false, error:'Choose a drive folder from the Windows app.' };
+        return drive.configure({ directory:body.directory });
+      },
+    };
+    if (source === 'googledrive') actions['reset-account'] = drive => drive.getState().folder ? {ok:true} : drive.disconnect();
+    for (const [action, perform] of Object.entries(actions)) app.post(base + '/' + action, sameOrigin, async (req, res) => {
+      try {
+        const result = await perform(drives.get(source), req.body || {}, req);
+        res.status(result.ok ? 200 : 409).json(result);
+      } catch (e) { res.status(400).json({ ok:false, error:e.syscall ? 'The drive folder is unavailable.' : e.message }); }
+    });
+  }
   const gmail=require('./gmail');
   app.get('/api/gmail/state',(_req,res)=>res.json(gmail.getState()));
   app.post('/api/gmail/sync',sameOrigin,(_req,res)=>{
@@ -1119,6 +1155,13 @@ function createApp() {
   app.use('/quarantine', express.static(cleanup.QUARANTINE_DIR, { index: false, dotfiles: 'ignore', setHeaders: mediaHeaders }));
   const ids = (req) => (req.body && Array.isArray(req.body.ids)) ? req.body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : [];
   app.post('/api/cleanup/quarantine', sameOrigin, async (req, res) => {try{res.json(await cleanup.quarantine(ids(req), req.body && req.body.reason));}catch(e){res.status(400).json({error:e.message});}});
+  app.post('/api/cleanup/keep-imports', sameOrigin, async (req, res) => {
+    try {
+      const result = await cleanup.keepImports(ids(req));
+      if (!result.ok) return res.status(409).json(result);
+      res.json(result);
+    } catch (error) { res.status(400).json({error: error.message}); }
+  });
   app.post('/api/cleanup/restore', sameOrigin, async (req, res) => {try{res.json(await cleanup.restore(ids(req)));}catch(e){res.status(400).json({error:e.message});}});
   // Final. Only reaches what is already in quarantine, and the page asks twice.
   app.post('/api/cleanup/purge', sameOrigin, async (req, res) => {try{res.json(await cleanup.purge(ids(req)));}catch(e){res.status(400).json({error:e.message});}});
@@ -1187,6 +1230,8 @@ function createApp() {
     let running = false;
     try { running = !!ai.status().running; } catch (_) {}
     if (running) return res.status(409).json({ ok: false, error: 'AI sorting is running. Stop it first, then delete the labels.' });
+    if (require('./content/documents').status().running) return res.status(409).json({ ok:false, error:'Wait for local document indexing to finish.' });
+    settings.write({ autoReadImportedDocuments:false });
     ai.store.wipe();
     res.json({ ok: true });
   });
@@ -1466,7 +1511,7 @@ function createApp() {
     res.json(await require('./find/connections').status({signal}));
   }));
   app.post('/api/find/verify', sameOrigin, deskRoute(async (req,res,signal) => {
-    const ids = ['google','local'].filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
+    const ids = ['google','local','gmail','googledrive','dropbox','pcloudsource','photofolder'].filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
     res.json(await require('./find/connections').status({signal,verify:true,ids}));
   }));
   app.post('/api/find/assistant', sameOrigin, deskRoute(async (req,res,signal) => {
@@ -1801,6 +1846,9 @@ function createApp() {
     if (!rec) return res.status(404).json({ error: 'not found' });
     res.set('Cache-Control', 'no-store');
     try {
+      // Dragging a local original must not wait for a second, cloud copy.
+      // localPathFor already falls back to the mounted drive if necessary.
+      if (req.query.preferred === '1') return res.json({ preferred: await require('./backup').localPathFor(rec) });
       const location = await require('./media-locations').locate(rec);
       // Only a preview needs the originating chat. Bulk file actions skip
       // this lookup. Imported files can have the same name as a WhatsApp file.

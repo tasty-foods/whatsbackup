@@ -11,12 +11,16 @@ const FILE_CLIPBOARD_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 try {
   $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
-  $files = [string[]]@($json | ConvertFrom-Json)
+  # Windows PowerShell 5.1 returns a JSON array as one pipeline object.
+  # Wrapping it in @() before casting joins all selected paths into one string.
+  $files = [string[]]($json | ConvertFrom-Json)
   for ($attempt = 0; $attempt -lt 3; $attempt++) {
     try {
       Set-Clipboard -LiteralPath $files -ErrorAction Stop
-      $copied = @(Get-Clipboard -Format FileDropList -Raw -ErrorAction Stop)
-      if ($copied.Count -ne $files.Count) { throw 'The file clipboard could not be verified.' }
+      $copied = [string[]](Get-Clipboard -Format FileDropList -Raw -ErrorAction Stop)
+      if (-not [Linq.Enumerable]::SequenceEqual($files, $copied, [StringComparer]::OrdinalIgnoreCase)) {
+        throw 'The file clipboard could not be verified.'
+      }
       [Console]::Out.Write('ok')
       exit 0
     } catch {
@@ -60,16 +64,27 @@ function createFileActions({ getRoots, writeText, writeFiles = writeFileDropList
   const canonical = value => platform === 'win32' ? value.toLowerCase() : value;
   async function validate(targets) {
     const input = typeof targets === 'string' ? [targets] : targets;
-    if (!Array.isArray(input) || !input.length || input.length > 1000) throw new Error('Select between 1 and 1,000 files to copy.');
+    if (!Array.isArray(input) || !input.length || input.length > 1000) throw new Error('Select between 1 and 1,000 files.');
     if (input.some(value => typeof value !== 'string' || !value || value.includes('\0') || !path.isAbsolute(value))) throw new Error('A selected file has an invalid path.');
-    const roots = (await Promise.all(getRoots().filter(Boolean).map(root => fs.realpath(root).catch(() => null)))).filter(Boolean);
+    // A disconnected cloud drive should not delay dragging files on this PC.
+    const roots = getRoots().filter(Boolean), resolved = new Map();
+    async function allowed(real) {
+      for (const folder of roots) {
+        if (!resolved.has(folder)) resolved.set(folder, await fs.realpath(folder).catch(() => null));
+        const root = resolved.get(folder);
+        if (!root) continue;
+        const relative = path.relative(canonical(root), canonical(real));
+        if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) return true;
+      }
+      return false;
+    }
     const seen = new Set(), files = [];
     for (const target of input) {
       let real, stat;
       try { real = await fs.realpath(target); stat = await fs.stat(real); }
       catch (_) { throw new Error('A selected file is missing or its drive is disconnected.'); }
       if (!stat.isFile()) throw new Error('Select files, not folders.');
-      if (!roots.some(root => { const relative = path.relative(canonical(root), canonical(real)); return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) throw new Error('Only files in your archive or configured cloud folder can be copied.');
+      if (!await allowed(real)) throw new Error('Only files in your archive or configured cloud folder can be copied.');
       const key = canonical(real);
       if (!seen.has(key)) { files.push(real); seen.add(key); }
     }
@@ -86,6 +101,7 @@ function createFileActions({ getRoots, writeText, writeFiles = writeFileDropList
       if (platform !== 'win32') throw new Error('Copying file attachments is available in the Windows desktop app.');
       return writeFiles(files);
     }),
+    dragFiles: (targets, startDrag) => perform(targets, files => startDrag({ file: files[0], files })),
   };
 }
 module.exports = { createFileActions, writeFileDropList, isInside, FILE_CLIPBOARD_SCRIPT };

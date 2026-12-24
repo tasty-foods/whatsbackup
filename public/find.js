@@ -84,6 +84,47 @@
   let order = '';                                    // an order picked on screen; '' is the order asked for
   let seq = 0, live = null, typing = 0;
   const items = new Map();                           // key -> everything on screen that can be opened
+  // One file can appear in Top results and again in Photos. Track the file,
+  // independent of both its result buttons and the Library's own selection.
+  const selected = new Map();
+  let selectionQuery = null;
+  const selection = el('find-selection'), copy = el('find-copy');
+  const dragIds = id => selected.has(id) ? [...selected.keys()] : [id];
+  const canAttach = it => it?.record?.id && !DashPure.isKeyphonePreview(it.record);
+  function dragAttrs(it) {
+    return bridge?.dragFiles && canAttach(it) ? ' draggable="true" data-file-drag="' + esc(it.record.id) + '" title="Drag to attach the original file"' : '';
+  }
+  function selectable(it, title, button) {
+    if (!bridge?.copyFiles || !canAttach(it)) return button;
+    return '<div class="find-file">' + button + '<label class="tile-select"><input type="checkbox" data-pick="' + esc(it.key)
+      + '" aria-label="Select ' + esc(title) + '"' + (selected.has(it.record.id) ? ' checked' : '') + '></label></div>';
+  }
+  function updateSelection() {
+    selection.classList.toggle('hidden', !selected.size);
+    resultsEl.classList.toggle('picking', !!selected.size);
+    const outside = new Set(selected.keys());
+    for (const check of resultsEl.querySelectorAll('[data-pick]')) {
+      const id = items.get(check.dataset.pick)?.record?.id;
+      check.checked = selected.has(id);
+      outside.delete(id);
+    }
+    el('find-selection-count').textContent = num(selected.size) + ' selected' + (outside.size ? ' (' + num(outside.size) + ' outside this view)' : '');
+  }
+  function toggleFile(it) {
+    if (!selected.delete(it.record.id)) selected.set(it.record.id, it.record);
+    updateSelection();
+  }
+  resultsEl.addEventListener('change', event => {
+    const it = items.get(event.target.dataset.pick);
+    if (canAttach(it)) toggleFile(it);
+  });
+  copy.addEventListener('click', () => window.FileActions.run('files', [...selected.values()], copy));
+  el('find-selection-done').addEventListener('click', () => {
+    const first = resultsEl.querySelector('[data-pick]:checked') || box;
+    selected.clear();
+    updateSelection();
+    first.focus({ preventScroll: true });
+  });
 
   const aiReady = () => !!(info && info.ai && info.ai.on);
   // Until the app has said otherwise the AI is taken to be there: the app
@@ -373,14 +414,14 @@
   function tileHtml(it) {
     const rec = it.record, video = it.type === 'video';
     const title = titleOf(it), line = lineOf(it);
-    return '<button class="find-tile" type="button" data-key="' + esc(it.key) + '">'
+    return selectable(it, title, '<button class="find-tile" type="button" data-key="' + esc(it.key) + '"' + dragAttrs(it) + '>'
       + thumb(rec, it.type)
       + (video ? '<span class="find-play" aria-hidden="true">▶</span>' : '')
       + (it.partial ? partialBadge(it) : '')
       + '<span class="find-tile-body"><span class="find-tile-t1"><bdi>' + esc(title) + '</bdi></span>'
       + '<span class="find-tile-t2">' + esc([rec.chat, day(rec.ts)].filter(Boolean).join(' · ')) + '</span>'
       + (line ? '<span class="find-tile-t3" dir="auto">' + line + '</span>' : '')
-      + '</span></button>';
+      + '</span></button>');
   }
 
   function rowHtml(it, why) {
@@ -414,12 +455,12 @@
       meta = [it.hasChat ? 'Open the chat' : 'No saved chat'];
     }
     const dead = it.type === 'contact' && !it.hasChat;
-    return '<button class="find-row" type="button" data-key="' + esc(it.key) + '"' + (dead ? ' disabled' : '') + '>'
+    return selectable(it, title, '<button class="find-row" type="button" data-key="' + esc(it.key) + '"' + (dead ? ' disabled' : '') + dragAttrs(it) + '>'
       + '<span class="find-ico">' + icon + '</span>'
       + '<span class="find-main"><span class="find-t1"><bdi>' + esc(title) + '</bdi>' + (kind ? '<span class="find-kind">' + esc(kind) + '</span>' : '') + partialBadge(it) + '</span>'
       + (line ? '<span class="find-t2" dir="auto">' + line + '</span>' : '')
       + (why ? '<span class="find-why" dir="auto">' + esc(why) + '</span>' : '')
-      + '</span><span class="find-meta">' + meta.filter(Boolean).map((m) => '<span>' + esc(m) + '</span>').join('') + '</span></button>';
+      + '</span><span class="find-meta">' + meta.filter(Boolean).map((m) => '<span>' + esc(m) + '</span>').join('') + '</span></button>');
   }
 
   /* ---------- drawing a search ---------- */
@@ -470,7 +511,7 @@
     if (s && s.answer) {
       const sources = s.sources.map((key, i) => {
         const it = items.get(key);
-        return it ? '<button class="find-source" type="button" data-key="' + esc(key) + '"><b>' + (i + 1) + '</b><span><bdi>' + esc(titleOf(it)) + '</bdi></span></button>' : '';
+        return it ? '<button class="find-source" type="button" data-key="' + esc(key) + '"' + dragAttrs(it) + '><b>' + (i + 1) + '</b><span><bdi>' + esc(titleOf(it)) + '</bdi></span></button>' : '';
       }).join('');
       html = '<h3>Answer <span class="find-badge">AI</span></h3><p class="find-answer-text" dir="auto">' + esc(s.answer) + '</p>'
         + (sources ? '<div class="find-sources" role="group" aria-label="What the answer rests on">' + sources + '</div>' : '')
@@ -578,10 +619,21 @@
   function index() {
     items.clear();
     if (!state) return;
+    const query = state.similar || state.query;
+    if (selectionQuery !== query) {
+      selectionQuery = query;
+      selected.clear();
+      updateSelection();
+    }
     const lists = Object.values(state.groups);
     state.partialOnly = !!state.loose && lists.length > 0 && lists.every((list) => list.every((it) => it.partial));
     for (const list of Object.values(state.groups)) for (const it of list) items.set(it.key, it);
     for (const list of [...Object.values(state.expanded), ...Object.values(state.picked || {})]) for (const it of list) items.set(it.key, it);
+    if (selected.size) {
+      const available = new Set([...items.values()].map(it => it.record?.id));
+      for (const id of selected.keys()) if (!available.has(id)) selected.delete(id);
+      updateSelection();
+    }
   }
   // What was found and in what order, to tell a new answer from the same one again.
   const shapeOf = (s) => TYPES.map((t) => (s.groups[t.type] || []).map((it) => it.key + '|' + (it.snippet || '') + (it.partial ? '~' : '')).join(',')).join(';') + '#' + s.total;
@@ -596,6 +648,7 @@
     outEl.classList.remove('hidden');
     index();
     renderUnderstood(); renderNotices(); renderAnswer(); renderTabs(); renderBest(); renderGroups();
+    if (selected.size) updateSelection();
     if (hold && region && !view.contains(document.activeElement)) {
       const again = region.querySelector(hold) || outEl.querySelector(hold);
       if (again) again.focus({ preventScroll: true });
@@ -638,6 +691,7 @@
     return cards.length ? '<div class="find-cards">' + cards.join('') + '</div>' : '';
   }
   function showStart() {
+    if (selected.size) { selected.clear(); updateSelection(); }
     desk.start(info);
     outEl.classList.add('hidden');
     startEl.classList.remove('hidden');
@@ -971,13 +1025,19 @@
   view.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button || !view.contains(button) || button.disabled) return;
-    if (button.dataset.key) { open(items.get(button.dataset.key)); return; }
+    if (button.dataset.key) {
+      const it = items.get(button.dataset.key);
+      if (button.closest('.find-file') && canAttach(it) && (selected.size || event.ctrlKey || event.metaKey)) toggleFile(it);
+      else open(it);
+      return;
+    }
     if (button.dataset.tab) {
       tab = button.dataset.tab;
       if (tab !== 'image') origin = '';
       renderTabs();
       renderBest();
       renderGroups();
+      if (selected.size) updateSelection();
       const again = tabsEl.querySelector('[data-tab="' + CSS.escape(tab) + '"]');
       if (again) again.focus({ preventScroll: true });
       // "Show all" from far down the page lands at the top of the list it opens.
@@ -991,6 +1051,7 @@
       if (origin) tab = 'image';
       loadOrigin();
       renderTabs(); renderBest(); renderGroups();
+      if (selected.size) updateSelection();
       const again = tabsEl.querySelector('[data-origin="' + (origin || 'all') + '"]');
       if (again) again.focus({ preventScroll: true });
       return;
@@ -1019,7 +1080,7 @@
   });
 
   window.addEventListener('resize',()=>{if (box.value && !view.classList.contains('hidden')) boxChanged();});
-  window.Find = { enter, leave, ask, run, focus, refresh: () => loadInfo(true) };
+  window.Find = { enter, leave, ask, run, focus, dragIds, refresh: () => loadInfo(true) };
   syncAi();
   if (typeof currentView !== 'undefined' && currentView === 'search') enter();
   window.addEventListener('hashchange', openCitation);

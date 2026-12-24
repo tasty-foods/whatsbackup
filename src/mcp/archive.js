@@ -29,7 +29,7 @@ const interval = {
   to: string(32, 'Exclusive ISO date or timestamp with timezone. A date alone starts at midnight UTC.'),
 };
 const direction = choice('in', 'out');
-const sources = ['whatsapp', 'keyphone', 'gmail', 'chatgpt', 'gemini', 'googlephotos'];
+const sources = ['whatsapp', 'keyphone', 'gmail', 'chatgpt', 'gemini', 'googlephotos', 'googledrive', 'dropbox', 'pcloud'];
 const kinds = ['image', 'video', 'document', 'voice', 'audio', 'sticker'];
 const clip = (s, n = 160) => typeof s === 'string' ? s.slice(0, n).replace(/[\ud800-\udbff]$/, '') : '';
 const strings = value => Array.isArray(value) ? value.filter(s => typeof s === 'string').join(', ') : '';
@@ -62,7 +62,7 @@ function page(items, { offset = 0, limit = 20 }, project) {
 
 function visible(r) {
   return !!r && typeof r.id === 'string' && !/^(keyphone-|sample_)/i.test(r.id) && !r.hidden && !r.purged && !r.sample && !r.localPreview &&
-    !store.isHidden(r.id) && sources.includes(sourceOf(r)) && kinds.includes(r.kind) &&
+    !store.isHidden(r.id) && !store.isImportHeld?.(r) && sources.includes(sourceOf(r)) && kinds.includes(r.kind) &&
     (r.source !== 'keyphone' || r.kind === 'image');
 }
 
@@ -219,7 +219,7 @@ async function browse(args) {
   const hits = args.query && new Map((await content.entries()).map(entry => [entry.id, entry]));
   const words = args.query && [...new Set(content.normalize(args.query).split(' ').filter(Boolean))];
   const rows = store.listRecords({ kind: args.kind, since: from, direction: args.direction, chat: args.chat }).filter(r => {
-    if (!visible(r) || r.ts >= to || (args.source && sourceOf(r) !== args.source)) return false;
+    if (!visible(r) || r.ts >= to || (args.source && sourceOf(r) !== args.source && !Object.hasOwn(r.alsoFrom || {}, args.source))) return false;
     if (album && !album.has(r.id)) return false;
     if (args.favorite != null && favorites.has(r.id) !== args.favorite) return false;
     return !words || (words.length && words.every(word => hits.get(r.id)?.passages.some(p => p.normalized.includes(word))));

@@ -177,10 +177,14 @@ const SOURCES = [
   { id: 'chatgpt', label: 'ChatGPT', glyph: '✦', badgeIn: '✦ ChatGPT', badgeOut: '↑ To ChatGPT' },
   { id: 'gemini', label: 'Gemini', glyph: '✦', badgeIn: '✦ Gemini', badgeOut: '✦ Gemini' },
   { id: 'googlephotos', label: 'Google Photos', glyph: '▧', badgeIn: '↓ Google Photos', badgeOut: '↓ Google Photos' },
+  { id: 'pcloud', label: 'pCloud', glyph: '☁', badgeIn: '↓ pCloud', badgeOut: '↓ pCloud' },
+  { id: 'googledrive', label: 'Google Drive', glyph: '△', badgeIn: '↓ Google Drive', badgeOut: '↓ Google Drive' },
+  { id: 'dropbox', label: 'Dropbox', glyph: '◇', badgeIn: '↓ Dropbox', badgeOut: '↓ Dropbox' },
   { id: 'gmail', label: 'Gmail', glyph: '✉', badgeIn: '↓ Gmail', badgeOut: '↓ Gmail' },
   { id: 'keyphone', label: 'Phone', glyph: '', badgeIn: 'Phone', badgeOut: 'Phone' },
 ];
 const srcOf = (r) => r.source || 'whatsapp';
+const fromSource = (r, key) => srcOf(r) === key || Object.hasOwn(r.alsoFrom || {}, key);
 let allItems = [];         // full list, newest first
 let keyphonePhotos = [], keyphoneRevision = '', keyphonePending = null;
 // Filter state lives up here with the rest: render() runs during the first
@@ -297,7 +301,7 @@ function tile(r) {
   // A picture from ChatGPT is still sent or received - you uploaded it, or it
   // made it - but the badge says which source, since that is the question the
   // gallery cannot otherwise answer.
-  const s = SOURCES.find((x) => x.id === srcOf(r)) || SOURCES[0];
+  const s = SOURCES.find((x) => x.id === (F.source && fromSource(r, F.source) ? F.source : srcOf(r))) || SOURCES[0];
   const badge = '<span class="badge ' + (r.dir === 'out' ? 'out' : 'in') + '" data-source="' + s.id + '">' + (r.dir === 'out' ? s.badgeOut : s.badgeIn) + '</span>';
   const lbl = typeof AI !== 'undefined' ? AI.labelFor(r.id) : null;
   // Kept as a final, or one of a set the AI has a suggestion about.
@@ -327,7 +331,7 @@ function tile(r) {
     event.preventDefault();
     // In selection mode the whole tile toggles its checkbox. Read-only
     // Phone previews have no checkbox and can still be opened.
-    const check = document.body.classList.contains('selecting') && el.querySelector('.tile-select input');
+    const check = (document.body.classList.contains('selecting') || event.ctrlKey || event.metaKey || event.shiftKey) && el.querySelector('.tile-select input');
     if (check) check.click();
     else openLightbox(r);
   });
@@ -460,7 +464,7 @@ function libraryEmptyState() {
     return emptyStateHtml('No favourites yet', 'Select the star on a file to keep it here.',
       [{ text: 'Browse the Library', attrs: 'data-library-action="browse"' }]);
   }
-  if (F.source && !allItems.some(r => srcOf(r) === F.source)) {
+  if (F.source && !allItems.some(r => fromSource(r, F.source))) {
     const phone = F.source === 'keyphone';
     const label = SOURCES.find(s => s.id === F.source)?.label || 'this source';
     return emptyStateHtml(phone ? 'No Phone photos yet' : 'No files from ' + label + ' yet',
@@ -561,7 +565,7 @@ function refreshRender(all) { renderKeepingPlace(all); }
 function prependNew(items) {
   if (F.sort !== 'new') { renderKeepingPlace(allItems); return true; }
   // Replace the setup prompt even if an active search hides the first import.
-  if (!filteredCache.length && (allItems.length === items.length || (F.source && items.some(r => srcOf(r) === F.source)))) {
+  if (!filteredCache.length && (allItems.length === items.length || (F.source && items.some(r => fromSource(r, F.source))))) {
     renderKeepingPlace(allItems);
     return true;
   }
@@ -1095,6 +1099,7 @@ function makeSourceCard(prefix, api, label) {
     try { s = await requestJson(api + '/state'); }
     catch (e) { status.textContent = 'Source status unavailable — try again shortly.'; return; }
     finally { reading = false; }
+    if (prefix === 'gp') s.lastRun = s.lastBrowserRun;
     const busy = !!s.busy;
     let line;
     if (s.stopping) line = span('warn-text', '● Stopping import…');
@@ -1119,6 +1124,7 @@ function makeSourceCard(prefix, api, label) {
     else if (s.status === "error") line = span("bad-text", "● " + escapeHtml(s.lastError || "Something went wrong"));
     else if (s.lastRun && s.lastRun.failed) line = span('warn-text', '● Import incomplete');
     else if (s.lastRun && s.lastRun.cancelled) line = span('warn-text', '● Import stopped — saved files kept');
+    else if (prefix === 'gp' && s.hasSavedSession && !s.connectionVerified) line = span('muted', 'Sign-in saved · waiting for a timeline check');
     else if (s.linked) line = span("ok-text", "● Connected");
     else line = span("muted", "● Not connected");
     status.innerHTML = line;
@@ -1128,7 +1134,7 @@ function makeSourceCard(prefix, api, label) {
     else if (s.linked) bits.push("No completed import recorded on this installation");
     if (s.status === 'scanning' && s.progress && s.progress.phase === 'chats') bits.push('Only photos are kept. Stopping loses nothing; it picks up where it left off.');
     if (s.lastRun && s.lastRun.failed) bits.push(s.lastRun.failed + ' failed — import again to retry missing items');
-    if (s.lastRun && s.lastRun.firstError) bits.push(escapeHtml(s.lastRun.firstError));
+    if (s.lastRun && s.lastRun.firstError && s.lastError !== s.lastRun.firstError) bits.push(escapeHtml(s.lastRun.firstError));
     if (s.lastRun && s.lastRun.cancelled) bits.push('Choose Import now to continue; files already saved are skipped.');
     if (s.enabled && s.nextScanAt && !busy) bits.push("next look " + inWhen(s.nextScanAt));
     if (!s.enabled && s.linked) bits.push("schedule off — use Import now");
@@ -1136,8 +1142,8 @@ function makeSourceCard(prefix, api, label) {
     last.innerHTML = bits.join(" · ");
 
     bConnect.disabled = busy;
-    bConnect.textContent = s.linked ? "Sign in again…" : "Connect " + label + "…";
-    bScan.disabled = busy || !s.linked;
+    bConnect.textContent = prefix === 'gp' ? (s.hasSavedSession ? 'Sign in again…' : 'Sign in to timeline…') : s.linked ? "Sign in again…" : "Connect " + label + "…";
+    bScan.disabled = busy || !(s.linked || (prefix === 'gp' && s.hasSavedSession));
     bForget.disabled = busy || !(s.linked || (prefix==='gp'&&s.hasSavedSession));
     if (bStop) { bStop.classList.toggle('hidden', s.status !== 'scanning'); bStop.disabled = !!s.stopping; }
     // The library itself notices new pictures within seconds (the state check
@@ -1245,13 +1251,18 @@ const Cleanup = (function () {
   const bQuar = $c("cl-quarantine"), bRefresh = $c("cl-refresh");
   const quarList = $c("cl-quar-list"), quarCount = $c("cl-quar-count");
   const bRestore = $c("cl-restore"), bPurge = $c("cl-purge");
+  const imports = $c("cl-import-list"), importFilter = $c("cl-import-filter"), importAll = $c("cl-import-all");
+  const keepImports = $c("cl-import-keep"), asideImports = $c("cl-import-aside"), moreImports = $c("cl-import-more");
+  const importTotal = $c("cl-import-total"), importResult = $c("cl-import-result"), hold = $c("cl-hold");
+  const chosenImports = new Set();
+  let importGroups = [], importRows = [], shown = 36, saving = false;
   if (!groupsEl) return { enter() {} };
 
   const picked = new Set();      // ids ticked in the suggestions
   const pickedQ = new Set();     // ids ticked in quarantine
   let data = null;
 
-  const mb = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.round(b / 1024) + " KB";
+  const mb = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b < 1024 ? b + " B" : Math.round(b / 1024) + " KB";
   const thumb = (it) => !['image','sticker'].includes(it.kind)
     ? "<div class=" + q("cl-thumb vid") + ">&#9654;</div>"
     // Something set aside is shown from where it now lies: it has no place in
@@ -1299,6 +1310,106 @@ const Cleanup = (function () {
     return n;
   }
 
+  function selection() {
+    const n = chosenImports.size;
+    keepImports.disabled = asideImports.disabled = !n || saving;
+    importAll.disabled = !importRows.length || saving;
+    importAll.checked = !!n && n === importRows.length;
+    importAll.indeterminate = n > 0 && n < importRows.length;
+    importFilter.disabled = !importGroups.length || saving;
+    importTotal.textContent = n ? n + ' selected' : importRows.length ? importRows.length + ' shown' : 'No imports need review';
+  }
+  function renderImports() {
+    const rows = importGroups.filter(g => importFilter.value === 'all' || g.reason === importFilter.value).flatMap(g => g.items);
+    importRows = rows.slice(0, shown);
+    const available = new Set(importRows.map(r => r.id));
+    for (const id of chosenImports) if (!available.has(id)) chosenImports.delete(id);
+    const sourceNames = { gmail:'Gmail', pcloud:'pCloud', googledrive:'Google Drive', googlephotos:'Google Photos', dropbox:'Dropbox', whatsapp:'WhatsApp' };
+    imports.innerHTML = importRows.map((r,index) => {
+      const name = r.originalFilename || r.filename || 'Attachment';
+      const ext = name.match(/\.([a-z0-9]{1,6})$/i)?.[1]?.toUpperCase();
+      const image = r.kind === 'image' || ext === 'PDF'
+        ? '<img class="cl-thumb" loading="lazy" decoding="async" alt="" src="/api/thumbnail/' + encodeURIComponent(r.id) + '">'
+        : '<span class="cl-thumb vid">' + escapeHtml(ext || 'File') + '</span>';
+      const evidence = r.held ? 'Held for review' : r.evidence === 'ai' ? 'AI suggestion' : r.evidence === 'text' ? 'Document text' : 'File details';
+      const control = 'cl-choose-' + index;
+      const preview = '<button type="button" class="cl-import-preview" data-preview="' + index + '" aria-label=' + q('Preview ' + name) + '>' + image + '</button>';
+      return '<div class="cl-import-row"><input type="checkbox" id=' + q(control) + ' value=' + q(r.id) + (chosenImports.has(r.id) ? ' checked' : '') + '>' + preview
+        + '<label class="cl-import-info" for=' + q(control) + '><b dir="auto" title=' + q(name) + '>' + escapeHtml(name) + '</b>'
+        + '<span class="cl-import-why">' + escapeHtml(r.why || '') + '</span>'
+        + '<span class="muted small">' + escapeHtml(sourceNames[r.source] || 'Library') + ' · ' + evidence + ' · ' + mb(r.bytes) + '</span></label></div>';
+    }).join('');
+    moreImports.hidden = rows.length <= shown;
+    moreImports.textContent = 'Show ' + Math.min(36, Math.max(0, rows.length - shown)) + ' more';
+    selection();
+  }
+  function showReview(groups) {
+    importGroups = groups.filter(g => g.review);
+    const previous = importFilter.value;
+    const total = importGroups.reduce((n,g) => n + g.items.length, 0);
+    importFilter.innerHTML = '<option value="all">All import suggestions (' + total + ')</option>' +
+      importGroups.map(g => '<option value=' + q(g.reason) + '>' + escapeHtml(g.label) + ' (' + g.items.length + ')</option>').join('');
+    importFilter.value = importGroups.some(g => g.reason === previous) ? previous : 'all';
+    renderImports();
+  }
+  importFilter.onchange = () => { chosenImports.clear(); shown = 36; imports.scrollTop = 0; renderImports(); };
+  imports.onclick = e => {
+    const button = e.target.closest('.cl-import-preview');
+    if (!button) return;
+    const r = importRows[Number(button.dataset.preview)];
+    if (r.held) {
+      $c('cl-preview-title').textContent = r.originalFilename || 'Held image';
+      const preview = document.createElement('img');
+      preview.id = 'cl-preview-img'; preview.alt = '';
+      preview.src = '/api/thumbnail/' + encodeURIComponent(r.id);
+      $c('cl-preview-body').replaceChildren(preview);
+      $c('cl-preview').showModal();
+    } else openLightbox(allItems.find(item => item.id === r.id) || {...r, size:r.bytes, docName:r.originalFilename});
+  };
+  imports.onchange = e => {
+    if (!e.target.matches('input[type="checkbox"]')) return;
+    if (e.target.checked) chosenImports.add(e.target.value); else chosenImports.delete(e.target.value);
+    selection();
+  };
+  importAll.onchange = () => {
+    chosenImports.clear();
+    if (importAll.checked) for (const rec of importRows) chosenImports.add(rec.id);
+    renderImports();
+  };
+  moreImports.onclick = () => { shown += 36; renderImports(); };
+  function holdStatus() {
+    $c('cl-hold-status').textContent = hold.checked
+      ? 'Held images stay on this PC until you decide. They skip AI analysis and cloud backup. Other suggestions use file details, local text and existing AI descriptions.'
+      : 'New Gmail images go to the Library. You can still review earlier suggestions here.';
+  }
+  hold.onchange = async () => {
+    hold.disabled = true;
+    try {
+      const r = await post('/api/settings', {gmailHoldJunk: hold.checked});
+      if (r.settings?.gmailHoldJunk !== hold.checked) throw Error('Please try again.');
+      holdStatus();
+    } catch (e) { hold.checked = !hold.checked; $c('cl-hold-status').textContent = 'Could not save this setting. ' + e.message; }
+    finally { hold.disabled = false; }
+  };
+  async function reviewAction(keep) {
+    if (saving || !chosenImports.size) return;
+    saving = true; selection(); imports.inert = true; moreImports.disabled = true;
+    importResult.textContent = keep ? 'Keeping selected files…' : 'Moving selected files to Set aside…';
+    try {
+      const r = await post(keep ? '/api/cleanup/keep-imports' : '/api/cleanup/quarantine', {ids:[...chosenImports], reason:'import-review'});
+      if (!r.ok) throw Error(r.error || 'Please check again.');
+      chosenImports.clear();
+      for (const item of r.failed || []) chosenImports.add(item.id);
+      importResult.textContent = (keep ? r.kept + ' kept in your Library.' : r.moved + ' moved to Set aside. You can restore them below.')
+        + (r.failed?.length ? ' ' + r.failed.length + ' unchanged. ' + r.failed[0].error : '');
+      await load();
+      if (typeof loadItems === 'function') loadItems(true);
+    } catch (e) { importResult.textContent = e.message; }
+    finally { saving = false; imports.inert = false; moreImports.disabled = false; selection(); }
+  }
+  keepImports.onclick = () => reviewAction(true);
+  asideImports.onclick = () => reviewAction(false);
+
   groupsEl.addEventListener("change", (e) => {
     const all = e.target.closest("input[data-all]");
     if (all) {
@@ -1316,6 +1427,10 @@ const Cleanup = (function () {
 
   async function load() {
     summary.textContent = "Checking your library…";
+    if (hold.disabled && !saving) requestJson('/api/settings').then(r => {
+      hold.checked = r.settings.gmailHoldJunk !== false;
+      hold.disabled = false; holdStatus();
+    }).catch(() => { $c('cl-hold-status').textContent = 'Could not read Gmail settings. Choose Check again.'; });
     // requestJson, so an error reply is an error here too, not a list with no groups.
     let fresh;
     try { fresh = await requestJson("/api/cleanup/suggest"); }
@@ -1325,11 +1440,17 @@ const Cleanup = (function () {
       if (!data) showLoadError(groupsEl, "suggestions", load);
       return;
     }
-    data = fresh;
+    showReview(fresh.groups);
+    data = { ...fresh, groups: fresh.groups.filter(g => !g.review) };
+    $c('cl-other').hidden = !data.groups.length;
     // Drop ticks for things that are no longer suggested.
     const live = new Set(); for (const g of data.groups) for (const it of g.items) live.add(it.id);
     for (const id of [...picked]) if (!live.has(id)) picked.delete(id);
     renderGroups();
+    if (importGroups.length) {
+      summary.textContent = fresh.totalCount + ' suggestions · ' + mb(fresh.totalBytes) + ' · ' + fresh.library + ' files in the Library';
+      if (!data.groups.length) groupsEl.innerHTML = '';
+    }
     loadQuar();
   }
 
@@ -1421,14 +1542,14 @@ const FIELDS = {
   port: 'int', downloadTimeoutSec: 'int', logMaxMB: 'int',
   autoImportHours: 'int',
   aiEnabled: 'bool', aiConsent: 'bool', aiAnalyseImages: 'bool', aiAnalyseChats: 'bool',
-  aiAnalyseVideos: 'bool', aiAnalyseDocuments: 'bool', aiVideoFrames: 'int', aiDocumentPages: 'int', aiOcrPages: 'int', aiResumeOnLaunch: 'bool', performanceMode: 'enum',
+  aiAnalyseVideos: 'bool', aiAnalyseDocuments: 'bool', autoReadImportedDocuments: 'bool', aiVideoFrames: 'int', aiDocumentPages: 'int', aiOcrPages: 'int', aiResumeOnLaunch: 'bool', performanceMode: 'enum',
   aiTranscribeAudio: 'bool', aiTopics: 'bool', aiEmbeddings: 'bool', aiFinals: 'bool', aiSendDocumentText: 'bool',
   // aiMode is a menu and saves when it is changed, like every other menu here.
   aiProvider: 'text', aiModel: 'text', aiBaseUrl: 'text', aiMode: 'enum', aiMonthlyBudget: 'money',
   aiOpenaiApiMode: 'text', aiOpenaiReasoningEffort: 'text', aiOpenaiModelMode: 'text', aiOpenaiStrength: 'text',
   chatgptEnabled: 'bool', chatgptScanHours: 'int', chatgptUploads: 'bool', chatgptGenerated: 'bool', chatgptSearchChats: 'bool',
   geminiEnabled: 'bool', geminiScanHours: 'int',
-  googlePhotosEnabled: 'bool', googlePhotosScanHours: 'int',
+  googlePhotosEnabled: 'bool', googlePhotosScanHours: 'interval',
 };
 
 const S = {
@@ -1457,6 +1578,7 @@ function readField(key, type) {
   // unpopulated control has no opinion, so it says nothing rather than ''.
   if (el.tagName === 'SELECT' && el.options.length === 0) return undefined;
   if (type === 'bool') return el.checked;
+  if (type === 'interval') return el.value ? Number(el.value) : undefined;
   if (type === 'int') { const n = parseInt(el.value, 10); return Number.isFinite(n) ? n : undefined; }
   // Money keeps its cents: 0.5 is fifty cents, not "no limit". Blank or junk says nothing.
   if (type === 'money') { const n = Dash2Pure.parseMoney(el.value); return n === null || Number.isNaN(n) ? undefined : n; }
@@ -1739,7 +1861,7 @@ async function loadStorage() {
     const s = await (await fetch('/api/storage')).json();
     let src = null;
     try { src = await (await fetch('/api/sources/summary')).json(); } catch (e) {}
-    const per = (k, label) => src && src[k] ? [label, `${fmtBytes(src[k].bytes)} · ${src[k].count} ${['gmail','googlephotos'].includes(k) ? 'files' : 'photos'}`] : null;
+    const per = (k, label) => src && src[k] ? [label, `${fmtBytes(src[k].bytes)} · ${src[k].count} ${['gmail','googlephotos','pcloud','dropbox','googledrive'].includes(k) ? 'files' : 'photos'}`] : null;
     S.storage.innerHTML = [
       ['Images', `${fmtBytes(s.images.bytes)} · ${s.images.files} files`],
       per('whatsapp', '   from WhatsApp'), per('chatgpt', '   from ChatGPT'), per('gemini', '   from Gemini'),
@@ -1747,6 +1869,7 @@ async function loadStorage() {
       ['Videos', `${fmtBytes(s.videos.bytes)} · ${s.videos.files} files${s.videos.cloud ? ' (cloud folder)' : ''}`],
       per('googlephotos', 'Google Photos (photos and videos)'),
       per('gmail','Gmail attachments'),
+      per('pcloud','pCloud imports'), per('googledrive','Google Drive'), per('dropbox','Dropbox'),
       ['Voice, audio, documents', `${fmtBytes(s.files.bytes)} · ${s.files.files} files`],
       ['Messages & index', fmtBytes(s.data.bytes)],
       ['Total', fmtBytes(s.total)],
@@ -3736,6 +3859,7 @@ const AI = (function () {
       aiAnalyseChats: $$('set-aiAnalyseChats').checked,
       aiAnalyseVideos: $$('set-aiAnalyseVideos').checked,
       aiAnalyseDocuments: $$('set-aiAnalyseDocuments').checked,
+      autoReadImportedDocuments: $$('set-autoReadImportedDocuments').checked,
       aiVideoFrames: Number($$('set-aiVideoFrames').value),
       aiDocumentPages: Number($$('set-aiDocumentPages').value),
       aiOcrPages: Number($$('set-aiOcrPages').value),
@@ -3897,9 +4021,10 @@ const AI = (function () {
   $$('btn-ai-wipe').addEventListener('click', async () => {
     if (!confirm('Delete every AI label and album?\n\n'
       + 'Your photos, videos and messages are not touched. Albums you corrected by hand and the versions you chose as final are forgotten too; files already kept in the Finals folder stay there.\n\n'
-      + 'Running the sorting again reads everything again and is charged again. What was spent this month still counts towards your monthly limit.')) return;
+      + 'Automatic local document reading will be turned off. Running the sorting again reads everything again and is charged again. What was spent this month still counts towards your monthly limit.')) return;
     try { await requestJson('/api/ai/wipe', { method: 'POST' }); }
     catch (e) { alert('Could not delete the AI labels: ' + e.message); return; }
+    $$('set-autoReadImportedDocuments').checked = false;
     state.labels = new Map(); state.groups = []; state.chatGroups = new Map();
     F.album = ''; F.tag = ''; F.project = '';
     for (const id of ['f-album', 'f-tag', 'f-project']) { const el = document.getElementById(id); if (el) el.value = ''; }
@@ -4265,7 +4390,9 @@ function openQuickPlay(startId) {
 // Show every source, including ones that have not imported anything yet.
 function renderSourceBar() {
   const counts = {};
-  for (const r of allItems) counts[srcOf(r)] = (counts[srcOf(r)] || 0) + 1;
+  for (const r of allItems) {
+    for (const id of [srcOf(r), ...Object.keys(r.alsoFrom || {})]) counts[id] = (counts[id] || 0) + 1;
+  }
   const btn = (id, label, n) => '<button data-source="' + id + '"' + ((F.source || '') === id ? ' class="active"' : '') + '>' + escapeHtml(label) + '<span class="n">' + n + '</span></button>';
   const html = btn('', 'All', allItems.length) + SOURCES.map((s) => btn(s.id, s.glyph + ' ' + s.label, counts[s.id] || 0)).join('');
   const overview = fEl('ov-sources');
@@ -4369,7 +4496,7 @@ document.addEventListener('click', (e) => {
 
 // Applied after the tab strip and the search box have had their say.
 function matchesAdvanced(r) {
-  if (F.source && srcOf(r) !== F.source) return false;
+  if (F.source && !fromSource(r, F.source)) return false;
   if (F.kind === 'photos' && !(r.kind === 'image' || r.kind === 'sticker')) return false;
   if (F.kind === 'videos' && r.kind !== 'video') return false;
   if (F.kind === 'files' && !FILE_KINDS.has(r.kind)) return false;
@@ -5677,7 +5804,7 @@ const Overview = (function () {
 
   async function render() {
     renderLoadError();
-    const shown = allItems.filter((r) => !F.source || srcOf(r) === F.source);
+    const shown = allItems.filter((r) => !F.source || fromSource(r, F.source));
     const photos = shown.filter((r) => r.kind === 'image' || r.kind === 'sticker').length;
     const videos = shown.filter((r) => r.kind === 'video').length;
 
@@ -6185,15 +6312,17 @@ const SourceOverview = (() => {
     try {
       const urls = ['/api/chatgpt/state', '/api/gemini/state', '/api/google-photos/state', '/api/gmail/state', '/api/keyphone/import'];
       const [wa, cg, gm, gp, mail, kp] = await Promise.all([stateReading || (stateFails ? null : lastStateSeen), ...urls.map((url) => requestJson(url).catch(() => null))]);
+      const driveRows = await Promise.all([['pcloud','pCloud'],['googledrive','Google Drive'],['dropbox','Dropbox']].map(async ([key,name]) => [name, await requestJson('/api/drives/' + key + '/state').catch(() => null)]));
       const ready = wa && wa.status === 'ready';
       const broken = wa && wa.health && !wa.health.ok;
       update(root, card('WhatsApp', !wa ? 'Unavailable' : broken ? 'Needs attention' : ready ? 'Capturing' : wa.status === 'qr' ? 'Scan QR code' : 'Not connected',
         !wa ? 'Check the app and try again.' : broken ? 'Downloads are failing. Check your connection.' : ready ? 'Saves new messages and selected media while the app runs.' : 'Link your phone to start saving messages.',
         !wa ? 'app' : wa.status === 'qr' && !broken ? 'link' : 'connection', ready && !broken ? 'ok' : 'warn')
         + source('ChatGPT', cg) + source('Gemini', gm)
-        + (gp ? card('Google Photos', gp.busy ? 'Importing' : 'Photo import', 'Choose photos or import a Google Takeout folder.', 'connection', gp.busy ? 'warn' : '') : source('Google Photos', null))
+        + (gp ? card('Google Photos', gp.busy ? 'Importing' : gp.lastError ? 'Check timeline' : gp.enabled && gp.hasSavedSession ? 'Scheduled' : 'Photo import', gp.lastError ? 'Review the failed automatic import or watch a synced photo folder.' : 'Manage automatic timeline checks, the picker and exported files.', 'connection', gp.busy || gp.lastError ? 'warn' : '') : source('Google Photos', null))
         // A source that did not answer is shown as unavailable, not as one still to set up.
-        + (mail ? card('Gmail', mail.linked ? 'Connected' : mail.configured ? 'Connect account' : 'Setup needed', mail.busy ? 'Importing attachments.' : 'Save attachments with read-only Gmail access.', 'connection', mail.linked ? 'ok' : 'warn') : source('Gmail', null))
+        + (mail ? card('Gmail', mail.needsReconnect ? 'Reconnect' : mail.lastError ? 'Import failed' : mail.connectionVerified ? 'Connected' : mail.linked ? 'Sign-in saved' : mail.configured ? 'Connect account' : 'Setup needed', mail.busy ? 'Importing attachments.' : mail.needsReconnect ? 'Sign in again to resume saving attachments.' : 'Save attachments with read-only Gmail access.', 'connection', mail.connectionVerified && !mail.lastError ? 'ok' : 'warn') : source('Gmail', null))
+        + driveRows.map(([name,s]) => card(name, s?.busy ? 'Working' : s?.lastError ? 'Check import' : s?.enabled ? 'Scheduled' : s?.linked ? 'Manual' : 'Set up', s?.lastError ? 'Review the last import in Sources.' : 'Import photos, documents and other files.', 'connection', s?.lastError ? 'warn' : '')).join('')
         + keyphoneCard(kp));
     } finally { running = false; }
   }

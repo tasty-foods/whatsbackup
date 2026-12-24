@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.13.1
+- Version covered here: 2.14.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -13,8 +13,10 @@
 
 - Link WhatsApp with the phone's Linked devices menu. Capture new messages and selected media while the app is running. Request older history still available to the linked device. The app creates a desktop archive. Use WhatsApp's supported phone backup or transfer tools for restoring chats to a phone.
 - Connect Gmail with read-only permission to import attachments. Optional searches and schedules narrow the import.
-- Google Photos has three import paths. The official Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline and can run on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Automatic imports can retry after a failed attempt.
-- Gmail and Google Photos Picker require a user-supplied Google desktop OAuth client. Takeout folder imports do not need this setup.
+- Google Photos Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Photo folder watches a folder populated by a separate sync process.
+- Gmail, Google Drive and Google Photos Picker use a user-supplied Google desktop OAuth client. Each service has a separate permission.
+- Import files from mounted pCloud Drive, Google Drive and Dropbox. The app skips its own backup folders. Identical imports share a Library entry. See https://whatsbackup.cc/faq.html#drive-import
+- Clean up → Review imports shows held Gmail images and suggestions based on metadata, local document text or AI descriptions. Held images stay local and out of AI analysis. See https://whatsbackup.cc/faq.html#review-imports
 - Connect ChatGPT to import uploaded and generated conversation images. Connect Gemini to import generated Library images.
 
 ## Phone, SMS and contacts

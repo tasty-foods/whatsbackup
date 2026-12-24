@@ -380,7 +380,7 @@
       <button class="btn small" id="select-all">Select all in view</button>
       <button class="btn small" id="selection-reset" hidden>Deselect all</button>
       <button class="btn small" id="selection-favorite">Add to favourites</button>
-      <button class="btn small" data-file-action="files" title="Copy original files to paste into a chat, email or folder">Copy for attachment</button>
+      <button class="btn small" data-file-action="files" aria-keyshortcuts="Control+C" title="Copy with Ctrl+C, or drag a selected file to attach the selection">Copy for attachment</button>
       <button class="btn small" data-file-action="pcloud" hidden>pCloud link…</button>
       <button class="btn small" id="selection-location" popovertarget="selection-paths">File location…</button>
       <div id="selection-paths" class="library-popover" popover aria-label="File location">
@@ -480,6 +480,11 @@
     <div id="desk-intro"></div>
     <div class="find-start" id="find-start"></div>
     <div class="find-out hidden" id="find-out">
+      <div class="selection-bar hidden" id="find-selection" role="group" aria-label="Selected search results">
+        <b id="find-selection-count" role="status"></b>
+        <button type="button" class="btn small primary" id="find-copy" aria-keyshortcuts="Control+C" title="Copy with Ctrl+C, or drag a selected file to attach the selection">Copy for attachment</button>
+        <button type="button" class="btn small" id="find-selection-done">Done</button>
+      </div>
       <div class="find-understood" id="find-understood"></div>
       <div class="find-notices" id="find-notices"></div>
       <section class="find-answer hidden" id="find-answer" aria-live="polite" aria-label="Answer"></section>
@@ -594,10 +599,37 @@
       </div>
       <div class="cl-actions">
         <button class="btn" id="cl-refresh">Check again</button>
-        <button class="btn primary" id="cl-quarantine" disabled>Set aside selected</button>
       </div>
     </div>
-    <p class="muted small cl-note">Set aside files to hide them. You can restore them later. <em>Delete forever</em> is permanent.</p>
+    <p class="muted small cl-note">You can restore files from Set aside. Only <em>Delete forever</em> removes the saved copies permanently.</p>
+    <section id="cl-imports" aria-labelledby="cl-imports-title">
+      <div class="cl-import-heading">
+        <h3 id="cl-imports-title">Review imports</h3>
+        <label class="row toggle">
+          <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
+          <span>Hold likely Gmail logos and tracking pixels here</span>
+        </label>
+      </div>
+      <p class="muted small" id="cl-hold-status" role="status"></p>
+      <div class="cl-import-actions">
+        <select aria-label="Filter import suggestions" id="cl-import-filter" class="txt"></select>
+        <label class="cl-all"><input type="checkbox" id="cl-import-all"> Select shown</label>
+        <span class="muted small" id="cl-import-total" aria-live="polite"></span>
+        <button class="btn small" id="cl-import-keep" disabled>Keep in Library</button>
+        <button class="btn small" id="cl-import-aside" disabled>Set aside</button>
+      </div>
+      <div id="cl-import-list"></div>
+      <button class="btn small" id="cl-import-more" hidden>Show more</button>
+      <p class="muted small" id="cl-import-result" role="status"></p>
+    </section>
+    <dialog id="cl-preview" class="wb-action-dialog" aria-labelledby="cl-preview-title">
+      <header><h2 id="cl-preview-title">Held image</h2><form method="dialog"><button class="btn small">Close</button></form></header>
+      <div id="cl-preview-body"></div>
+    </dialog>
+    <div class="cl-head" id="cl-other">
+      <h3>Other suggestions</h3>
+      <button class="btn primary" id="cl-quarantine" disabled>Set aside selected</button>
+    </div>
     <div id="cl-groups"></div>
     <div class="cl-quar">
       <h3>Set aside <span class="muted small" id="cl-quar-count"></span></h3>
@@ -742,6 +774,16 @@
   </div>
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
+    <article>
+      <p class="release-version">Version 2.14.0</p>
+      <div><h2>Find files across your accounts</h2>
+        <ul>
+          <li>Import from pCloud Drive, Google Drive and Dropbox. Files with identical contents share one Library entry.</li>
+          <li>Connections shows when Gmail needs a new sign-in or Google Photos could not read your timeline.</li>
+          <li>Watch a synced photo folder and read text from supported documents on this PC.</li>
+        </ul>
+      </div>
+    </article>
     <article>
       <p class="release-version">Version 2.13.1</p>
       <div><h2>Updates you can see</h2>
@@ -1158,7 +1200,7 @@
 
           <div class="sec" id="gp-sec">
             <h3 class="sec-title">Google Photos <span class="tag">Preview</span></h3>
-            <p class="muted small">Keep a copy of photos and videos from your Google Photos timeline in this library. Choose Connect, sign in with Google in the window that opens, then choose Import now.</p>
+            <p class="muted small">Sign in once to check your main timeline while WhatsBackUp runs. Google may block browser access or ask you to sign in again.</p>
             <div class="row"><span id="gp-status" class="muted">&hellip;</span></div>
             <div class="row"><span id="gp-last" class="muted small"></span></div>
             <div class="row wrap">
@@ -1167,8 +1209,8 @@
               <button id="gp-stop" class="btn hidden">Stop import</button>
               <button id="gp-disconnect" class="btn danger">Forget this account&hellip;</button>
             </div>
-            <p class="muted small">Downloads the files Google Photos offers, with duplicate detection. Large libraries can take hours; you can stop and run again to skip files already saved. Dates use Google&rsquo;s photo label when readable, otherwise the import date. Original file metadata is kept.</p>
-            <p class="muted small">This uses the Google Photos website, so changes to that website can interrupt imports. Only the main timeline is read; archived photos, Locked Folder, trash and photos only in shared albums are excluded. Sync copies files into WhatsBackUp; it does not upload or delete anything in Google Photos.</p>
+            <p class="muted small">A large timeline may take hours. Stop and resume at any time. Matching files are skipped.</p>
+            <p class="muted small">Archived photos, Locked Folder, trash and photos only in shared albums stay out. Your originals stay in Google Photos.</p>
             <div class="row"><span id="gp-where" class="muted small"></span></div>
             <h4 class="sec-title minor">When</h4>
             <label class="row toggle">
@@ -1178,6 +1220,7 @@
             <div class="row">
               <label class="muted small">Look for new media every
                 <select id="set-googlePhotosScanHours" class="txt" style="max-width:160px;margin-left:8px">
+                  <option value="0.25">15 minutes</option>
                   <option value="1">hour</option>
                   <option value="3">3 hours</option>
                   <option value="6">6 hours</option>
@@ -1408,6 +1451,7 @@
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseImages" /><span class="switch"></span><span>Photos: objects, colours, details and visible text</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseVideos" /><span class="switch"></span><span>Videos: sampled scenes with timestamps</span></label>
             <label class="row toggle"><input type="checkbox" id="set-aiAnalyseDocuments" /><span class="switch"></span><span>Documents: PDF, Office and text files</span></label>
+            <label class="row toggle"><input type="checkbox" id="set-autoReadImportedDocuments" /><span class="switch"></span><span>Automatically read text from Gmail and drive documents on this PC, even in manual mode</span></label>
             <label class="row toggle"><input type="checkbox" id="ai-send-document-text" aria-describedby="ai-send-document-text-note" /><span class="switch"></span><span>Also send the text of documents to the AI service for sorting</span></label>
             <p class="muted small" id="ai-send-document-text-note">When this is on, up to 9,000 characters of each document go to your AI service for sorting. Documents remain searchable on this PC either way. If you separately enable ChatGPT access, ChatGPT can read indexed text even when AI sorting is off.</p>
             <label class="row toggle"><input type="checkbox" id="set-aiTranscribeAudio" /><span class="switch"></span><span>Voice notes and audio → transcripts you can read and search</span></label>
@@ -1429,6 +1473,7 @@
               <label class="lbl" for="set-aiMode">Run</label>
               <select id="set-aiMode" class="txt">
                 <option value="manual">Only when I click</option>
+                <option value="imports">New Gmail, Photos and drive imports only</option>
                 <option value="assist">When I click, then automatically for new items</option>
                 <option value="auto">Fully automatic</option>
               </select>
@@ -1566,6 +1611,7 @@
 <script src="/phone-view.js"></script>
 <script src="/app.js"></script>
 <script src="/navigation.js"></script>
+<script src="/file-actions.js"></script>
 <script src="/workspace.js"></script>
 <script src="/unified-contacts.js"></script>
 <script src="/phone-contacts.js"></script>
@@ -1573,7 +1619,6 @@
 <script src="/mcp.js"></script>
 <script src="/cloud-sharing.js"></script>
 <script src="/space-pass.js"></script>
-<script src="/file-actions.js"></script>
 <script src="/content-search.js"></script>
 <script src="/orbit.js"></script>
 <script src="/archive-desk.js"></script>

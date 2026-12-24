@@ -33,14 +33,14 @@ const catalogRevision = () => `${session}:${revision}`;
 
 // { token, added } when everything since `token` was a plain addition, else
 // null (another session, a change that was not an addition, or too long ago).
-function addedSince(token) {
+function addedSince(token, { includeHeld = false } = {}) {
   const text = String(token == null ? '' : token), cut = text.lastIndexOf(':');
   if (cut < 0 || text.slice(0, cut) !== session || !/^\d+$/.test(text.slice(cut + 1))) return null;
   const from = Number(text.slice(cut + 1));
   if (from < floorRev || from > revision) return null;
   const count = revision - from;             // every revision past the floor is one added record
   if (count > addLog.length) return null;
-  const added = addLog.slice(addLog.length - count).filter((r) => !hidden.has(r.id) && !r.purged);
+  const added = addLog.slice(addLog.length - count).filter((r) => !hidden.has(r.id) && !r.purged && (includeHeld || !isImportHeld(r)));
   return { token: catalogRevision(), added: added.sort((a, b) => b.ts - a.ts) };
 }
 
@@ -95,6 +95,11 @@ function unhide(ids) {
 }
 const hiddenIds = () => new Set(hidden);
 const isHidden = id => hidden.has(id);
+// A held Gmail asset still has its ordinary local file, so we can verify
+// duplicates and show its preview in Clean up. Quarantine is a separate step.
+const isImportHeld = rec => rec?.source === 'gmail' && rec.kind === 'image' &&
+  rec.gmailAsset?.held === true && rec.importKept !== true && !Object.keys(rec.alsoFrom || {}).length;
+const heldImports = () => records.filter(r => isImportHeld(r) && !r.purged && !isHidden(r.id));
 
 function ensureDirs() {
   for (const d of [cfg.IMAGES_DIR, cfg.LOCAL_VIDEO_DIR || cfg.VIDEO_DIR, cfg.FILES_DIR, cfg.DATA_DIR, cfg.LOGS_DIR]) {
@@ -274,7 +279,7 @@ function get(id) { return byId.get(id) || null; }
 const everyRecord = () => records.slice();
 // Whether any record, set aside or not, is already saved under this name.
 const hasFilename = (name) => records.some((r) => r.filename === name);
-const listed = (r) => !hidden.has(r.id) && !r.purged;
+const listed = (r) => !hidden.has(r.id) && !r.purged && !isImportHeld(r);
 // The first listed record a test accepts, without copying or sorting the index.
 const findRecord = (test) => records.find((r) => listed(r) && test(r)) || null;
 // The same by file name, for the media routes, which ask once per request.
@@ -367,15 +372,14 @@ function addRecord(rec) {
   byId.set(rec.id, rec);
   records.push(rec);
   catalogChanged(rec);
-  if (!rec.sample && !rec.purged && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('file');
+  if (!rec.sample && listed(rec) && typeof process !== 'undefined' && process.parentPort) require('./desktop-events').report('file');
   return true;
 }
 
 function listRecords({ kind, since, direction, chat } = {}) {
   const q = chat ? chat.toLowerCase() : null;
   const out = records.filter((r) => {
-    if (hidden.has(r.id)) return false;      // in quarantine
-    if (r.purged) return false;              // deleted for good; the line stays so it is never imported again
+    if (!listed(r)) return false;
     if (kind && r.kind !== kind) return false;
     if (direction && r.dir !== direction) return false;
     // `<` (not `<=`) so items sharing the newest whole-second timestamp are still
@@ -391,7 +395,7 @@ function counts() {
   if (cachedCounts) return { ...cachedCounts };
   let images = 0, videos = 0, total = 0;
   for (const r of records) {
-    if (hidden.has(r.id) || r.purged) continue;
+    if (!listed(r)) continue;
     total++;
     if (r.kind === 'image') images++;
     else if (r.kind === 'video') videos++;
@@ -548,4 +552,4 @@ function setField(id, field, value) {
 module.exports = { renameChat, retitleChat, renameChats, retitleChats, retitleMany: retitleChats,
   ensureDirs, loadAll, has, get, everyRecord, hasFilename, findRecord, findByFilename,
   addRecord, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField,
-  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden };
+  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden, isImportHeld, heldImports };

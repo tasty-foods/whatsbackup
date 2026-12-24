@@ -42,6 +42,18 @@ function world(t, { settings = {} } = {}) {
   return { db, ledger, prefs, records, calls, provider, files, root, deps, label, chat };
 }
 
+test('imported photos get a review hint in the single existing call without mail headers', async t => {
+  const w = world(t);
+  w.files.extract = async () => ({ hash: 'imported', image: { mediaType: 'image/png', data: 'abcd' } });
+  w.provider.onComplete = async () => ({ json: { caption: 'A printed advert', cleanupHint: 'promotion' }, cost: 0, usage: { in: 1, out: 1 } });
+  const photo = { id:'import1', source:'gmail', kind:'image', chat:'private sender', caption:'private subject', ts:Date.now() };
+  await w.label.labelImage({model:'fake', provider:'fake'}, photo);
+  assert.equal(w.calls.complete.length, 1);
+  assert.doesNotMatch(w.calls.complete[0].user, /private/);
+  assert.ok(w.calls.complete[0].schema.required.includes('cleanupHint'));
+  assert.equal(w.ledger.getLabel('image', photo.id).label.cleanupHint, 'promotion');
+});
+
 const textDoc = (w, id = 'doc1') => {
   w.records.push({ id, kind: 'document', filename: id + '.pdf', docName: 'Quote.pdf', chat: 'Supplier', ts: Date.UTC(2026, 9, 1), dir: 'in' });
   w.files.extract = async () => ({ hash: 'h-' + id, chunks: [{ page: 1, text: 'Quotation Q-118 for 500 cake boxes, total EUR 210.00, valid until November.' }], scans: [], truncated: false, totalPages: 1 });

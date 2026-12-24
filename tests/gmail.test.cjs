@@ -9,6 +9,17 @@ const { createConnector } = require('../src/gmail');
 const { startLoopback, tokenRequest, SCOPE, TOKEN_URL } = require('../src/gmail/auth');
 const { attachments, safeName, mediaKind, recordId, provenance } = require('../src/gmail/mime');
 const { createApi } = require('../src/gmail/client');
+test('Gmail backs off on 403 rate limits, preserves other denials and keeps response details private', async () => {
+  let reason = 'userRateLimitExceeded', calls = 0;
+  const delays = [];
+  const client = createApi({ getAccessToken: async () => 'fixture', delay: async ms => delays.push(ms),
+    fetchImpl: async () => { calls++; return json({ error: { message: 'private', errors: [{ reason }] } }, 403); } });
+  await assert.rejects(client.profile(), err => err.status === 429 && /rate limit/.test(err.message) && !err.message.includes('private'));
+  assert.deepEqual(delays, [5000, 10000, 20000]);
+  reason = 'domainPolicy';
+  await assert.rejects(client.profile(), err => err.status === 403 && /policy/.test(err.message));
+  assert.equal(calls, 5);
+});
 const { saveAttachment } = require('../src/gmail/files');
 const CLIENT = 'fixture-client.apps.googleusercontent.com';
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
@@ -166,6 +177,119 @@ test('Gmail retries one rejected access token, and revoked refresh grants requir
   const revoked = fixture(t, { intercept: url => url.href === TOKEN_URL ? json({ error: 'invalid_grant', error_description: 'Never leak raw errors' }, 400) : null });
   revoked.setCredentials({ ...revoked.credentials(), expiresAt: 1 });
   const result = await revoked.api.sync(); assert.equal(result.ok, false); assert.match(result.error, /revoked/); assert.equal(revoked.api.status().linked, false);
+  assert.equal(revoked.api.status().needsReconnect, true);
+  assert.equal(revoked.api.status().connectionVerified, false);
+  assert.equal(revoked.summaries.at(-1).needsReconnect, true);
+});
+
+test('Gmail restores a revoked grant from older import history, then reconnects and resumes without losing the checkpoint', async t => {
+  const f = fixture(t, {
+    settings: { gmailEnabled: true, gmailSyncMinutes: 360 },
+    intercept: url => url.href === TOKEN_URL ? json({ access_token: 'approved', refresh_token: 'new-refresh', scope: SCOPE, expires_in: 3600 }) : null,
+  });
+  const yesterday = Date.now() - 86400000;
+  f.summaries.push({ failed: 1, complete: false, firstError: 'Google authorization expired or was revoked. Connect Gmail again.', finishedAt: yesterday });
+  fs.writeFileSync(path.join(f.data, 'gmail-checkpoint.json'), JSON.stringify({ account: 'owner@example.test', query: 'has:attachment', pending: ['m1'], atEnd: true }));
+  await f.api.init();
+  const expired = f.api.status();
+  assert.equal(expired.hasSavedConnection, true); assert.equal(expired.linked, false);
+  assert.equal(expired.connectionVerified, false); assert.equal(expired.needsReconnect, true);
+  assert.equal(expired.resumable, true); assert.equal(expired.nextScanAt, null);
+  assert.match(expired.lastError, /revoked/); assert.equal(f.requests.length, 0);
+  const auth = new URL((await f.api.beginConnect()).authUrl);
+  const callback = new URL(auth.searchParams.get('redirect_uri'));
+  callback.search = new URLSearchParams({ state: auth.searchParams.get('state'), code: 'local-test-code' });
+  assert.equal((await fetch(callback)).status, 200);
+  const ready = f.api.status();
+  assert.equal(ready.linked, true); assert.equal(ready.connectionVerified, true);
+  assert.equal(ready.needsReconnect, false); assert.equal(ready.lastError, null);
+  assert.ok(ready.nextScanAt && ready.nextScanAt - Date.now() <= 5000);
+  await f.api.shutdown();
+  const restarted = createConnector(f.dependencies); restarted.setVault(f.vault); t.after(() => restarted.shutdown());
+  await restarted.init();
+  assert.equal(restarted.status().needsReconnect, false); assert.equal(restarted.status().connectionVerified, false);
+  assert.equal(restarted.status().status, 'saved'); assert.equal(restarted.status().resumable, true);
+  assert.equal((await restarted.sync()).saved, 1);
+  assert.equal(restarted.status().connectionVerified, true);
+  assert.equal(restarted.status().resumable, false);
+});
+
+test('Gmail schedules overdue work, short catch-up batches and retries, respecting manual mode', async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  let offline = false;
+  const f = fixture(t, {
+    settings: { gmailEnabled: true, gmailSyncMinutes: 360, gmailMaxMessagesPerSync: 1 },
+    messages: { m1: message('m1', [part('a', 'a.pdf', 'a')]), m2: message('m2', [part('b', 'b.pdf', 'b')]) },
+    intercept: url => { if (offline && url.pathname.endsWith('/profile')) throw new TypeError('offline'); },
+  });
+  f.summaries.push({ complete: true, finishedAt: now - 86400000 });
+  await f.api.init();
+  const delay = () => f.api.status().nextScanAt - Date.now();
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    while (f.api.status().busy) await new Promise(resolve => setImmediate(resolve));
+  };
+  assert.equal(delay(), 5000);
+  await advance(5000);
+  assert.equal(f.records.length, 1); assert.equal(f.api.status().lastRun.reason, 'scheduled');
+  assert.equal(delay(), 60000);
+  await advance(60000);
+  assert.equal(f.records.length, 2); assert.equal(delay(), 360 * 60000);
+  t.mock.timers.tick(2 * 60000); f.api.schedule();
+  assert.equal(delay(), 358 * 60000, 'saving settings preserves the due time');
+  offline = true;
+  await advance(358 * 60000);
+  assert.equal(delay(), 5 * 60000); assert.equal(f.api.status().needsReconnect, false);
+  f.setPrefs({ gmailSyncMinutes: 0 }); f.api.schedule(); assert.equal(f.api.status().nextScanAt, null);
+  f.setPrefs({ gmailSyncMinutes: 360, gmailEnabled: false }); f.api.schedule(); assert.equal(f.api.status().nextScanAt, null);
+});
+
+test('Gmail full-mail mode revisits old scans for unnamed and inline documents and keeps email bodies private', async t => {
+  const f = fixture(t, {
+    settings: { gmailQuery: '*' }, messages: { m1: message('m1', [
+      part('body', '', 'private body', 'text/plain'),
+      part('web', '', '<img src="https://example.com/tracker">', 'text/html'),
+      part('img', '', 'image', 'image/png'),
+      part('pdf', '', 'pdf', 'application/pdf'),
+      { ...part('notes', '', 'todo', 'text/plain'), headers: [{ name: 'Content-Disposition', value: "inline; filename*=UTF-8''Class%20notes.txt" }] },
+      { ...part('text', '', 'memo', 'text/plain'), headers: [{ name: 'Content-Type', value: 'text/plain; name="memo.txt"' }] },
+      part('sheet', '', 'data', 'text/csv'),
+    ]) },
+  });
+  fs.writeFileSync(path.join(f.data, 'gmail-read.ndjson'), JSON.stringify({ account: 'owner@example.test', message: 'm1', records: [] }) + '\n');
+  const run = await f.api.sync();
+  assert.equal(run.saved, 5); assert.equal(run.images, 1); assert.equal(run.documents, 4);
+  assert.equal(f.requests.find(r => r.url.pathname.endsWith('/messages')).url.searchParams.has('q'), false);
+  assert.ok(f.records.some(r => r.docName === 'Class notes.txt'));
+  assert.ok(f.records.some(r => r.docName === 'memo.txt'));
+  assert.ok(f.records.some(r => r.docName.endsWith('.pdf')));
+  for (const name of fs.readdirSync(f.data)) assert.doesNotMatch(fs.readFileSync(path.join(f.data, name), 'utf8'), /private body|tracker/);
+  await f.api.sync();
+  assert.deepEqual(reads(f), ['m1'], 'the upgraded parser does not rescan finished messages repeatedly');
+});
+
+test('Gmail links matching bytes from another source and restores a missing copy on the next pass', async t => {
+  const f = fixture(t);
+  const original = {
+    source: 'pcloud', id: 'cloud-id', kind: 'document', filename: 'file.pdf', size: 7,
+    contentHash: crypto.createHash('sha256').update('invoice').digest('hex'),
+  };
+  fs.mkdirSync(f.cfg.FILES_DIR);
+  const local = path.join(f.cfg.FILES_DIR, original.filename);
+  fs.writeFileSync(local, 'invoice');
+  f.records.push(original);
+  f.dependencies.store.setField = (id, key, value) => { assert.equal(id, original.id); original[key] = value; };
+  const first = await f.api.sync();
+  assert.equal(first.duplicates, 1); assert.equal(first.saved, 0); assert.equal(f.records.length, 1);
+  assert.equal(original.alsoFrom.gmail, 'invoice.pdf');
+  assert.equal(f.journal()[0].recordId, original.id);
+  assert.deepEqual(fs.readdirSync(f.cfg.FILES_DIR), ['file.pdf']);
+  await f.api.sync();
+  assert.deepEqual(reads(f), ['m1']);
+  fs.unlinkSync(local);
+  assert.equal((await f.api.sync()).saved, 1);
+  assert.equal(f.records.at(-1).source, 'gmail');
 });
 
 test('Gmail API bounds response bytes and retries temporary read failures with a bounded delay', async () => {

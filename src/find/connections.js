@@ -25,12 +25,21 @@ async function bounded(task, milliseconds, signal) {
 
 const unavailable = ['unknown', 'Unavailable', 'The connection could not be checked.'];
 function googleStatus(browser, picker, checks) {
-  if (checks.picker === true) return ['connected', 'Connected', 'Google confirmed access to the photos and videos you select.'];
+  if (browser?.enabled) {
+    if (browser.busy) return ['busy', 'Checking timeline', 'The Google Photos browser is working.'];
+    if (checks.browser === true) return ['connected', 'Timeline verified', 'Browser access verified. Imports run on a schedule.'];
+    if (!browser.hasSavedSession || browser.needsSignIn) return ['offline', 'Sign in for auto import', 'The picker only grants access to selected files. Sign into the timeline separately.'];
+    if (browser.lastError || browser.status === 'error' || checks.browser === false) return ['offline', 'Timeline scan failed', 'Check automatic import in Sources. The picker only imports selected files.'];
+    if (browser.connectionVerified) return ['connected', 'Automatic import on', 'The last browser check succeeded.'];
+    return ['unknown', 'Timeline unverified', 'Automatic import is scheduled. Browser access has not been verified.'];
+  }
+  if (checks.picker === true) return ['connected', 'Picker only', 'Google confirmed access to the photos and videos you select.'];
+  if (picker?.needsReconnect && !browser?.hasSavedSession) return ['offline', 'Reconnect Picker', 'Sign in to choose photos manually. Automatic timeline import has a separate sign-in.'];
   if (checks.browser === true) return ['connected', 'Connected', 'Google confirmed the browser sign-in on this PC.'];
   if (browser?.busy || picker?.busy) return ['busy', 'In use', 'A Google Photos operation is in progress.'];
   if (checks.picker === null || checks.browser === null) return ['unknown', 'Unverified', 'Could not verify the saved sign-in. Try again later.'];
   if (checks.picker === false || checks.browser === false) return ['unknown', 'Check sign-in', 'Google Photos access could not be confirmed. Check your connection in Sources.'];
-  if (picker?.linked) return ['unknown', 'Picker linked', 'Saved authorization for selected photos. Ask to check access now.'];
+  if (picker?.linked) return ['unknown', 'Picker only', 'Saved authorization for selected photos. Ask to check access now.'];
   if (browser?.connectionVerified && browser.status !== 'error') return ['connected', 'Linked', 'Browser sign-in was verified during this app session.'];
   if (browser?.hasSavedSession) return ['unknown', 'Sign-in saved', 'Ask to check your saved Google Photos sign-in.'];
   if (!browser || !picker || picker.lastError) return unavailable;
@@ -41,7 +50,7 @@ function service(id, name, tab, [state, label, detail], count = null, unit = '')
   return { id, name, tab, state, label, detail, count, unit };
 }
 
-function createStatus({ cfg, store, google, picker, backup, archiveBackup, stat = fs.stat }) {
+function createStatus({ cfg, store, google, picker, backup, archiveBackup, readSource, stat = fs.stat }) {
   let cached;
   const pending = new Map();
   function counts() {
@@ -50,10 +59,15 @@ function createStatus({ cfg, store, google, picker, backup, archiveBackup, stat 
     if (cached?.revision === revision) return cached.counts;
     const { images: photos, videos, total } = store.counts();
     let imported = 0;
+    const perSource = {};
     for (const row of store.everyRecord()) {
-      if (row.source === 'googlephotos' && !row.purged && !row.sample && !store.isHidden(row.id)) imported++;
+      if (row.purged || row.sample || store.isHidden(row.id)) continue;
+      for (const key of [row.source, ...Object.keys(row.alsoFrom || {})]) {
+        if (key === 'googlephotos') imported++;
+        if (key) perSource[key] = (perSource[key] || 0) + 1;
+      }
     }
-    cached = { revision, counts: { photos, videos, total, files: total - photos - videos, imported } };
+    cached = { revision, counts: { photos, videos, total, files: total - photos - videos, imported, perSource } };
     return cached.counts;
   }
 
@@ -71,15 +85,14 @@ function createStatus({ cfg, store, google, picker, backup, archiveBackup, stat 
   async function photos(verify, signal) {
     const browser = google.getState(), selected = picker.getState(), checks = {};
     if (verify && !browser.busy && !selected.busy) {
-      // The two connectors share a lease. The official selected-photo
-      // authorization is sufficient on its own and costs no browser launch.
-      if (selected.linked) checks.picker = await bounded(() => picker.checkLink(signal), 7500, signal);
+      // Verify the connection the owner relies on for scheduled imports.
+      if (!browser.enabled && selected.linked) checks.picker = await bounded(() => picker.checkLink(signal), 7500, signal);
       if (!checks.picker && browser.hasSavedSession) checks.browser = await bounded(() => google.checkLink(), 10000, signal);
     }
     return googleStatus(browser, selected, checks);
   }
 
-  return async function status({ signal, verify = false, ids = ['google', 'pcloud', 'local'] } = {}) {
+  return async function status({ signal, verify = false, ids = ['google', 'gmail', 'pcloudsource', 'googledrive', 'dropbox', 'photofolder', 'pcloud', 'local'] } = {}) {
     signal?.throwIfAborted();
     const [photoState, cloud, local] = await Promise.all([
       ids.includes('google') ? photos(verify, signal).catch(() => unavailable) : null,
@@ -87,16 +100,33 @@ function createStatus({ cfg, store, google, picker, backup, archiveBackup, stat 
       ids.includes('local') ? folder(cfg.MEDIA_ROOT, signal) : null,
     ]);
     signal?.throwIfAborted();
-    const { imported, ...totals } = counts();
+    const { imported, perSource = {}, ...totals } = counts();
     const sweep = backup.progress(), archive = archiveBackup.status();
     const services = [];
     if (photoState) services.push(service('google', 'Google Photos', 'connection', photoState, imported, 'imported'));
+    if (readSource) {
+      for (const [key, title] of Object.entries({ gmail:'Gmail', pcloud:'pCloud', googledrive:'Google Drive', dropbox:'Dropbox', photofolder:'Photo folder' })) {
+        const id = key === 'pcloud' ? 'pcloudsource' : key;
+        if (!ids.includes(id) && !(key === 'pcloud' && ids.includes('pcloud'))) continue;
+        const s = readSource(key);
+        if (key === 'photofolder' && !s.folder) continue;
+        const state = s.busy ? ['busy', s.status === 'connecting' ? 'Signing in' : 'Importing', 'An operation is in progress.']
+          : s.needsReconnect ? ['offline', 'Reconnect', 'Sign in again to resume importing. Saved files are kept.']
+          : s.lastError ? ['offline', 'Import failed', 'Open Sources to review the last import.']
+          : !s.linked ? ['unconfigured', key === 'pcloud' ? 'Choose source folder' : 'Connect', 'Set up imports in Sources.']
+          : s.folder && verify && !(await folder(s.folder, signal)) ? ['offline','Folder unavailable','Check your mounted drive.']
+          : !s.enabled || (key === 'gmail' && Number(s.syncMinutes) === 0) ? ['unknown','Manual import','Automatic imports are off.']
+          : !s.lastRun || (key === 'gmail' && !s.connectionVerified) ? ['unknown', 'Awaiting check', 'A source is saved. Waiting for the next automatic check.']
+          : ['connected', 'Auto import on', 'Last checked ' + new Date(s.lastScanAt).toLocaleString()];
+        services.push(service(id, title, 'connection', state, perSource[key] || 0, 'in Library'));
+      }
+    }
     if (ids.includes('pcloud')) {
       const folderState = !cfg.CLOUD_ROOT ? ['unconfigured', 'No folder', 'No backup folder is configured.']
         : cloud === null ? ['unknown', 'No response', 'The backup folder did not respond in time.']
         : cloud ? ['unknown', 'Drive ready', 'The backup folder is reachable.']
         : ['offline', 'Drive offline', 'The configured backup folder is unavailable.'];
-      services.push(service('pcloud', 'pCloud', 'storage', folderState,
+      services.push(service('pcloud', 'Backup folder', 'storage', folderState,
         sweep.finishedAt ? sweep.copied : null, 'copied in last pass'));
     }
     if (ids.includes('local')) {
@@ -121,6 +151,7 @@ let current;
 function status(options) {
   current ||= createStatus({
     cfg: require('../config'), store: require('../store'), google: require('../google-photos'),
+    readSource: key => key === 'gmail' ? require('../gmail').getState() : require('../drive-import').get(key).getState(),
     picker: require('../google-photos/picker'), backup: require('../backup'), archiveBackup: require('../archive-backup'),
   });
   return current(options);

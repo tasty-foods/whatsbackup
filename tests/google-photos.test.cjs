@@ -51,6 +51,14 @@ test('an unreadable grid fails visibly, an empty library succeeds, and a scroll 
   await assert.rejects(walkLibrary(page, async () => {}, { signal: controller.signal }), { name: 'AbortError' });
 });
 
+test('a timeline which redirects or stops scrolling midway cannot claim a completed scan', async () => {
+  const view = { items: [{ href: '/photo/first' }], top: 0, height: 300, viewport: 100 };
+  const page = { evaluate: async fn => fn.name === 'readViewport' ? view : undefined };
+  const options = { settleRounds: 1, wait: async () => {} };
+  await assert.rejects(walkLibrary(page, async () => {}, options), /stopped scrolling/);
+  await assert.rejects(walkLibrary(page, async () => { view.items = []; view.height = 100; }, options), /photo links could not be read/);
+});
+
 test('photo dates are used only when readable, and downloads accept media rather than web pages or archives', () => {
   assert.equal(photoTime({ label: 'Photo - October 12, 2020, 10:20 AM' }, 123).dateSource, 'googlephotos');
   assert.deepEqual(photoTime({ label: 'IMG_2024.jpg' }, 123), { ts: 123, dateSource: 'import' });
@@ -157,8 +165,13 @@ function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIn
   const overrides = {
     '../paths': { DATA_DIR: data, APP_HOME: root, GOOGLE_PHOTOS_DIR: profile },
     '../config': cfg,
+    '../import-catalog': require('../src/import-catalog'),
     '../settings': { read: () => prefs },
-    '../store': { has: id => records.some(rec => rec.id === id), listRecords: () => records, addRecord: rec => { if (indexFailures) { indexFailures--; throw new Error('Disk full'); } records.push(rec); return true; } },
+    '../store': {
+      has: id => records.some(rec => rec.id === id), get: id => records.find(rec => rec.id === id), listRecords: () => records,
+      addRecord: rec => { if (indexFailures) { indexFailures--; throw new Error('Disk full'); } records.push(rec); return true; },
+      setField: (id, key, value) => { records.find(rec => rec.id === id)[key] = value; },
+    },
     '../source-history': { read: () => summaries.at(-1) || null, write: (_source, run) => summaries.push({ ...run }) },
     '../ai': { noteNewMedia() { if (localCancelAfter && records.length >= localCancelAfter) context.module.exports.cancel(); } }, '../backup': { nudge: () => nudges.push(true) },
     './auth': auth, './takeout': takeout, './lock': require('../src/google-photos/lock'),
@@ -194,7 +207,7 @@ function connector(t, { fail = [], cancelAfter = 0, localCancelAfter = 0, failIn
     fixtureBrowser: { newPage: async () => ({ setDefaultTimeout() {}, setExtraHTTPHeaders: async () => {}, goto: async url => { detailUrl = url; }, url: () => detailUrl }) },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/google-photos/index.js'), 'utf8'), context);
-  vm.runInContext('launch = async () => fixtureBrowser; openPage = async () => ({}); requireSignIn = async () => { state.linked = true; }; closeBrowser = async () => {};', context);
+  vm.runInContext('launch = async () => fixtureBrowser; openPage = async () => ({}); const originalSignIn = requireSignIn; requireSignIn = async () => { state.linked = true; }; closeBrowser = async () => {};', context);
   return { context, api: context.module.exports, root, data, cfg, records, summaries, downloads, timers, nudges, setPrefs: value => { prefs = value; }, setItems: value => { items = value; }, setLastRun: run => summaries.push(run) };
 }
 
@@ -235,6 +248,25 @@ test('a stopped import keeps completed photos and persists an incomplete summary
   assert.equal(fixture.api.getState().stopping, false);
 });
 
+test('automatic Photos imports reuse a file from another source and remember all browser IDs', async t => {
+  const f = connector(t);
+  fs.mkdirSync(f.cfg.IMAGES_DIR);
+  const data = Buffer.from('original-photo');
+  fs.writeFileSync(path.join(f.cfg.IMAGES_DIR, 'saved.jpg'), data);
+  const row = { id: 'other', filename: 'saved.jpg', kind: 'image', source: 'pcloud', size: data.length };
+  f.records.push(row);
+  const run = await f.api.scan({ reason: 'scheduled' });
+  assert.equal(run.saved, 1); assert.equal(run.skipped, 2);
+  assert.equal(f.nudges.length, 1);
+  assert.equal(row.alsoFrom.googlephotos, 'original.jpg');
+  assert.match(row.contentHash, /^[a-f0-9]{64}$/);
+  assert.deepEqual(fs.readdirSync(f.cfg.IMAGES_DIR), ['saved.jpg']);
+  f.downloads.length = 0;
+  const repeat = await f.api.scan({ reason: 'scheduled' });
+  assert.equal(repeat.skipped, 3);
+  assert.equal(f.downloads.length, 0);
+});
+
 test('failures retain successful downloads and stop a broken connector after three failed downloads', async t => {
   const fixture = connector(t, { fail: ['bad1', 'bad2', 'bad3', 'bad4'] });
   fixture.setItems(['good', 'bad1', 'bad2', 'bad3', 'bad4'].map(mediaId => ({ mediaId, url: 'https://photos.google.com/photo/' + mediaId })));
@@ -267,6 +299,8 @@ test('files that failed before are remembered: they no longer stop the import, a
   fixture.downloads.length = 0;
   const third = await fixture.api.scan({ reason: 'scheduled' });
   assert.equal(third.knownFailures, 3);
+  assert.equal(third.complete, false);
+  assert.match(fixture.api.getState().lastError, /3 earlier/);
   assert.ok(!fixture.downloads.some(name => name.startsWith('bad')), 'an automatic look does not download them a third time');
   // A run where only single files failed does not cancel the start-up look.
   fixture.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 6 });
@@ -282,15 +316,70 @@ test('automatic imports default off, rearm when enabled, and discard startup sca
   assert.equal(fixture.timers.length, 0);
   fixture.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 3 });
   fixture.api.init();
-  assert.equal(fixture.timers[0].ms, 3 * 3600000);
-  assert.equal(fixture.timers[1].ms, 180000);
+  assert.equal(fixture.timers.length, 1);
+  assert.equal(fixture.timers[0].ms, 180000);
   fixture.setPrefs({ googlePhotosEnabled: false, googlePhotosScanHours: 3 });
   fixture.api.schedule();
   assert.equal(fixture.timers[0].cleared, true);
-  assert.equal(fixture.timers[1].cleared, true);
   assert.equal(fixture.api.getState().nextScanAt, null);
-  fixture.timers[1].fn();
+  fixture.timers[0].fn();
   assert.equal(fixture.downloads.length, 0);
+});
+
+test('sign-in with automatic import enabled starts a scan, waits out Picker and keeps the 15 minute cadence', async t => {
+  const f = connector(t);
+  f.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 0.25 });
+  f.api.init();
+  vm.runInContext(`openPage = async () => ({
+    isClosed: () => false, url: () => 'https://photos.google.com/', evaluate: async () => ({ photos: true })
+  });`, f.context);
+  assert.equal((await f.api.connect()).ok, true);
+  assert.equal(f.api.getState().connectionVerified, true);
+  assert.equal(f.timers.at(-1).ms, 1000);
+  const release = require('../src/google-photos/lock').acquire('picker-test');
+  try { await f.timers.at(-1).fn(); } finally { release(); }
+  assert.equal(f.timers.at(-1).ms, 60000);
+  assert.equal(f.downloads.length, 0);
+  await f.timers.at(-1).fn();
+  assert.equal(f.api.getState().lastBrowserRun.saved, 2);
+  assert.equal(f.api.getState().scanHours, 0.25);
+  assert.ok(Math.abs(f.timers.at(-1).ms - 15 * 60000) < 5000);
+});
+
+test('an explicit sign-in rejection ends automatic attempts and requests reconnection', async t => {
+  const f = connector(t);
+  f.api.init();
+  f.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 1 });
+  f.api.schedule();
+  assert.equal(f.timers.at(-1).ms, 1000);
+  vm.runInContext(`requireSignIn = originalSignIn; openPage = async () => ({
+    isClosed: () => false, url: () => 'https://accounts.google.com/signin/rejected', evaluate: async () => ({})
+  });`, f.context);
+  await f.timers.at(-1).fn();
+  const state = f.api.getState();
+  assert.equal(state.needsSignIn, true); assert.equal(state.connectionVerified, false);
+  assert.equal(state.nextScanAt, null); assert.equal(state.status, 'unlinked');
+  assert.match(state.lastError, /rejected/);
+  assert.equal(f.downloads.length, 0);
+});
+
+test('a saved Google account with no readable timeline retries without claiming an empty library', async t => {
+  const f = connector(t);
+  f.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 1 });
+  f.api.init();
+  vm.runInContext(`requireSignIn = originalSignIn; openPage = async () => ({
+    isClosed: () => false, url: () => 'https://photos.google.com/', evaluate: async () => ({ account: true })
+  });`, f.context);
+  const scheduled = f.context.setTimeout;
+  f.context.setTimeout = (fn, ms) => ms === 1000 ? fn() : scheduled(fn, ms);
+  await f.timers.at(-1).fn();
+  const state = f.api.getState();
+  assert.equal(state.connectionVerified, false);
+  assert.equal(state.hasSavedSession, true);
+  assert.equal(state.retrying, true);
+  assert.equal(state.lastBrowserRun.complete, false);
+  assert.match(state.lastError, /timeline did not load/);
+  assert.equal(f.downloads.length, 0);
 });
 
 test('forgetting Google Photos removes only its sign-in profile and retains the imported archive', async t => {
@@ -351,6 +440,38 @@ test('Takeout folder import preserves originals and sidecar dates, deduplicates 
   assert.ok(fs.existsSync(exported.photo));
   assert.ok(fs.existsSync(exported.video));
   assert.equal(f.api.getState().takeoutSupported, true);
+});
+
+test('Takeout links existing Gmail bytes and leaves the failed browser status and retry intact across restarts', async t => {
+  const f = connector(t), exported = takeoutFolder(f);
+  f.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 6 });
+  const failedAt = Date.now() - 120000;
+  f.setLastRun({ failed: 1, firstError: 'Offline', finishedAt: failedAt });
+  f.api.init();
+  fs.mkdirSync(f.cfg.IMAGES_DIR);
+  const data = fs.readFileSync(exported.photo);
+  fs.writeFileSync(path.join(f.cfg.IMAGES_DIR, 'gmail.png'), data);
+  const row = { id: 'email', filename: 'gmail.png', kind: 'image', source: 'gmail', size: data.length,
+    hash: require('node:crypto').createHash('sha256').update(data).digest('hex') };
+  f.records.push(row);
+  const run = await f.api.importFolder({ folder: exported.root });
+  assert.equal(run.saved, 1); assert.equal(run.skipped, 2);
+  assert.equal(row.alsoFrom.googlephotos, 'image #1.png');
+  assert.deepEqual(fs.readdirSync(f.cfg.IMAGES_DIR), ['gmail.png']);
+  f.api.init();
+  const state = f.api.getState();
+  assert.equal(state.lastError, 'Offline');
+  assert.equal(state.lastScanAt, failedAt);
+  assert.equal(state.retrying, true);
+  assert.equal(state.lastBrowserRun.finishedAt, failedAt);
+  assert.equal(state.lastTakeoutRun.saved, 1);
+  assert.equal(state.lastRun.method, 'takeout');
+  assert.equal(state.nextScanAt, failedAt + 15 * 60000);
+  await f.timers.at(-1).fn();
+  f.api.init();
+  assert.equal(f.api.getState().lastRun.method, 'browser');
+  assert.equal(f.api.getState().lastTakeoutRun.saved, 1);
+  assert.equal(f.api.getState().lastError, null);
 });
 
 test('Takeout refuses invalid and archive-overlapping folders and excludes symlinks and unrelated files', async t => {
@@ -422,8 +543,9 @@ test('failed Google Photos account checks survive restart and a cached marker is
   assert.equal(state.hasSavedSession, true);
   assert.match(state.lastError, /Could not read/);
   assert.equal(state.lastScanAt, 123);
-  // No startup scan after a failure, but a retry a day later (never, before 2.4.3).
-  assert.deepEqual(f.timers.map((x) => x.ms), [24 * 3600000]);
+  // An overdue retry survives an app restart, even on a PC restarted daily.
+  assert.equal(state.retrying, true);
+  assert.deepEqual(f.timers.map((x) => x.ms), [180000]);
 });
 
 test('Google auth detects rejected login and accepts localized account controls or photo grids only at the Photos origin', async () => {
@@ -431,6 +553,12 @@ test('Google auth detects rejected login and accepts localized account controls 
   assert.equal((await auth.inspect(page('https://accounts.google.com/signin/rejected', {}))).blocked, true);
   assert.equal((await auth.inspect(page('https://accounts.google.com/signin', { blocked: true }))).ready, false);
   assert.equal((await auth.inspect(page('https://photos.google.com/', { account: true }))).ready, true);
+  assert.equal((await auth.inspect(page('https://photos.google.com/', { account: true }))).readable, false);
+  assert.equal((await auth.inspect(page('https://photos.google.com/', { account: true, empty: true }))).readable, true);
+  assert.equal((await auth.inspect(page('https://photos.google.com/', { empty: true }))).readable, false);
+  assert.equal((await auth.inspect(page('https://photos.google.com/', { photos: true }))).readable, true);
+  assert.equal((await auth.inspect(page('https://photos.google.com/about/', { account: true }))).login, true);
+  assert.equal((await auth.inspect(page('https://photos.google.com/', { signIn: true }))).login, true);
   assert.equal((await auth.inspect(page('https://photos.google.com/', { account: true, blocked: true }))).blocked, false);
   assert.equal((await auth.inspect(page('https://photos.google.com/', { photos: true }))).ready, true);
   assert.equal((await auth.inspect(page('https://photos.google.com.evil.test/', { photos: true }))).ready, false);
@@ -494,6 +622,7 @@ test('Google Photos API rejects unlinked or busy scans, validates schedules, and
       { id: 'google-video', source: 'googlephotos', kind: 'video', size: 30 },
       { id: 'hidden', source: 'googlephotos', size: 999 }, { id: 'sample', source: 'googlephotos', sample: true, size: 999 },
     ] }, './google-photos': googlePhotos, './google-photos/picker': { getState: () => ({ busy: false }) },
+    './drive-import': { sources: {} },
   });
   const server = await new Promise(resolve => { const listening = createApp().listen(0, '127.0.0.1', () => resolve(listening)); });
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -512,6 +641,8 @@ test('Google Photos API rejects unlinked or busy scans, validates schedules, and
   assert.equal(updated.restartRequired, false);
   assert.equal(settings.read().googlePhotosScanHours, 12);
   assert.equal(calls.at(-1), 'schedule');
+  await post('/api/settings', { googlePhotosScanHours: 0.25 });
+  assert.equal(settings.read().googlePhotosScanHours, 0.25);
   const rejected = await (await post('/api/settings', { googlePhotosScanHours: 'bad', googlePhotosEnabled: 'true' })).json();
   assert.deepEqual(rejected.rejected, ['googlePhotosScanHours', 'googlePhotosEnabled']);
   const summary = await (await fetch(base + '/api/sources/summary')).json();
@@ -519,16 +650,28 @@ test('Google Photos API rejects unlinked or busy scans, validates schedules, and
   assert.deepEqual(summary.whatsapp, { count: 1, bytes: 10 });
 });
 
-test('after a failed run the browser import tries again a day later instead of never', t => {
+test('failed automatic scans preserve the next retry across restart and recover without another click', async t => {
   const fixture = connector(t);
   fixture.setPrefs({ googlePhotosEnabled: true, googlePhotosScanHours: 3 });
   fixture.api.init();
-  const before = fixture.timers.length;
-  // A failed run leaves the connector in its error state.
-  require('node:vm').runInContext('state.status = "error"', fixture.context);
-  fixture.api.schedule();
-  const retry = fixture.timers.slice(before).find((timer) => !timer.cleared);
-  assert.ok(retry, 'a retry is scheduled');
-  assert.equal(retry.ms, 24 * 3600000);
-  assert.ok(fixture.api.getState().nextScanAt > 0);
+  vm.runInContext('let savedLaunch = launch; launch = async () => { throw new Error("temporarily offline"); };', fixture.context);
+  await fixture.timers.at(-1).fn();
+  assert.equal(fixture.api.getState().status, 'error');
+  assert.equal(fixture.api.getState().connectionVerified, false);
+  assert.equal(fixture.api.getState().needsSignIn, false);
+  assert.equal(fixture.api.getState().retrying, true);
+  assert.equal(fixture.api.getState().lastBrowserRun.consecutiveFailures, 1);
+  assert.ok(Math.abs(fixture.timers.at(-1).ms - 15 * 60000) < 5000);
+  fixture.setLastRun({ ...fixture.summaries.at(-1), finishedAt: Date.now() - 5 * 60000 });
+  fixture.api.init();
+  assert.ok(Math.abs(fixture.timers.at(-1).ms - 10 * 60000) < 5000);
+  await fixture.timers.at(-1).fn();
+  assert.equal(fixture.api.getState().lastBrowserRun.consecutiveFailures, 2);
+  assert.ok(Math.abs(fixture.timers.at(-1).ms - 3600000) < 5000);
+  vm.runInContext('launch = savedLaunch;', fixture.context);
+  await fixture.timers.at(-1).fn();
+  assert.equal(fixture.api.getState().connectionVerified, true);
+  assert.equal(fixture.api.getState().retrying, false);
+  assert.equal(fixture.api.getState().lastBrowserRun.saved, 2);
+  assert.ok(Math.abs(fixture.timers.at(-1).ms - 3 * 3600000) < 5000);
 });

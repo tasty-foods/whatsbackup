@@ -11,20 +11,36 @@ function decodeHeader(value) {
   }));
 }
 const header = (part, name) => decodeHeader((part?.headers || []).find(h => String(h.name).toLowerCase() === name.toLowerCase())?.value);
+function attachmentName(part, disposition) {
+  if (typeof part.filename === 'string' && part.filename.trim()) return decodeHeader(part.filename);
+  // Some senders only name the file inside a MIME header. This includes
+  // inline text files that otherwise look just like the body of the email.
+  for (const value of [disposition, header(part, 'content-type')]) {
+    const utf8 = /;\s*(?:filename|name)\*\s*=\s*utf-8'[^']*'([^; \t]+)/i.exec(value);
+    if (utf8) { try { return cleanHeader(decodeURIComponent(utf8[1])); } catch (_) {} }
+    const simple = /;\s*(?:filename|name)\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(value);
+    if (simple) return cleanHeader(simple[1] || simple[2]);
+  }
+  return '';
+}
 function attachments(payload) {
   const out = [], stack = [{ part: payload, address: '0', depth: 0 }]; let visited = 0;
   while (stack.length) {
-    const { part, address, depth } = stack.pop();
+    const { part, address, depth, related } = stack.pop();
     if (!part || typeof part !== 'object') continue;
     if (++visited > 10000 || depth > 50) throw new Error('This email has too many nested MIME parts to import safely.');
-    const mime = String(part.mimeType || 'application/octet-stream').toLowerCase().split(';')[0];
+    const mime = String(part.mimeType || 'application/octet-stream').toLowerCase().split(';')[0].trim();
     const disposition = header(part, 'content-disposition');
-    const named = typeof part.filename === 'string' && !!part.filename.trim();
+    const filename = attachmentName(part, disposition);
     const inlineMedia = /^(image|video|audio)\//.test(mime);
-    if ((named || /^attachment\b/i.test(disposition) || inlineMedia) && (part.body?.attachmentId || typeof part.body?.data === 'string')) {
-      out.push({ partId: String(part.partId || address), attachmentId: part.body.attachmentId ? String(part.body.attachmentId) : null, filename: named ? decodeHeader(part.filename) : 'attachment-' + address + extensionFor(mime), mime, size: Number(part.body.size) || 0, data: part.body.data });
+    const inlineFile = mime !== 'text/plain' && (OTHER_EXT[mime] || (part.body?.attachmentId && mime.startsWith('application/')));
+    if ((filename || /^attachment\b/i.test(disposition) || inlineMedia || inlineFile) && (part.body?.attachmentId || typeof part.body?.data === 'string')) {
+      // Keep the inline signal only. Never read HTML to find images or
+      // retain a Content-ID. An explicit attachment wins over a CID.
+      const inline = !/^attachment\b/i.test(disposition) && (!!related || /^inline\b/i.test(disposition) || !!header(part, 'content-id'));
+      out.push({ partId: String(part.partId || address), attachmentId: part.body.attachmentId ? String(part.body.attachmentId) : null, filename: filename || 'attachment-' + address + extensionFor(mime), mime, size: Number(part.body.size) || 0, data: part.body.data, inline });
     }
-    if (Array.isArray(part.parts)) for (let i = part.parts.length - 1; i >= 0; i--) stack.push({ part: part.parts[i], address: address + '.' + i, depth: depth + 1 });
+    if (Array.isArray(part.parts)) for (let i = part.parts.length - 1; i >= 0; i--) stack.push({ part: part.parts[i], address: address + '.' + i, depth: depth + 1, related: mime === 'multipart/related' && i > 0 });
   }
   return out;
 }
@@ -38,7 +54,14 @@ const AUDIO_EXT = ['.mp3', '.wav', '.ogg', '.m4a', '.flac'];
 // the sender's text, so these tables have no inherited keys to match by accident.
 const table = entries => Object.assign(Object.create(null), entries);
 const MEDIA_EXT = table({ 'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/pjpeg': '.jpg', 'image/png': '.png', 'image/x-png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'image/heic': '.heic', 'image/heif': '.heif', 'image/avif': '.avif', 'image/tiff': '.tif', 'image/bmp': '.bmp', 'image/x-ms-bmp': '.bmp', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/x-m4v': '.m4v', 'video/webm': '.webm', 'video/x-msvideo': '.avi', 'video/x-matroska': '.mkv', 'video/3gpp': '.3gp' });
-const OTHER_EXT = table({ 'audio/mpeg': '.mp3', 'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip' });
+const OTHER_EXT = table({
+  'audio/mpeg': '.mp3', 'application/pdf': '.pdf', 'text/plain': '.txt', 'application/zip': '.zip',
+  'text/csv': '.csv', 'text/tab-separated-values': '.tsv', 'text/markdown': '.md', 'application/rtf': '.rtf',
+  'application/msword': '.doc', 'application/vnd.ms-excel': '.xls', 'application/vnd.ms-powerpoint': '.ppt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+});
 function extensionFor(mime) {
   return MEDIA_EXT[mime] || OTHER_EXT[mime] || '.bin';
 }
@@ -59,6 +82,7 @@ function safeName(value, mime) {
   // (offer.html.png), so it can only ever be shown as that picture or video.
   const media = MEDIA_EXT[mime], last = path.extname(name).toLowerCase();
   if (media && !IMAGE_EXT.includes(last) && !VIDEO_EXT.includes(last)) name += media;
+  if (!last && OTHER_EXT[mime]) name += OTHER_EXT[mime];
   return name;
 }
 // Pictures and videos go by the extension of the stored name alone, never by
@@ -75,6 +99,6 @@ const recordId = (account, messageId, partId) => 'gmail_' + crypto.createHash('s
 function provenance(message, account, part, now = Date.now()) {
   const raw = Number(message.internalDate), dated = Date.parse(header(message.payload, 'date'));
   const ts = Number.isFinite(raw) && raw > 0 && raw < 8640000000000000 ? raw : Number.isFinite(dated) ? dated : now;
-  return { gmailAccount: account, gmailMessageId: String(message.id || ''), gmailThreadId: String(message.threadId || ''), gmailPartId: part.partId, gmailAttachmentId: part.attachmentId, sender: header(message.payload, 'from'), subject: header(message.payload, 'subject'), originalTimestamp: ts, originalFilename: part.filename, mimetype: part.mime };
+  return { gmailAccount: account, gmailMessageId: String(message.id || ''), gmailThreadId: String(message.threadId || ''), gmailPartId: part.partId, gmailAttachmentId: part.attachmentId, gmailInline: !!part.inline, sender: header(message.payload, 'from'), subject: header(message.payload, 'subject'), originalTimestamp: ts, originalFilename: part.filename, mimetype: part.mime };
 }
 module.exports = { header, decodeHeader, attachments, safeName, mediaKind, recordId, provenance };

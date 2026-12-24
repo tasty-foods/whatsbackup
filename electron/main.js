@@ -277,8 +277,10 @@ function startEngine() {
       void mcp.message(owner, msg);
       return;
     }
-    if(msg.type==='gmail-vault'||msg.type==='googlephotos-vault') {
-      const type=msg.type,field=type==='gmail-vault'?'gmailTokensEnc':'googlePhotosTokensEnc';
+    const vaultFields = { 'gmail-vault':'gmailTokensEnc', 'googlephotos-vault':'googlePhotosTokensEnc',
+      'googledrive-vault':'googleDriveTokensEnc', 'dropbox-vault':'dropboxTokensEnc' };
+    if(Object.hasOwn(vaultFields, msg.type)) {
+      const type=msg.type,field=vaultFields[type];
       require('./gmail-vault').createVault({settings,safeStorage,field})(msg.action,msg.tokens).then(result=>{try{child?.postMessage({type:type+'-done',id:msg.id,...result});}catch(_){}}).catch(()=>{try{child?.postMessage({type:type+'-done',id:msg.id,ok:false,error:'Secure Google credential storage failed.'});}catch(_){}});
       return;
     }
@@ -1198,21 +1200,29 @@ function registerIpc() {
       return trustedSender(event) && win.isVisible() && win.isFocused() && !quitting;
     });
   });
-  handle('wb:gmailConfigure',async(_event,options={})=>{
-    const clientId=String(options.clientId||'').trim(),secret=options.clientSecret;
-    if(clientId&&!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId))return {ok:false,error:'Paste a valid Google desktop OAuth client ID.'};
-    const patch={gmailClientId:clientId};
-    if(clientId!==settings.read().gmailClientId){
-      for(const route of ['/api/gmail/disconnect','/api/google-photos/picker/disconnect']){const stopped=await post(route,{});if(!stopped?.ok)return {ok:false,error:stopped?.error||'The capture engine is unavailable. Restart the app before changing Google credentials.'};}
-      patch.gmailTokensEnc='';patch.googlePhotosTokensEnc='';patch.gmailClientSecretEnc='';
-    }
-    if(typeof secret==='string'&&secret.trim()){
-      if(!safeStorage.isEncryptionAvailable())return {ok:false,error:'Windows secure storage is unavailable.'};
-      patch.gmailClientSecretEnc=safeStorage.encryptString(secret.trim()).toString('base64');
-    }
-    if(clientId!==settings.read().gmailClientId)patch.gmailTokensEnc='';
-    settings.write(patch);sendAiKey();
-    return {ok:true};
+  handle('wb:gmailConfigure', (_event, options) =>
+    require(path.join(__dirname, 'gmail-vault.js')).configureGoogle({ settings, safeStorage, get, post, sendAiKey }, options));
+  handle('wb:driveConnect', async (_event, source) => {
+    const hosts = { googledrive:'accounts.google.com', dropbox:'www.dropbox.com' };
+    if (!Object.hasOwn(hosts, source)) return { ok:false, error:'Unknown provider.' };
+    const result = await post('/api/drives/' + source + '/connect', {}, 0);
+    if (!result?.ok || !result.authUrl) return result || { ok:false, error:'The capture engine is unavailable.' };
+    const url = new URL(result.authUrl);
+    if (url.protocol !== 'https:' || url.host !== hosts[source] || url.username || url.password) return { ok:false, error:'Unexpected sign-in address.' };
+    await shell.openExternal(url.href);
+    return { ok:true };
+  });
+  handle('wb:watchFolder', async (_event, source) => {
+    const names = { pcloud:'pCloud Drive', googledrive:'Google Drive', dropbox:'Dropbox', photofolder:'camera or exported photos' };
+    if (!Object.hasOwn(names, source)) return { ok:false, error:'Unknown folder type.' };
+    const prefs = settings.read();
+    const result = await dialog.showOpenDialog(win || undefined, {
+      title: 'Import from your ' + names[source] + ' folder and its subfolders',
+      defaultPath: prefs[source + 'Folder'] || (source === 'pcloud' ? path.parse(prefs.cloudRoot || 'P:/').root : undefined),
+      properties: ['openDirectory'],
+    });
+    if (result.canceled) return { ok:true, cancelled:true };
+    return post('/api/drives/' + source + '/folder', { directory: result.filePaths[0] });
   });
   handle('wb:gmailConnect',async()=>{
     const result=await post('/api/gmail/connect',{},0);
@@ -1234,6 +1244,14 @@ function registerIpc() {
   for (const action of ['copyPaths', 'copyFileLinks', 'copyFiles']) {
     handle('wb:' + action, (_event, targets) => fileActions[action](targets));
   }
+  handle('wb:dragFiles', (event, targets) => {
+    requireDashboard(event);
+    return fileActions.dragFiles(targets, item => {
+      // The dashboard may have closed while a mounted drive was being checked.
+      requireDashboard(event);
+      event.sender.startDrag({ ...item, icon: icon('app.ico').resize({ width: 32, height: 32 }) });
+    });
+  });
   handle('wb:info', () => ({
     version: app.getVersion(),
     packaged: isPackaged,

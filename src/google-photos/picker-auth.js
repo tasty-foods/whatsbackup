@@ -35,7 +35,10 @@ async function tokenRequest(fields, { fetchImpl = fetch, signal, contacts = fals
     error.reconnect = revoked; throw error;
   }
   if (!data.access_token || typeof data.access_token !== 'string' || data.access_token.length > 16384 || (data.token_type && data.token_type.toLowerCase() !== 'bearer')) throw new Error('Google returned no usable access token. Connect Google Photos again.');
-  if (data.scope && !String(data.scope).split(/\s+/).includes(scope)) throw new Error(contacts ? 'Google Contacts access was not granted.' : 'Google Photos Picker access was not granted. Connect again and allow selected-photo access.');
+  if (data.scope && !String(data.scope).split(/\s+/).includes(scope)) throw Object.assign(new Error(contacts ? 'Google Contacts access was not granted.' : 'Google Photos Picker access was not granted. Connect again and allow selected-photo access.'), { reconnect: !contacts });
+  if (!contacts && fields.grant_type === 'authorization_code' && !(typeof data.refresh_token === 'string' && data.refresh_token.trim())) {
+    throw new Error('Google did not grant offline Picker access. Your saved sign-in was kept. Allow offline access to continue.');
+  }
   return {
     accessToken: data.access_token, refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
     expiresAt: Date.now() + Math.max(60, Math.min(86400, Number(data.expires_in) || 3600)) * 1000,

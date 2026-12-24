@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { createVault } = require('../electron/gmail-vault');
+const { createVault, configureGoogle } = require('../electron/gmail-vault');
 
 function secureFixture() {
   const key = crypto.randomBytes(32), writes = [];
@@ -20,6 +20,57 @@ function secureFixture() {
   return { settings, safeStorage, writes, setAvailable: enabled => { available = enabled; } };
 }
 const tokens = { clientId: 'fixture.apps.googleusercontent.com', account: 'owner@example.test', accessToken: 'private-access-token-fixture', refreshToken: 'private-refresh-token-fixture', scope: 'https://www.googleapis.com/auth/gmail.readonly', expiresAt: 2000000000000 };
+
+test('changing the shared client preflights all three grants before any disconnect and saves atomically', async () => {
+  const f = secureFixture(), calls = [];
+  f.settings.write({ gmailTokensEnc: 'mail', googleDriveTokensEnc: 'drive', googlePhotosTokensEnc: 'picker', dropboxTokensEnc: 'unchanged' });
+  const before = f.settings.read();
+  const next = { clientId: 'new.apps.googleusercontent.com', clientSecret: 'fixture' };
+  const args = { ...f, sendAiKey() {}, get: async route => ({ busy: route.includes('googledrive') }),
+    post: async route => { calls.push(route); return { ok: true }; } };
+  assert.deepEqual((await configureGoogle(args, next)).confirm, ['Gmail', 'Google Photos Picker', 'Google Drive']);
+  next.replace = true;
+  assert.match((await configureGoogle(args, next)).error, /Finish/);
+  args.get = async route => ({ busy: false, session: route.includes('picker') ? { ready: true } : null });
+  assert.match((await configureGoogle(args, next)).error, /selection/);
+  args.get = async () => ({ busy: false });
+  f.setAvailable(false);
+  assert.match((await configureGoogle(args, next)).error, /unavailable/);
+  f.setAvailable(true);
+  const full = { ...f.settings, write: () => { throw Error('Disk full'); } };
+  await assert.rejects(configureGoogle({ ...args, settings: full }, next), /Disk full/);
+  assert.deepEqual(f.settings.read(), before);
+  assert.deepEqual(calls, []);
+  assert.equal((await configureGoogle(args, next)).ok, true);
+  assert.equal(f.writes.length, 2);
+  const saved = f.settings.read();
+  assert.equal(saved.gmailClientId, next.clientId);
+  assert.equal(saved.gmailTokensEnc, '');
+  assert.equal(saved.googlePhotosTokensEnc, '');
+  assert.equal(saved.googleDriveTokensEnc, '');
+  assert.equal(saved.dropboxTokensEnc, before.dropboxTokensEnc);
+  assert.deepEqual(calls, ['/api/gmail/disconnect', '/api/google-photos/picker/disconnect', '/api/drives/googledrive/reset-account']);
+  assert.equal((await createVault(f)('save', tokens)).ok, false, 'late refresh from the previous client is ignored');
+});
+
+test('saving the same client ID or updating its secret preserves Google sign-ins', async () => {
+  const f = secureFixture(), args = { ...f, sendAiKey() {} };
+  const keep = { gmailTokensEnc: 'mail', googleDriveTokensEnc: 'drive', googlePhotosTokensEnc: 'picker' };
+  f.settings.write(keep);
+  const same = { clientId: tokens.clientId };
+  assert.equal((await configureGoogle(args, same)).changed, false);
+  assert.equal(f.settings.read().gmailClientSecretEnc, 'secret-cipher-already-saved');
+  assert.equal((await configureGoogle(args, { ...same, clientSecret: 'replacement' })).changed, false);
+  for (const [key, value] of Object.entries(keep)) assert.equal(f.settings.read()[key], value);
+});
+
+test('new Gmail and Picker authorizations must support offline access, refresh responses may omit the refresh token', async () => {
+  for (const auth of [require('../src/gmail/auth'), require('../src/google-photos/picker-auth')]) {
+    const fetchImpl = async () => Response.json({ access_token: 'short-lived', scope: auth.SCOPE });
+    await assert.rejects(auth.tokenRequest({ grant_type: 'authorization_code' }, { fetchImpl }), /offline/);
+    assert.equal((await auth.tokenRequest({ grant_type: 'refresh_token' }, { fetchImpl })).accessToken, 'short-lived');
+  }
+});
 
 test('Gmail vault writes only encrypted credentials and decrypts them through the native secure-storage interface', async () => {
   const f = secureFixture(), vault = createVault(f);

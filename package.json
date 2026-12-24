@@ -1,7 +1,7 @@
 {
   "name": "whatsbackup",
   "productName": "WhatsBackUp",
-  "version": "2.13.1",
+  "version": "2.14.0",
   "private": true,
   "description": "Back up WhatsApp and a Bluetooth phone on Windows, browse your pictures and import media from ChatGPT, Gemini and Google Photos.",
   "author": {
@@ -37,6 +37,7 @@
     "express": "^4.21.2",
     "fflate": "0.8.3",
     "ffmpeg-static": "5.3.0",
+    "mime-types": "^2.1.35",
     "pdfjs-dist": "6.4.299",
     "qrcode": "^1.5.4",
     "sharp": "0.35.5",

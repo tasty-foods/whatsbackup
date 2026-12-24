@@ -297,7 +297,8 @@ function protectedRecords() {
     if (row.record_id) ids.add(row.record_id);
     if (row.type !== 'text' && row.body) names.add(canonical(path.basename(row.body)));
   }
-  return rec => ids.has(rec.id) || names.has(canonical(rec.filename));
+  return rec => rec.importKept === true || Object.keys(rec.alsoFrom || {}).length > 0 ||
+    ids.has(rec.id) || names.has(canonical(rec.filename));
 }
 
 function copies(unit) {
@@ -386,7 +387,9 @@ async function verifyUnit(unit, key, hash, verified) {
   return files;
 }
 
+const importReview = require(path.join(__dirname, 'import-review'));
 const REASONS = {
+  ...importReview.REASONS,
   duplicate: { label: 'Exact duplicates', detail: 'The entire files matched in the last SHA-256 scan. Copies are rechecked before removal, and one independent copy is kept. Shared archive entries are protected.', sure: 'exact' },
   'duplicate-elsewhere': { label: 'Same file in another chat or source', detail: 'The same file is also kept in another chat or source. Setting one aside removes it from this conversation - the other copy stays.', sure: 'optional' },
   tiny: { label: 'Small images', detail: 'Under 8 KB. These may be thumbnails or small originals; review before setting aside.', sure: 'optional' },
@@ -396,22 +399,38 @@ const REASONS = {
 };
 async function suggest() {
   const all = visible(), claimed = new Set(), groups = {};
-  const put = (reason, rec, keep, extra) => { if (!claimed.has(rec.id)) { claimed.add(rec.id); (groups[reason] ||= []).push(item(rec, keep, extra)); } };
-  for (const group of publicGroups(scannedGroups)) for (const rec of group.items) {
-    const original = store.get(rec.id); if (original) put(rec.elsewhere ? 'duplicate-elsewhere' : 'duplicate', original, store.get(group.keeper.id), { bytes: rec.bytes, duplicateHash: group.hash, exact: true, ...(rec.elsewhere ? { elsewhere: true } : {}) });
+  const put = (reason, rec, keep, extra) => {
+    if (rec.importKept === true || claimed.has(rec.id)) return;
+    claimed.add(rec.id);
+    (groups[reason] ||= []).push(item(rec, keep, extra));
+  };
+  const keepers = new Set();
+  for (const group of publicGroups(scannedGroups)) {
+    keepers.add(group.keeper.id);
+    for (const rec of group.items) {
+      const original = store.get(rec.id); if (original) put(rec.elsewhere ? 'duplicate-elsewhere' : 'duplicate', original, store.get(group.keeper.id), { bytes: rec.bytes, duplicateHash: group.hash, exact: true, ...(rec.elsewhere ? { elsewhere: true } : {}) });
+    }
   }
+  const descriptions = new Map(), labelOf = labelReader(ai), breathe = breather();
+  const times = timesListed(), names = new Map(), nameKey = rec => area(rec) + '\0' + canonical(rec.filename || '');
+  for (const rec of all) names.set(nameKey(rec), (names.get(nameKey(rec)) || 0) + 1);
+  let protectedItem;
+  try { protectedItem = protectedRecords(); }
+  catch (_) { protectedItem = () => true; } // No speculative suggestions without the personal keep list.
+  const held = store.heldImports?.() || [];
+  const protectedIds = await importReview.suggestImports({
+    all, held, claimed, labelOf, breathe, put,
+    isProtected: rec => !rec.filename || keepers.has(rec.id) || times.get(rec.id) > 1 || names.get(nameKey(rec)) > 1 || protectedItem(rec),
+    onImage(rec, label) {
+      const key = (rec.chat || '') + '\0' + norm(label.caption) + '\0' + norm(Array.isArray(label.subjects) ? label.subjects.join(' ') : '');
+      const list = descriptions.get(key) || []; list.push(rec); descriptions.set(key, list);
+    },
+  });
+  for (const id of protectedIds) claimed.add(id);
   for (const rec of all) if (['image', 'sticker'].includes(rec.kind) && rec.size > 0 && rec.size < TINY_BYTES) put('tiny', rec);
   const prompts = new Map();
   for (const rec of all) if (rec.source === 'chatgpt' && rec.generated && norm(rec.caption)) { const key = (rec.chat || '') + '\0' + norm(rec.caption); const list = prompts.get(key) || []; list.push(rec); prompts.set(key, list); }
   for (const list of prompts.values()) { list.sort((a, b) => a.ts - b.ts); for (const rec of list.slice(0, -1)) put('iterations', rec, list.at(-1)); }
-  const descriptions = new Map(), labelOf = labelReader(ai), breathe = breather();
-  for (const rec of all) if (rec.kind === 'image') {
-    await breathe();
-    const label = labelOf('image', rec.id);
-    if (!label?.caption) continue;
-    const key = (rec.chat || '') + '\0' + norm(label.caption) + '\0' + norm((label.subjects || []).join(' '));
-    const list = descriptions.get(key) || []; list.push(rec); descriptions.set(key, list);
-  }
   for (const list of descriptions.values()) { list.sort((a, b) => a.ts - b.ts); let keep = list[0]; for (const rec of list.slice(1)) { if (rec.ts - keep.ts <= BURST_WINDOW_MS) put('burst', rec, keep); else keep = rec; } }
   for (const rec of all) if (rec.kind === 'sticker') put('sticker', rec);
   await breathe();
@@ -525,6 +544,33 @@ async function activeCopy(hash, excluded = new Set(), expectedSize) {
   }
   return false;
 }
+async function reviewedImports() {
+  const suggestions = await suggest();
+  return new Set(suggestions.groups.filter(g => g.review).flatMap(g => g.items.map(item => item.id)));
+}
+function releaseImports(records) {
+  if (!records.length) return;
+  // Make the decision durable before returning anything to the Library.
+  const held = records.filter(rec => store.isImportHeld?.(rec));
+  store.updateRecords(records.map(rec => ({ id: rec.id, importKept: true })));
+  for (const rec of held) {
+    try { require('../backup').nudge(rec); } catch (_) {}
+    try { require('../ai').noteNewMedia(rec); } catch (_) {}
+  }
+}
+async function keepImports(ids) {
+  if (mutationBusy) return {ok:false, error:'Wait for the current cleanup action.'};
+  mutationBusy = true;
+  try {
+    const eligible = await reviewedImports();
+    const chosen = [...new Set(ids || [])].map(id => store.get(id));
+    if (!chosen.length || chosen.some(rec => !rec || rec.purged || !eligible.has(rec.id) || store.isHidden(rec.id))) {
+      return {ok:false, error:'The selection changed. Check again and choose the imports to keep.'};
+    }
+    releaseImports(chosen);
+    return {ok:true, kept:chosen.length};
+  } finally { mutationBusy = false; }
+}
 async function quarantine(ids, reason, pairs = null) {
   if (mutationBusy || scan.running) return { ok: false, moved: 0, failed: [], error: 'Finish or stop the duplicate scan/current cleanup action first.' };
   mutationBusy = true;
@@ -537,7 +583,8 @@ async function quarantine(ids, reason, pairs = null) {
   // With the cloud drive away its copies cannot be found, so only the local
   // file would be set aside and the cloud copy would outlive "Delete forever".
   try {
-    for (const rec of visible()) {
+    const review = reason === 'import-review' ? await reviewedImports() : null;
+    for (const rec of visible().concat(store.heldImports?.() || [])) {
       const key = filenameKey(rec);
       names.set(key, (names.get(key) || 0) + 1);
     }
@@ -560,7 +607,13 @@ async function quarantine(ids, reason, pairs = null) {
     for (const id of selected) {
       const rec = store.get(id); let manifest = null, logged = false, moved = [];
       try {
-        if (!rec || (store.isHidden ? store.isHidden(id) : store.hiddenIds().has(id))) throw new Error('This item is missing or already set aside.');
+        if (!rec || rec.purged || (store.isHidden ? store.isHidden(id) : store.hiddenIds().has(id))) throw new Error('This item is missing or already set aside.');
+        const checkImport = () => {
+          if (review && (!review.has(id) || rec.importKept || Object.keys(rec.alsoFrom || {}).length || protectedRecords()(rec))) {
+            throw new Error('This import changed or is protected. Review it again.');
+          }
+        };
+        checkImport();
         // Setting aside goes by id: it would hide both files and move only one of them.
         if (times.get(id) > 1) throw new Error('Two files were saved for this item under different names. Setting it aside would leave one of them behind without an entry, so both were kept.');
         if (protectedIds.has(id)) throw new Error('This is the last verified active copy. Keep it, or restore another copy first.');
@@ -588,6 +641,7 @@ async function quarantine(ids, reason, pairs = null) {
         // Persist recovery information before moving any copy. A crash can be
         // recovered whether a file remains at its original path or in quarantine.
         await appendManifest(manifest); logged = true;
+        checkImport();
         if (pair && store.catalogRevision() !== expectedRevision) throw Error('Review this item again.');
         store.hide([id]);
         expectedRevision = store.catalogRevision?.();
@@ -637,7 +691,13 @@ async function restore(ids) {
           if (plan.same) { if (plan.hasSource) await fsp.unlink(plan.source); }
           else await moveFile(plan.source, plan.destination, plan.hash);
         }
+        // Keep a restored file visible when Gmail sees it again. Coalesce
+        // these writes when a large group is restored in a single operation.
+        if (entry.reason === 'import-review' || store.isImportHeld?.(rec)) store.setField(id, 'importKept', true);
         await appendManifest({ op: 'out', id, at: Date.now() }); store.unhide([id]); done.push(id);
+        if (entry.reason === 'import-review' || rec.gmailAsset?.held) {
+          try { require('../backup').nudge(rec); } catch (_) {}
+        }
       } catch (error) { failed.push({ id, error: error.message }); }
     }
     return { ok: true, restored: done.length, failed };
@@ -709,5 +769,5 @@ async function purge(ids) {
     return { ok: true, removed, failed };
   } finally { markPurgedAll(purged); mutationBusy = false; }
 }
-module.exports = { init, shutdown, busy: () => mutationBusy || scan.running, ready, confirmReady, suggest, quarantine, restore, list, purge, scanExact, exactStatus, stopExact, REASONS, QUARANTINE_DIR };
+module.exports = { init, shutdown, busy: () => mutationBusy || scan.running, ready, confirmReady, suggest, keepImports, quarantine, restore, list, purge, scanExact, exactStatus, stopExact, REASONS, QUARANTINE_DIR };
 }

@@ -61,6 +61,7 @@ test('dashboard and source projections exclude pairing credentials, paths, promp
     '/api/sources/summary': { keyphone: { count: 8, bytes: 700 }, dirs: { images: 'SECRET' } },
     '/api/keyphone/import': { enabled: true, root: 'SECRET' }, '/api/chatgpt/state': source, '/api/gemini/state': source,
     '/api/google-photos/state': source, '/api/google-photos/picker/state': source, '/api/gmail/state': source,
+    '/api/drives/googledrive/state': source, '/api/drives/pcloud/state': source, '/api/drives/dropbox/state': source, '/api/drives/photofolder/state': source,
   });
   const overview = await call('app_overview', { includePerformance: true, includeStorage: true }, ctx);
   const preferences = await call('preferences', {}, ctx);
@@ -71,6 +72,7 @@ test('dashboard and source projections exclude pairing credentials, paths, promp
   assert.equal(preferences.editable.uiTheme, 'dark');
   assert.deepEqual(status.counts.keyphone, { count: 8, bytes: 700 });
   assert.equal(status.imports.gmail.progress.saved, 4);
+  assert.equal(status.imports.pcloud.progress.saved, 4);
   assert.equal(status.imports.googlephotos_picker.selection.ready, true);
   assert.doesNotMatch(JSON.stringify([overview, preferences, status]), /SECRET/);
   assert.deepEqual(ctx.posts, []);

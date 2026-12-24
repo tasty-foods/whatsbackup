@@ -52,13 +52,13 @@ const log = (...a) => console.log('[backup]', ...a);
 // not from VIDEO_DIR, because VIDEO_DIR is rebound to a local folder when the
 // drive is away at startup and would then point at the wrong place.
 function cloudPathFor(rec) {
-  if (!cfg.CLOUD_ROOT) return null;
+  if (!cfg.CLOUD_ROOT || rec.source === 'pcloud') return null;
   const held = require('./cloud-catalog').pathFor(rec);
   return path.join(cfg.CLOUD_ROOT, held || require('./storage-layout').cloudRelative(rec, cfg.CLOUD_LAYOUT || 'flat'));
 }
 
 function cloudPathsFor(rec) {
-  if (!cfg.CLOUD_ROOT) return [];
+  if (!cfg.CLOUD_ROOT || rec.source === 'pcloud') return [];
   const layout = require('./storage-layout');
   const held = require('./cloud-catalog').pathFor(rec);
   const legacy = cfg.CLOUD_LAYOUT === 'source-date' ? ['source-date', 'flat'] : ['flat', 'source-date'];
@@ -250,7 +250,7 @@ async function readStatus({ ids = true } = {}) {
   const configured = !!cfg.CLOUD_ROOT;
   const avail = await available();
   const hidden = store.hiddenIds();
-  const recs = store.listRecords({}).filter((r) => !hidden.has(r.id) && !r.sample);
+  const recs = store.listRecords({}).filter((r) => !hidden.has(r.id) && !r.sample && r.source !== 'pcloud');
   // A few records at a time rather than one after another: each answer may
   // wait on the cloud drive.
   const answers = new Array(recs.length);
@@ -316,7 +316,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
     state.startedAt = Date.now(); state.finishedAt = null;
     state.copied = 0; state.failed = 0; state.bytes = 0; state.lastError = null;
     const hidden = store.hiddenIds();
-    const recs = (ids ? [...ids].map(id => store.get(id)) : store.listRecords({})).filter(r => r && !r.sample && !hidden.has(r.id));
+    const recs = (ids ? [...ids].map(id => store.get(id)) : store.listRecords({})).filter(r => r && !r.sample && !hidden.has(r.id) && !store.isImportHeld?.(r) && r.source !== 'pcloud');
     state.done = 0; state.total = recs.length;
     let i = 0;
     const pending = cfg.CLOUD_LAYOUT === 'content' ? require('./cloud-catalog').pending() : null;
@@ -342,6 +342,9 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         }
         continue;
       }
+      // A matching pCloud original is already outside our managed output.
+      // Never manage that original as an app-owned copy.
+      if (r.alsoFrom?.pcloud) continue;
       const src = await localPathFor(r);
       if (!src || cloudPathsFor(r).some(file => path.relative(file, src) === '')) {
         // The file may be missing only because the drive just went away.
@@ -428,7 +431,7 @@ function nudge(record) {
 function labelReady(id) {
   if (!cfg.CLOUD_ROOT || cfg.CLOUD_LAYOUT !== 'content') return;
   const rec = store.get(id);
-  if (rec && !rec.sample && require('./cloud-catalog').mark(rec)) nudge(rec);
+  if (rec && !rec.sample && rec.source !== 'pcloud' && require('./cloud-catalog').mark(rec)) nudge(rec);
 }
 
 function init() {

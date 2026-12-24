@@ -1,6 +1,6 @@
 'use strict';
 const path = require('node:path');
-const SOURCES = { whatsapp:'WhatsApp', chatgpt:'ChatGPT', gemini:'Gemini', googlephotos:'Google Photos', gmail:'Gmail', keyphone:'Keyphone', local:'Imported files' };
+const SOURCES = { whatsapp:'WhatsApp', chatgpt:'ChatGPT', gemini:'Gemini', googlephotos:'Google Photos', gmail:'Gmail', pcloud:'pCloud', googledrive:'Google Drive', dropbox:'Dropbox', keyphone:'Keyphone', local:'Imported files' };
 function category(rec) {
   if (['image','sticker'].includes(rec.kind)) return 'Images';
   if (rec.kind === 'video') return 'Videos';

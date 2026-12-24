@@ -125,10 +125,12 @@ window.Workspace = (() => {
     }
   }
   let selectedOutsideView = 0;
+  let lastChecked = null;
+  const dragIds = id => selected.has(id) ? [...selected] : [id];
   function updateSelection() {
     document.body.classList.toggle('selecting',selecting);
     node('selection-bar').classList.toggle('hidden',!selecting);
-    if (!selected.size) selectedOutsideView = 0;
+    if (!selected.size) { selectedOutsideView = 0; lastChecked = null; }
     node('selection-count').textContent = selected.size + ' selected' +
       (selectedOutsideView ? ' (' + selectedOutsideView + ' outside this view)' : '');
     node('selection-reset').hidden = !selected.size;
@@ -214,12 +216,32 @@ window.Workspace = (() => {
         copyState.hidden = true;
         return;
       }
+      window.FileActions.enableDrag(el, item);
       const star=document.createElement('button');star.type='button';star.className='tile-favorite';
       star.addEventListener('click',async(event)=>{event.stopPropagation();star.disabled=true;await favorite([item.id],!favoriteIds.has(item.id));star.disabled=false;});el.append(star);
       const label=document.createElement('label');label.className='tile-select';
       const check=document.createElement('input');check.type='checkbox';check.setAttribute('aria-label','Select ' + libraryTitle(item));
       label.append(check);label.addEventListener('click',event=>event.stopPropagation());
-      check.addEventListener('change',()=>{selecting=true;check.checked?selected.add(item.id):selected.delete(item.id);updateSelection();});el.append(label);
+      el.addEventListener('click', event => {
+        if (!event.shiftKey || !lastChecked || event.target.closest('.tile-favorite')) return;
+        const a = filteredCache.findIndex(r => r.id === lastChecked);
+        const b = filteredCache.findIndex(r => r.id === item.id);
+        if (a < 0 || b < 0 || a === b) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+          const row = filteredCache[i];
+          if (!DashPure.isKeyphonePreview(row)) selected.add(row.id);
+        }
+        // A cancelled native checkbox click restores its old value first.
+        setTimeout(updateSelection, 0);
+      }, true);
+      check.addEventListener('change',()=>{
+        selecting=true;
+        if (check.checked) { selected.add(item.id); lastChecked=item.id; }
+        else { selected.delete(item.id); if (lastChecked===item.id) lastChecked=null; }
+        updateSelection();
+      });el.append(label);
     }
     if (DashPure.isKeyphonePreview(item)) return;
     const star=el.querySelector('.tile-favorite'),active=favoriteIds.has(item.id);
@@ -376,5 +398,5 @@ window.Workspace = (() => {
     }
   }
   const whenReady = init();
-  return {toast,setLibrary,scheduleLocation,openLibraryFilters,refreshFileActions:updateSelection,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,load:init,loadFailed:()=>loadFailed,hasSelection:()=>selecting||selected.size>0};
+  return {toast,setLibrary,scheduleLocation,openLibraryFilters,refreshFileActions:updateSelection,dragIds,applyPreferences,savePreferences,onRender,onView,decorateTile,viewer,isFavorite:id=>favoriteIds.has(id),videoPreview:()=>preferences.uiVideoPreview&&!preferences.uiReduceMotion,ready:()=>ready,whenReady,load:init,loadFailed:()=>loadFailed,hasSelection:()=>selecting||selected.size>0};
 })();

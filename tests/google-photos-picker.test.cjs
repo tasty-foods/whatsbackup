@@ -21,7 +21,8 @@ function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VI
   const fetchImpl = async (url, options = {}) => {
     url = String(url); calls.push({ url, ...options });
     if (fetchOverride) { const result = await fetchOverride(url, options); if (result) return result; }
-    if (url === auth.TOKEN_URL) return json({ access_token: 'renewed', token_type: 'Bearer', scope: auth.SCOPE, expires_in: 3600 });
+    if (url === auth.TOKEN_URL) return json({ access_token: 'renewed', token_type: 'Bearer', scope: auth.SCOPE, expires_in: 3600,
+      ...(new URLSearchParams(options.body).get('grant_type') === 'authorization_code' ? { refresh_token: 'new-grant' } : {}) });
     if (url.endsWith('/sessions') && options.method === 'POST') return json({ id: 'session-one', pickerUri: 'https://photos.google.com/picker/session-one', expireTime: new Date(Date.now() + 600000).toISOString(), mediaItemsSet: true });
     if (url.includes('/sessions/') && options.method === 'DELETE') return new Response(null, { status: 204 });
     if (url.includes('/mediaItems?')) return json({ mediaItems: picked });
@@ -32,7 +33,11 @@ function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VI
     }
     throw new Error('Unexpected test URL: ' + url);
   };
-  const api = createConnector({ settings: { read: () => ({ gmailClientId: CLIENT }) }, cfg, paths: { DATA_DIR: path.join(root, 'data') }, store: { listRecords: () => records, hiddenIds: () => new Set(), addRecord: record => { if (failed) { failed = false; throw Error('Disk full'); } records.push(record); return true; } }, history: { read: () => summaries.at(-1) || null, write: (_source, run) => summaries.push({ ...run }) }, fetchImpl, noteNewMedia: record => onSaved(record, api) });
+  const api = createConnector({ settings: { read: () => ({ gmailClientId: CLIENT }) }, cfg, paths: { DATA_DIR: path.join(root, 'data') }, store: {
+    listRecords: () => records, hiddenIds: () => new Set(),
+    setField: (id, key, value) => { records.find(row => row.id === id)[key] = value; },
+    addRecord: record => { if (failed) { failed = false; throw Error('Disk full'); } records.push(record); return true; },
+  }, history: { read: () => summaries.at(-1) || null, write: (_source, run) => summaries.push({ ...run }) }, fetchImpl, noteNewMedia: record => onSaved(record, api) });
   api.setVault({ load: async () => credentials, save: async value => { credentials = value; }, clear: async () => { credentials = null; } });
   return { root, cfg, records, summaries, calls, api, getCredentials: () => credentials, setCredentials: value => { credentials = value; api.setVault({ load: async () => credentials, save: async data => { credentials = data; }, clear: async () => { credentials = null; } }); } };
 }
@@ -40,7 +45,9 @@ function fixture(t, { picked = [item('one'), item('duplicate'), item('clip', 'VI
 test('official Picker imports selected image/video downloads locally, preserves dates, verifies hashes and skips byte duplicates', async t => {
   const f = fixture(t); await f.api.init();
   assert.equal(f.api.getState().linked, true);
+  assert.equal(f.api.getState().connectionVerified, false);
   assert.equal((await f.api.createSession()).ok, true);
+  assert.equal(f.api.getState().connectionVerified, true);
   const result = await f.api.importSelected();
   assert.equal(result.complete, true); assert.equal(result.saved, 2); assert.equal(result.duplicates, 1);
   const image = f.records.find(r => r.kind === 'image'), video = f.records.find(r => r.kind === 'video');
@@ -55,6 +62,25 @@ test('official Picker imports selected image/video downloads locally, preserves 
   await f.api.createSession(); const repeat = await f.api.importSelected(); assert.equal(repeat.saved, 0); assert.equal(repeat.skipped, 3);
   assert.equal(f.calls.filter(c => c.url.startsWith('https://lh3.')).length, 3);
   for (const directory of [f.cfg.IMAGES_DIR, f.cfg.LOCAL_VIDEO_DIR]) assert.equal(fs.readdirSync(directory).some(name => name.endsWith('.part')), false);
+});
+
+test('Picker links a pre-existing contentHash from another source and reuses it for subsequent selections', async t => {
+  const f = fixture(t, { picked: [item('one')] });
+  const prior = { id: 'shared', kind: 'image', source: 'whatsapp', filename: 'shared.png', size: PHOTO.length,
+    contentHash: crypto.createHash('sha256').update(PHOTO).digest('hex') };
+  f.records.push(prior);
+  fs.mkdirSync(f.cfg.IMAGES_DIR);
+  fs.writeFileSync(path.join(f.cfg.IMAGES_DIR, prior.filename), PHOTO);
+  await f.api.init();
+  await f.api.createSession();
+  const result = await f.api.importSelected();
+  assert.equal(result.saved, 0);
+  assert.equal(result.duplicates, 1);
+  assert.equal(prior.alsoFrom.googlephotos, 'photo #1.png');
+  await f.api.createSession();
+  assert.equal((await f.api.importSelected()).skipped, 1);
+  assert.equal(f.calls.filter(c => c.url.endsWith('/one=d')).length, 1);
+  assert.deepEqual(fs.readdirSync(f.cfg.IMAGES_DIR), ['shared.png']);
 });
 
 test('Picker pagination and polling follow Google recommendations and never list before selection is ready', async t => {
@@ -109,10 +135,49 @@ test('expired tokens refresh independently from Gmail credentials and disconnect
   const f = fixture(t); f.setCredentials({ clientId: CLIENT, refreshToken: 'photos-only-refresh', accessToken: 'old', scope: auth.SCOPE, expiresAt: 1 });
   await f.api.init(); assert.equal((await f.api.createSession()).ok, true);
   const refresh = f.calls.find(c => c.url === auth.TOKEN_URL); assert.equal(new URLSearchParams(refresh.body).get('refresh_token'), 'photos-only-refresh');
+  assert.equal(f.getCredentials().refreshToken, 'photos-only-refresh');
   assert.equal(f.getCredentials().accessToken, 'renewed');
   assert.equal((await f.api.disconnect()).ok, true); assert.equal(f.getCredentials(), null); assert.equal(f.api.getState().linked, false);
   const wrong = fixture(t); wrong.setCredentials({ clientId: CLIENT, accessToken: 'gmail-token', scope: 'https://www.googleapis.com/auth/gmail.readonly', expiresAt: Date.now() + 3600000 });
   await wrong.api.init(); assert.equal(wrong.api.getState().linked, false); assert.equal((await wrong.api.createSession()).ok, false);
+});
+
+test('Picker distinguishes revoked grants from temporary failures across restarts', async t => {
+  const f = fixture(t, { fetchOverride: async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }) });
+  await f.api.init();
+  assert.equal(await f.api.checkLink(), false);
+  assert.equal(f.api.getState().needsReconnect, true);
+  f.setCredentials(f.getCredentials());
+  await f.api.init();
+  assert.equal(f.api.getState().linked, false);
+  assert.equal(f.api.getState().hasSavedConnection, true);
+  assert.equal(await f.api.checkLink(), false);
+  assert.equal(f.calls.length, 1, 'known revoked authorization is not retried');
+  await f.api.disconnect();
+  assert.equal(f.api.getState().needsReconnect, false);
+  assert.equal(f.api.getState().hasSavedConnection, false);
+  const offline = fixture(t, { fetchOverride: async () => { throw Error('Network unavailable'); } });
+  await offline.api.init();
+  assert.equal(await offline.api.checkLink(), null);
+  assert.equal(offline.api.getState().linked, true);
+  assert.equal(offline.api.getState().needsReconnect, false);
+  assert.equal(offline.getCredentials().needsReconnect, undefined);
+});
+
+test('Picker rejects expired or mismatched credentials and keeps an active selection on account switch', async t => {
+  const f = fixture(t), prior = f.getCredentials();
+  for (const invalid of [{ clientId: 'previous-client' }, { expiresAt: 1, refreshToken: '' }]) {
+    f.setCredentials({ ...prior, ...invalid });
+    await f.api.init();
+    assert.equal(f.api.getState().linked, false);
+    assert.equal(f.api.getState().needsReconnect, true);
+  }
+  f.setCredentials(prior);
+  await f.api.init();
+  await f.api.createSession();
+  assert.match((await f.api.beginConnect()).error, /cancel the current photo selection/);
+  assert.equal(f.api.getState().session.ready, true);
+  await f.api.cancel();
 });
 
 test('Photos OAuth uses PKCE, a narrow Photos scope and a verified loopback callback', async () => {

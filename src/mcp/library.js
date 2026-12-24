@@ -21,7 +21,7 @@ const page = { limit: { type: 'integer', minimum: 1, maximum: 25 }, offset: { ty
 const groupKind = oneOf('media', 'chat', 'topic');
 const filters = object({
   q: string(300), contentScope: oneOf('all', 'content', 'names'),
-  source: oneOf('whatsapp', 'keyphone', 'gmail', 'googlephotos', 'chatgpt', 'gemini'),
+  source: oneOf('whatsapp', 'keyphone', 'gmail', 'googlephotos', 'chatgpt', 'gemini', 'googledrive', 'dropbox', 'pcloud'),
   kind: oneOf('photos', 'videos', 'files'), fileType: oneOf('pdf', 'sheets', 'text', 'audio', 'other'),
   exact: oneOf('image', 'video', 'document', 'voice', 'audio', 'sticker'),
   dir: oneOf('in', 'out'), album: string(100), project: string(100), tag: string(100),

@@ -43,7 +43,9 @@
     </div></section>
     <section class="band" id="sources"><h2>Connected sources</h2><dl class="entries">
       <div><dt>WhatsApp</dt><dd>Your linked device reads the messages and media you choose to save. Optional Status Studio sends posts to WhatsApp when you enable live posting.</dd></div>
-      <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads messages that match your import and saves their attachments. You supply the Google desktop OAuth client.</dd></div>
+      <div><dt>Gmail</dt><dd>After you authorize read-only access, the app reads matching messages and saves attachments, including embedded images. You supply the Google desktop OAuth client. Images held for review stay on this PC and are excluded from cloud copies and AI analysis while held.</dd></div>
+      <div><dt>Google Drive and Dropbox</dt><dd>Direct connections use read-only access to list and download files available to your account. A synced folder limits the scan to that folder and its subfolders. Imported files can be copied to your configured backup destination.</dd></div>
+      <div><dt>pCloud Drive</dt><dd>The app reads the folder you choose and skips its own backup folders. Files imported from pCloud stay in your local Library without another copy in the backup folder.</dd></div>
       <div><dt>Google Photos</dt><dd>The Picker lets Google share the items you select. Takeout imports read an extracted folder on your PC. The separate experimental timeline importer uses a signed-in browser profile to download available photos and videos. A connection check can contact Google to verify your saved sign-in.</dd></div>
       <div><dt>ChatGPT and Gemini image imports</dt><dd>You sign in to each service in a separate browser profile. The app reads available conversation images from ChatGPT and generated Library images from Gemini.</dd></div>
     </dl></section>

@@ -54,7 +54,7 @@ function createOrganizer({ cfg, store, backup, settings, catalog = require('./cl
     for (let i = 0; i < records.length; i++) {
       if (i % 100 === 0) await new Promise(resolve => setImmediate(resolve));
       const rec = records[i];
-      if (rec.sample) continue;
+      if (rec.sample || rec.source === 'pcloud') continue;
       const evidence = layout === 'content' ? catalog.evidence(rec) : undefined;
       const to = path.join(cfg.CLOUD_ROOT, cloudRelative(rec, layout, evidence));
       const previous = [catalog.pathFor(rec), cloudRelative(rec, 'flat'), cloudRelative(rec, 'source-date')];

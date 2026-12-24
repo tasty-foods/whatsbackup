@@ -6,6 +6,9 @@ const { normalize } = require('../content/search');
 const { status } = require('./connections');
 
 const SOURCES = {
+  gmail: /\bgmail\b/u,
+  googledrive: /\bgoogle\s*drive\b/u,
+  dropbox: /\bdrop\s*box\b/u,
   google: /google\s*(?:photos?|fotos?|images?)|גוגל (?:תמונות|פוטוס|פאטאס)|תמונות גוגל|谷歌相册|google相册|googleフォト/u,
   pcloud: /\bpi?\s*cloud\b|פיקלאוד|פיקלאַוד|פי קלאוד|פ קלאוד/u,
   local: /(?:local|loka(?:al|le)|lokal(?:e[rs]?)?|locale?) (?:storage|drive|schijf|disque|disk|media|folder|festplatte)|this pc|כונן מקומי/,

@@ -35,7 +35,12 @@ async function tokenRequest(fields, { fetchImpl = fetch, signal } = {}) {
     error.reconnect = revoked; throw error;
   }
   if (!data.access_token || typeof data.access_token !== 'string' || data.access_token.length > 16384 || (data.token_type && data.token_type.toLowerCase() !== 'bearer')) throw new Error('Google returned no usable access token. Connect Gmail again.');
-  if (data.scope && !String(data.scope).split(/\s+/).includes(SCOPE)) throw new Error('Gmail read-only access was not granted. Connect again and allow attachment reading.');
+  if (data.scope && !String(data.scope).split(/\s+/).includes(SCOPE)) throw Object.assign(new Error('Gmail read-only access was not granted. Connect again and allow attachment reading.'), { reconnect: true });
+  // Refresh responses commonly omit the existing refresh token. A new grant
+  // cannot reuse one belonging to a different Google account.
+  if (fields.grant_type === 'authorization_code' && !(typeof data.refresh_token === 'string' && data.refresh_token.trim())) {
+    throw new Error('Google did not grant offline Gmail access. Your saved sign-in was kept. Allow offline access to enable automatic imports.');
+  }
   return {
     accessToken: data.access_token, refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
     expiresAt: Date.now() + Math.max(60, Math.min(86400, Number(data.expires_in) || 3600)) * 1000,

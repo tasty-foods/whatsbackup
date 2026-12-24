@@ -121,7 +121,7 @@ test('Contacts and Photos request separate OAuth scopes and reject a token grant
     let saved;
     const session = await auth.startLoopback({
       clientId: CLIENT, contacts, onTokens: tokens => { saved = tokens; },
-      fetchImpl: async () => json({ access_token: 'sample-access', scope }),
+      fetchImpl: async () => json({ access_token: 'sample-access', refresh_token: 'sample-offline', scope }),
     });
     const url = new URL(session.authUrl);
     assert.equal(url.searchParams.get('scope'), scope);
@@ -130,7 +130,12 @@ test('Contacts and Photos request separate OAuth scopes and reject a token grant
     await session.result;
     assert.equal(saved.scope, scope);
     assert.match(page, contacts ? /Google Contacts connected/ : /Google Photos is connected/);
-    assert.doesNotMatch(page, /sample-access|synthetic-code/);
+    assert.doesNotMatch(page, /sample-access|sample-offline|synthetic-code/);
+    if (!contacts) {
+      await assert.rejects(auth.tokenRequest({ grant_type: 'authorization_code' }, {
+        fetchImpl: async () => json({ access_token: 'sample-access', scope }),
+      }), /offline Picker access/);
+    }
     await assert.rejects(auth.tokenRequest({}, {
       contacts, fetchImpl: async () => json({ access_token: 'wrong-token', scope: other }),
     }), /not granted/i);

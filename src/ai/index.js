@@ -629,10 +629,16 @@ async function queueSecondPass({ retryFailed = false, finals: wantFinals = true,
 }
 
 // Called by the capture path when something new arrives.
+const importSources = new Set(['gmail', 'googlephotos', 'pcloud', 'googledrive', 'dropbox']);
 function noteNewMedia(rec) {
   const s = settings.read();
-  if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual') return;
+  if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual' || store.isImportHeld?.(rec)) return;
   const kind = label.kindOf(rec);
+  if (s.aiMode === 'imports') {
+    if (!importSources.has(rec.source)) return;
+    // Leave documents to the local reader unless sharing has been enabled.
+    if (kind !== 'image' && kind !== 'video' && !(kind === 'document' && s.aiSendDocumentText)) return;
+  }
   if (!kindOn(s, kind)) return;
   if (label.unreadReason(rec)) return;
   ai.enqueue(JOB_FOR_KIND[kind], rec.id);
@@ -644,7 +650,7 @@ function noteNewMedia(rec) {
 const chatsOut = new Map();
 function noteNewMessages(chatId) {
   const s = settings.read();
-  if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual') return;
+  if (!s.aiEnabled || !s.aiConsent || s.aiPaused || s.aiMode === 'manual' || s.aiMode === 'imports') return;
   for (const [type, on] of [['label_chat', s.aiAnalyseChats !== false], ['topics_chat', s.aiTopics !== false]]) {
     if (!on) continue;
     if (chatsOut.has(type + ':' + chatId)) chatsOut.set(type + ':' + chatId, true);
@@ -1735,7 +1741,7 @@ async function kick() {
   if (kicking || state.running || stepAside || !timerRuns()) return goOn(stopAsked());
   // Versions and vectors for what trickled in, at most every ten minutes -
   // and only when something they depend on has changed.
-  const due = s.aiMode !== 'manual' && Date.now() - secondPassAt > 10 * 60 * 1000 && (ai.labelCount('image') + ai.labelCount('document') > 0);
+  const due = s.aiMode !== 'manual' && s.aiMode !== 'imports' && Date.now() - secondPassAt > 10 * 60 * 1000 && (ai.labelCount('image') + ai.labelCount('document') > 0);
   const fStamp = due ? finalsStamp(s) : null, vStamp = due ? vectorStamp(s) : null;
   const wantFinals = due && fStamp !== passed.finals, wantVectors = due && vStamp !== passed.vectors;
   const wantSecond = wantFinals || wantVectors;
@@ -2039,6 +2045,10 @@ module.exports = {
     }
     return r;
   },
+  // A large initial photo import can keep the background queue busy for
+  // hours. Local document extraction uses a separate job and no provider.
+  backgroundPhotosOnly: () => kicking && state.running && state.phase === 'labelling' &&
+    Object.keys(ai.queuedByType()).every(type => type === 'label_image' || type === 'label_video'),
   entriesFor, searchCompletion, findCompletion, transcribeQuery,
   store: ai, arrange, PRESETS,
   get topics() { return topics(); }, get finals() { return finals(); }, get embed() { return embedMod(); },

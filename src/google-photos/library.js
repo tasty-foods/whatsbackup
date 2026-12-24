@@ -49,24 +49,28 @@ function advanceViewport() {
 
 async function walkLibrary(page, visit, { signal, maxScrolls = 10000, settleRounds = 5, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const seen = new Set();
-  let settled = 0, previous = '', empty = false;
+  let settled = 0, stalled = 0, previous = '';
   for (let round = 0; round < maxScrolls; round++) {
     signal?.throwIfAborted();
     const view = await page.evaluate(readViewport);
-    empty = view.empty;
-    let added = 0;
+    let added = 0, visible = 0;
     for (const candidate of view.items) {
       const link = photoLink(candidate.href);
-      if (!link || seen.has(link.mediaId)) continue;
+      if (!link) continue;
+      visible++;
+      if (seen.has(link.mediaId)) continue;
       seen.add(link.mediaId); added++;
       signal?.throwIfAborted();
       await visit({ ...candidate, ...link });
     }
     const position = `${view.top}:${view.height}:${seen.size}`;
     const atBottom = view.top + view.viewport >= view.height - 4;
+    stalled = !atBottom && position === previous ? stalled + 1 : 0;
+    if (stalled >= 15) throw new Error('The Google Photos timeline stopped scrolling. The scan is incomplete. Saved photos will be skipped on retry.');
     settled = !added && atBottom && position === previous ? settled + 1 : 0;
     if (settled >= settleRounds) {
-      if (!seen.size && !empty) throw new Error('Google Photos loaded, but its photo links could not be read. The page may have changed; try signing in again.');
+      // A mid-scan redirect to a sign-in screen is not the end of a library.
+      if (!visible && (seen.size || !view.empty)) throw new Error('Google Photos loaded, but its photo links could not be read. Check your browser sign-in.');
       return { complete: true, found: seen.size };
     }
     previous = position;
