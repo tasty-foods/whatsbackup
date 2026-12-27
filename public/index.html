@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/library-ease.css" />
   <link rel="stylesheet" href="/file-previews.css" />
   <link rel="stylesheet" href="/find.css" />
+  <link rel="stylesheet" href="/people.css" />
   <link rel="stylesheet" href="/keyphone.css" />
   <link rel="stylesheet" href="/mcp.css" />
   <link rel="stylesheet" href="/archive-desk.css" />
@@ -307,6 +308,7 @@
             <button data-layout="masonry" aria-label="Masonry layout" title="Masonry layout">Masonry</button>
             <button data-layout="list" aria-label="List layout" title="List layout">List</button>
           </div>
+          <button class="btn ghost" data-people>People in photos</button>
           <button class="btn ghost" id="save-view">Save this view…</button>
           <button class="btn ghost" id="export-matching">Export view as ZIP</button>
           <button class="btn ghost" id="reels-open" title="Play the videos in this view">Quick play videos</button>
@@ -471,6 +473,7 @@
         </div>
       </div>
       <div class="search-options">
+        <button type="button" data-people class="desk-ai-settings" id="people-open">People in photos</button>
         <label class="find-ai" id="find-ai-wrap" hidden><input type="checkbox" id="find-ai"><span id="find-ai-text">Use AI</span></label>
         <button type="button" data-settings-tab="ai" class="desk-ai-settings" id="find-ai-settings">AI settings</button>
         <span class="find-status" id="find-status" role="status" aria-live="polite"></span>
@@ -785,6 +788,19 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.18.0</p>
+      <div><h2>Find people in your photos</h2>
+        <ul>
+          <li>Choose <b>Search → People in photos</b> to scan local photos. Name a face and review possible matches.</li>
+          <li>Search for a name or try “Sam sitting”. Correct a pose or add a detail to improve the results.</li>
+          <li>To tag someone the scanner missed, open the photo and choose <b>Name people in this photo</b>.</li>
+          <li>Face data stays on this PC. You can pause scanning or erase the index and keep your photos.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.17.0</p>
       <div><h2>Keep one copy and check your connections</h2>
         <ul>
@@ -795,8 +811,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.16.0</p>
       <div><h2>Find what you saved in fewer steps</h2>
@@ -1001,6 +1015,72 @@
   </form>
 </dialog>
   <!-- Lightbox -->
+<dialog id="people" aria-labelledby="people-title">
+  <header>
+    <div><small>LOCAL PHOTO SEARCH</small><h2 id="people-title">People in photos</h2></div>
+    <button type="button" class="btn ghost" data-act="close" aria-label="Close People">Close</button>
+  </header>
+  <div id="people-scroll">
+    <p id="people-error" role="alert" hidden></p>
+    <section id="people-intro" hidden>
+      <h3>Find someone by name</h3>
+      <p>Scan existing and new Library photos on this PC. Choose a face, give it a name, then confirm possible matches. Try searching for “Sam sitting” or add your own details.</p>
+      <p>Face data, names and notes stay on this PC. Scanning uses local files and can take a while. You can pause it or erase the index without changing your photos.</p>
+      <button class="btn primary" data-act="start">Scan photos on this PC</button>
+    </section>
+    <section id="people-browser" hidden>
+      <div class="people-row">
+        <span id="people-progress" role="status"></span>
+        <button class="btn small" id="people-pause" data-act="pause">Pause</button>
+        <button class="btn small" id="people-start" data-act="start">Resume scan</button>
+      </div>
+      <div class="people-row" id="people-tabs">
+        <button class="btn" data-filter="new">Unnamed</button>
+        <button class="btn" data-filter="named">Named</button>
+        <button class="btn" data-filter="matches">Possible matches</button>
+        <select id="people-filter" aria-label="Choose a person"></select>
+        <button class="btn" data-act="search" id="people-search">Search photos</button>
+      </div>
+      <div id="people-photo" class="people-row" hidden>
+        <button class="btn" data-act="all">All photos</button>
+        <button class="btn" data-act="add">Add a missed person</button>
+      </div>
+      <p id="people-help"></p>
+      <div id="people-grid"></div>
+      <div class="people-row" id="people-pages" hidden>
+        <button class="btn" data-act="prev">Previous</button>
+        <span id="people-range"></span>
+        <button class="btn" data-act="next">Next</button>
+      </div>
+      <footer class="people-row">
+        <span>Saved on this PC · Only names you confirm appear in search</span>
+        <button class="btn small ghost" data-act="clear">Erase face data</button>
+      </footer>
+    </section>
+    <form id="people-editor" hidden>
+      <div id="people-frame"><img alt="Photo being named"><i hidden></i></div>
+      <div class="people-fields">
+        <h3 id="people-edit-title">Name this face</h3>
+        <label>Name<input id="people-name" class="txt" maxlength="80" list="people-names" autocomplete="off" required></label>
+        <datalist id="people-names"></datalist>
+        <label>Pose<select id="people-pose"><option value="">Unspecified</option><option value="sitting">Sitting</option><option value="standing">Standing</option></select></label>
+        <label>Searchable details<input id="people-note" class="txt" maxlength="200" placeholder="e.g. reading by the window" autocomplete="off"></label>
+        <div class="people-row">
+          <button class="btn primary" type="submit" id="people-save">Save name</button>
+          <button class="btn" type="button" data-act="back">Cancel</button>
+          <button class="btn ghost" type="button" data-act="remove">Remove name</button>
+          <button class="btn ghost" type="button" data-act="reject">Wrong match</button>
+        </div>
+      </div>
+    </form>
+    <section id="people-confirm" hidden>
+      <h3>Erase all face data from this PC?</h3>
+      <p>This stops scanning and removes all face matches, names, poses and notes. Your photos stay in the Library.</p>
+      <div class="people-row"><button class="btn" data-act="back">Cancel</button><button class="btn" data-act="erase">Erase all face data</button></div>
+    </section>
+  </div>
+</dialog>
+
 <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Media preview">
     <div class="file-reader-bar"><b id="lb-file-title"></b><button type="button" id="lb-details-toggle" aria-controls="lb-meta" aria-expanded="false">File details</button></div>
     <button class="lb-close" id="lb-close" aria-label="Close preview">✕</button>
@@ -1671,6 +1751,7 @@
 <script src="/orbit.js"></script>
 <script src="/archive-desk.js"></script>
 <script src="/find.js"></script>
+<script src="/people.js"></script>
 <script src="/archive-tools.js"></script>
 <script src="/duplicate-review.js"></script>
 <script src="/connections.js"></script>

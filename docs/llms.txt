@@ -5,9 +5,11 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.17.0
+- Version covered here: 2.18.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
+
+- Search → People in photos is opt-in. Scan local Library photos, name faces, confirm possible matches and search by name, pose or description. Local face data is excluded from archive backups. See https://whatsbackup.cc/faq.html#people
 
 ## Archive and imports
 

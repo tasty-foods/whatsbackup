@@ -682,6 +682,7 @@ function showCurrent(resumePage) {
     <span class="m-sub">${r.dir === 'out' ? 'Sent' : 'Received'} · ${new Date(r.ts).toLocaleString()} · ${sizeKb}${cloudTag}</span>
     <section id="lb-file-actions" class="file-location-card" aria-label="File actions and storage location"></section>
     ${aiBlock}
+    ${r.kind === 'image' && !r.sample ? '<a href="#" data-people id="lb-people">Name people in this photo</a>' : ''}
     <span id="lb-extra"></span>
     ${typeof AI !== 'undefined' && AI.groups().length ? AI.albumPicker(r) : ''}
     <a href="#" id="lb-final" class="final${kept ? ' on' : ''}" title="${kept ? 'A copy is in your Finals folder. Click to take it out again.' : 'Copy this into your Finals folder and mark it as the one to keep'}">${kept ? '★ Kept as final' : '☆ Keep as final'}</a>

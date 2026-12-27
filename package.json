@@ -1,7 +1,7 @@
 {
   "name": "whatsbackup",
   "productName": "WhatsBackUp",
-  "version": "2.17.0",
+  "version": "2.18.0",
   "private": true,
   "description": "Back up WhatsApp and a Bluetooth phone on Windows, browse your pictures and import media from ChatGPT, Gemini and Google Photos.",
   "author": {
@@ -31,6 +31,10 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
     "@modelcontextprotocol/sdk": "1.32.3",
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@tensorflow/tfjs-converter": "4.22.0",
+    "@tensorflow/tfjs-core": "4.22.0",
+    "@vladmandic/human": "3.3.6",
     "ajv": "8.20.0",
     "archiver": "^7.0.1",
     "electron-updater": "^6.8.9",
@@ -65,6 +69,7 @@
       "node_modules/**/*",
       "package.json",
       "!**/*.map",
+      "!node_modules/@vladmandic/human/models/{antispoof,centernet,emotion,facemesh,handlandmark-lite,handtrack,iris,liveness}.{json,bin}",
       "!node_modules/**/{test,__tests__,docs,example,examples}/**"
     ],
     "extraResources": [

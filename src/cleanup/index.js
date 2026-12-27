@@ -507,6 +507,7 @@ function forgetEverywhere(rec, id) {
       try { fs.rmSync(path.join(cfg.DATA_DIR || paths.DATA_DIR, 'thumbnails', name), { force: true }); } catch (_) {}
     }
   }
+  try { require('../people').forget(id); } catch (_) {}
   try { require('../imaging').dropThumbnail(id); } catch (_) {}
   try {
     const kind = rec.kind === 'video' ? 'video' : rec.kind === 'document' ? 'document' : (rec.kind === 'voice' || rec.kind === 'audio') ? 'audio' : 'image';

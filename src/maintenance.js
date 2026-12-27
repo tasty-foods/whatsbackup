@@ -24,6 +24,7 @@ function clearGallery({ all = false } = {}) {
     try { fs.copyFileSync(cfg.INDEX_FILE, path.join(cfg.DATA_DIR, 'index.before-reset-' + Date.now() + '.ndjson')); }
     catch (e) { throw new Error('The list of saved files could not be copied before clearing it, so nothing was removed: ' + e.message); }
   }
+  if (all && fs.existsSync(path.join(cfg.DATA_DIR, 'people.sqlite'))) require('./people').clear();
   let deleted = 0;
   for (const r of remove) {
     if (r.kind === 'image' && r.filename && path.basename(r.filename) === r.filename) {

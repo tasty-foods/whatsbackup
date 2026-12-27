@@ -237,4 +237,12 @@ async function similar(bytes, { signal, offset = 0 } = {}) {
   return { items, total: rows.length, checked, skipped, nextOffset: cursor < rows.length ? cursor : null, ms: Date.now() - start };
 }
 
-module.exports = { MAX_UPLOAD_BYTES, canPreview, preview, extract, similar };
+// Background face scans only open a Library original already on this PC.
+async function localPhoto(rec, signal) {
+  if (!visible(rec) || rec.kind !== 'image') throw unavailable();
+  const data = await read(path.join(cfg.IMAGES_DIR, rec.filename), cfg.IMAGES_DIR, 48 * MB, signal);
+  if (!visible(rec) || !raster(data)) throw unavailable();
+  return data;
+}
+
+module.exports = { localPhoto, MAX_UPLOAD_BYTES, canPreview, preview, extract, similar };

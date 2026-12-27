@@ -33,6 +33,18 @@ async function verify(directory = path.resolve(__dirname, '../dist')) {
   for (const file of ['@modelcontextprotocol/sdk/dist/cjs/server/streamableHttp.js', 'ajv/dist/ajv.js']) {
     assert.ok(fs.existsSync(path.join(resources, 'app/node_modules', file)), 'Missing MCP runtime dependency ' + file);
   }
+  const modules = path.join(resources, 'app/node_modules');
+  for (const model of ['blazeface', 'faceres', 'movenet-lightning']) {
+    for (const ext of ['json', 'bin']) {
+      const asset = path.join('@vladmandic/human/models', model + '.' + ext);
+      assert.deepEqual(fs.readFileSync(path.join(modules, asset)), fs.readFileSync(path.join(__dirname, '../node_modules', asset)), 'Missing or changed local photo model ' + asset);
+    }
+  }
+  for (const file of ['@vladmandic/human/dist/human.node.js', '@tensorflow/tfjs-core/package.json',
+    '@tensorflow/tfjs-converter/package.json', '@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm.wasm',
+    '@tensorflow/tfjs-backend-wasm/dist/tfjs-backend-wasm-simd.wasm']) {
+    assert.ok(fs.existsSync(path.join(modules, file)), 'Missing People runtime ' + file);
+  }
   for (const file of tunnel.files) {
     assert.deepEqual(fs.readFileSync(path.join(resources, 'mcp-runtime', file)),
       fs.readFileSync(path.join(tunnel.root, file)), 'Missing or changed tunnel runtime file ' + file);

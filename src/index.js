@@ -93,6 +93,7 @@ const server = app.listen(cfg.PORT, '127.0.0.1', () => {
   }
 
   startClient();
+  try { require('./people').init(); } catch (e) { console.warn('[people] Could not open the local photo index.', e.message); }
   try { require('./maintenance').fixDocNamesOnce(); } catch (e) { console.warn('[files]', e.message); }
 
   // New captures trickle through the labeller when the user asked for that.
@@ -199,7 +200,7 @@ function prepareStop() {
   require('./mcp/engine').stop();
   const loaded = name => { try { return require.cache[require.resolve(name)] ? require(name) : null; } catch (_) { return null; } };
   const parts = [() => require('./content/documents').stopAuto(), () => gmail.shutdown(), () => photosPicker.shutdown(), ...drives.map(drive => () => drive.shutdown())];
-  for (const name of ['./whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer', './ai']) {
+  for (const name of ['./people', './whatsapp', './chatgpt', './gemini', './google-photos', './keyphone-import', './status/renderer', './ai']) {
     const mod = loaded(name);
     if (mod && typeof mod.shutdown === 'function') parts.push(() => mod.shutdown());
   }

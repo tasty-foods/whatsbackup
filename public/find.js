@@ -246,7 +246,7 @@
     if (next.submitted || next.reply?.services?.length) displayDesk(next);
     loadOrigin(next);
     if (!next.failed) setStatus(next.appOnly ? (next.verifying ? 'Checking current connections…' : 'Request complete') : foundText(next));
-    if (next.submitted && (next.total || next.appOnly)) remember(next.query);
+    if (next.submitted && (next.total || next.appOnly) && !next.notices.some(n => n.code === 'people')) remember(next.query);
   }
 
   // full: the AI reads the request and the results too (Enter, the button, speech).

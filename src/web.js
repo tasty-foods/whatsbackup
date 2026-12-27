@@ -1540,6 +1540,11 @@ function createApp() {
       res.status(status).json({error: status < 500 ? error.message : 'Could not finish this check. Please try again.'});
     }
   };
+  for (const action of ['status', 'list', 'start', 'pause', 'edit', 'reject', 'clear']) {
+    app.post('/api/people/' + action, sameOrigin, deskRoute(async (req,res) => {
+      res.json(await require('./people').action(action, req.body || {}));
+    }));
+  }
   app.get('/api/find/connections', deskRoute(async (_req,res,signal) => {
     res.json(await require('./find/connections').status({signal}));
   }));
@@ -1550,6 +1555,7 @@ function createApp() {
   app.post('/api/find/assistant', sameOrigin, deskRoute(async (req,res,signal) => {
     const q = typeof req.body?.q === 'string' ? req.body.q.trim() : '';
     if (!q || q.length > 500) return res.status(400).json({error: 'Enter a request of up to 500 characters.'});
+    if (require('./people').request(q)) return res.json({archiveQuery:q, answer:'', services:[], actions:[], cost:0});
     res.json(await require('./find/assistant').understand(q, {ai:req.body.ai === true, signal, verify: false}));
   }));
   app.post('/api/find/similar', sameOrigin, express.raw({type:'application/octet-stream', limit:'10mb'}), deskRoute(async (req,res,signal) => {

@@ -339,6 +339,20 @@ async function find(raw, { ai: useAi = true, check = true, deep = false, offset 
     say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, origins: state.origins, total: state.total, top: state.top, loose: state.loose, coverage: state.coverage, ms: Date.now() - started });
   };
   if (!query) return finish();
+  // A user-assigned photo name is a strict local filter. A sender with the
+  // same name, or a semantic near-match, cannot identify a face.
+  const people = require('../people').lookup(query);
+  if (people) {
+    const { name, terms, hits } = people;
+    const plan = { ...planner.localPlan('photos', now, {}), kinds: ['image'], person: name,
+      groups: [name, ...terms].map(word => [word.toLowerCase()]), sort: sort === 'oldest' ? 'oldest' : 'newest' };
+    hits.sort((a, b) => plan.sort === 'oldest' ? a.ts - b.ts : b.ts - a.ts);
+    const cap = expand === 'image' ? retrieve.EXPANDED : retrieve.LIMITS.image;
+    show('words', plan, { groups: hits.length ? { image: hits.slice(0, cap) } : {}, counts: { image: hits.length },
+      plan, matcher: retrieve.compile(plan), ranked: hits, images: hits, total: hits.length, loose: false });
+    notice('people', hits.length ? 'Showing photos you named in People on this PC.' : 'No named photos match. Check possible matches or edit a pose in People.');
+    return finish();
+  }
   const ctx = { isChat: retrieve.isChat };
 
   // The words as they stand: on screen before anything is sent anywhere.
