@@ -128,6 +128,28 @@ test('files changed since scanning or while set aside are not deleted as exact d
   assert.equal(fs.existsSync(payload), true); assert.equal(fs.existsSync(f.local(keeper)), true);
 });
 
+test('an unchanged timestamp cannot make a changed file count as the kept duplicate', async t => {
+  const f = fixture(t), keeper = f.add('keeper'), copy = f.add('copy');
+  await f.scan();
+  assert.equal((await f.api.quarantine([copy.id], 'duplicate')).moved, 1);
+  const kept = f.local(keeper), original = fs.statSync(kept), stat = fs.promises.stat;
+  // Simulate two same-size writes inside a single filesystem clock tick.
+  t.mock.method(fs.promises, 'stat', async (file, ...args) => {
+    const info = await stat(file, ...args);
+    if (path.relative(kept, file) === '') {
+      info.mtimeMs = original.mtimeMs;
+      info.ctimeMs = original.ctimeMs;
+    }
+    return info;
+  });
+  fs.writeFileSync(kept, Buffer.alloc(20000, 3));
+  const denied = await f.api.purge([copy.id]);
+  assert.equal(denied.removed, 0);
+  assert.match(denied.failed[0].error, /kept copy/);
+  assert.equal((await f.api.restore([copy.id])).restored, 1);
+  assert.deepEqual(fs.readFileSync(f.local(copy)), Buffer.alloc(20000, 1));
+});
+
 test('the same file in another chat is offered apart, and setting aside the plain duplicates leaves it alone', async t => {
   const f = fixture(t), bytes = Buffer.alloc(20000, 5);
   f.add('a1', 'image', bytes); const a2 = f.add('a2', 'image', bytes); const b = f.add('b', 'image', bytes); b.chat = 'Work';

@@ -87,10 +87,12 @@ async function loadHashes() {
 async function saveHashes() {
   try { await fsp.mkdir(path.dirname(HASH_CACHE), { recursive: true }); const temp = HASH_CACHE + '.tmp'; await fsp.writeFile(temp, JSON.stringify(Object.fromEntries(hashes))); await fsp.rename(temp, HASH_CACHE); } catch (_) {}
 }
-async function hashAt(entry, { signal, force = false, progress } = {}) {
+// Two writes can share a size and timestamp. Only a scan or a repeat
+// check within the same review may reuse a previous reading.
+async function hashAt(entry, { signal, allowCache = false, progress } = {}) {
   signal?.throwIfAborted(); await loadHashes();
   const before = await fsp.stat(entry.file), key = canonical(entry.file), sig = signature(before), hit = hashes.get(key);
-  if (!force && hit?.sig === sig) { if (scan.running) scan.cached++; return hit.hash; }
+  if (allowCache && hit?.sig === sig) { if (scan.running) scan.cached++; return hit.hash; }
   const hash = await lanes[laneIndex++ % lanes.length](entry.file, signal, progress);
   const after = await fsp.stat(entry.file);
   if (signature(after) !== sig) throw new Error('File changed during reading. Retry the scan.');
@@ -207,7 +209,7 @@ function scanExact({ force = false, automatic = false } = {}) {
         while (cursor < candidates.length) {
           signal.throwIfAborted(); const unit = candidates[cursor++];
           try {
-            const hash = await hashAt(unit.files[0], { signal, force, progress: bytes => { scan.bytesRead += bytes; } });
+            const hash = await hashAt(unit.files[0], { signal, allowCache: !force, progress: bytes => { scan.bytesRead += bytes; } });
             const bucket = results.get(hash) || []; bucket.push(unit); results.set(hash, bucket);
           } catch (error) { if (signal.aborted) throw error; scan.failed++; scan.issues.push({ name: unit.records[0].filename, error: error.message }); }
           scan.processed++;
@@ -379,7 +381,7 @@ async function verifyUnit(unit, key, hash, verified) {
   for (const entry of files) {
     const old = unit.files.find(f => canonical(f.file) === canonical(entry.file));
     if (!old || signature(entry.stat) !== signature(old.stat) || entry.stat.ino !== old.stat.ino || entry.stat.dev !== old.stat.dev ||
-        await hashAt(entry, { force: !verified.has(unit) }) !== hash) throw Error('A copy changed since the scan.');
+        await hashAt(entry, { allowCache: verified.has(unit) }) !== hash) throw Error('A copy changed since the scan.');
     if (cfg.CLOUD_ROOT && inside(cfg.CLOUD_ROOT, entry.file) &&
         require('../cloud-catalog').shared(path.relative(cfg.CLOUD_ROOT, entry.file), rec.id)) throw Error('A cloud copy is shared.');
   }
@@ -521,7 +523,7 @@ async function moveFile(from, to, expectedHash) {
   }
   // Recheck the destination even for a same-drive link: the source may have
   // changed between the initial scan and the actual move.
-  try { if (expectedHash && await hashAt({ file: to }, { force: true }) !== expectedHash) throw new Error('The copied file changed or could not be verified.'); }
+  try { if (expectedHash && await hashAt({ file: to }) !== expectedHash) throw new Error('The copied file changed or could not be verified.'); }
   catch (failure) { await fsp.unlink(to).catch(() => {}); throw failure; }
   try { await fsp.unlink(from); }
   catch (error) { await fsp.unlink(to).catch(() => {}); throw error; }
@@ -530,8 +532,8 @@ async function moveFile(from, to, expectedHash) {
 async function activeCopy(hash, excluded = new Set(), expectedSize) {
   const group = scannedGroups.find(group => group.hash === hash), hidden = store.hiddenIds();
   const size = expectedSize ?? group?.units[0]?.size;
-  // After a restart, the durable per-path hash cache can verify the keeper
-  // without trusting a stale in-memory group or requiring another full scan.
+  // After a restart we can still find candidates by size. Read the actual
+  // file before counting it as a copy that will remain in the archive.
   const candidates = [...new Map([...(group?.units.flatMap(unit => unit.records) || []), ...visible().filter(rec => size == null || !rec.size || rec.size === size)].map(rec => [rec.id, rec])).values()];
   const checked = new Set();
   for (const rec of candidates) {
@@ -629,7 +631,7 @@ async function quarantine(ids, reason, pairs = null) {
         const token = crypto.createHash('sha256').update(id).digest('hex').slice(0, 16) + '-' + crypto.randomBytes(5).toString('hex');
         const planned = [];
         for (let index = 0; index < files.length; index++) {
-          const hash = await hashAt(files[index]);
+          const hash = await hashAt(files[index], { allowCache: !!pair });
           if (group && hash !== group.hash) throw new Error('A copy changed since the scan. Rescan before setting it aside.');
           planned.push({ from: files[index].file, storedName: token + (index ? '-copy' + index : '') + '__' + rec.filename, bytes: files[index].stat.size, hash });
         }
@@ -735,7 +737,7 @@ async function stillThere(file, aside) {
     if (aside && await formerStorage(file.from)) return false;
     throw new Error('The folder this file came from cannot be reached right now, so nothing was deleted. Reconnect the drive and try again.');
   }
-  return info.isFile() && (!file.hash || await hashAt({ file: file.from }, { force: true }) === file.hash);
+  return info.isFile() && (!file.hash || await hashAt({ file: file.from }) === file.hash);
 }
 async function purge(ids) {
   if (mutationBusy || scan.running) return { ok: false, removed: 0, failed: [], error: 'Finish the current duplicate scan/cleanup action first.' };
@@ -752,7 +754,7 @@ async function purge(ids) {
           const location = payloadPath(file.storedName); let info;
           try { info = await fsp.lstat(location); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
           if (!info.isFile() || info.isSymbolicLink()) throw new Error('A set-aside payload is not an ordinary file. Restore/review it before deleting.');
-          if (file.hash && await hashAt({ file: location }, { force: true }) !== file.hash) throw new Error('A set-aside file changed. Restore/review it instead of deleting it.');
+          if (file.hash && await hashAt({ file: location }) !== file.hash) throw new Error('A set-aside file changed. Restore/review it instead of deleting it.');
           aside.add(file);
         }
         for (const file of files) if (await stillThere(file, aside.has(file))) throw new Error('This file is still in its original folder. Restore this item and set it aside again.');
