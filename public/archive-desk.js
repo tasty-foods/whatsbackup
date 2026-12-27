@@ -32,6 +32,7 @@ window.ArchiveDesk = (() => {
     local:'<path d="M3 13 6 5h12l3 8"/><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M6 16h.1M9 16h.1"/>',
     backup:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2"/>',
     photo:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.6"/><path d="m4 17 4-4 4 4 5-6 4 4"/>',
+    video:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/>',
     open:'<path d="M13 4h7v7m0-7L9 15m1-10H5v14h14v-5"/>',
     chat:'<path d="M5 18a9 8 0 1 1 5 2l-7 1zM8 10h8m-8 4h5"/>',
     voice:'<path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>',
@@ -58,6 +59,10 @@ window.ArchiveDesk = (() => {
     return mins < 1 ? 'Just now' : mins<60 ? mins+' min ago' : mins<1440 ? Math.floor(mins/60)+' h ago' : date(ts);
   };
   function identity(s) {
+    if (s.conversations && s.conversations.messages !== messageCount) {
+      messageCount = s.conversations.messages;
+      pictures();
+    }
     const name=s.me || 'My archive';
     if (identityName !== name) {
       identityName=name;
@@ -155,14 +160,29 @@ window.ArchiveDesk = (() => {
     return (activityChart() || '<div class="desk-route" aria-hidden="true">'+icon('local')+'<i></i>'+icon('backup')+'<i></i>'+icon('pcloud')+'</div>')+'<p>'+esc(text)+'</p>'+(b.total && (b.running || done || b.failed) ? bar(done,b.running?b.total:done+b.failed):'')
       +'<small>'+esc(b.running?'Copying media…':b.lastSweepAt?'Media check · '+time(b.lastSweepAt):'Archive backup · '+ago(facts.lastBackupAt))+'</small>';
   }
+  const shortcuts = [['image','photo','Photos'],['video','video','Videos'],['document','layers','Documents'],['voice','voice','Voice notes'],['audio','voice','Audio']];
+  let messageCount, lastItems;
   function pictures(force=false) {
     const strip = $('desk-strip');
     if (intro.hidden || !strip) return;
-    const rows=[];
-    for (const r of allItems) {
-      if (!r.purged && !DashPure.isKeyphonePreview(r)) rows.push(r);
-      if (rows.length===5) break;
+    // File and message counts arrive separately. Only offer a destination
+    // when its contents are available, including after the first import.
+    let rows = recent;
+    if (lastItems !== allItems) {
+      lastItems = allItems;
+      rows = [];
+      const kinds = new Set();
+      for (const r of allItems) {
+        if (r.purged || DashPure.isKeyphonePreview(r)) continue;
+        kinds.add(r.kind);
+        if (rows.length < 5) rows.push(r);
+      }
+      for (const button of intro.querySelectorAll('[data-browse]')) {
+        button.hidden = !kinds.has(button.dataset.browse);
+      }
     }
+    $('desk-empty').hidden = !listLoaded || rows.length > 0 || messageCount !== 0;
+    intro.querySelector('[data-desk="conversations"]').hidden = !!rows.length || !messageCount;
     if (!force && rows.length===recent.length && rows.every((r,i)=>recent[i]===r)) return;
     recent=rows;
     strip.innerHTML=rows.map((r,i)=>{
@@ -174,8 +194,6 @@ window.ArchiveDesk = (() => {
     }).join('');
     strip.querySelectorAll('[data-recent]').forEach(button=>window.FileActions.enableDrag(button, rows[button.dataset.recent]));
     strip.closest('section').hidden=!rows.length;
-    const empty=$('desk-empty');
-    if (empty) empty.hidden=rows.length>0;
   }
   intro.addEventListener('error',e=>{ if (e.target.matches('#desk-strip img')) e.target.remove(); },true);
   intro.addEventListener('click',e=>{
@@ -189,10 +207,9 @@ window.ArchiveDesk = (() => {
   function start(info) {
     reset();
     intro.hidden=false;
-    const empty=info?.counts && Object.keys(info.counts).length && !Object.values(info.counts).some(Boolean);
-    const browse=[['image','photo','Photos'],['document','layers','Documents'],['voice','voice','Voice notes']];
-    intro.innerHTML=(empty?'<div id="desk-empty">'+icon('layers')+'<h3>Add your first messages or files</h3>'+btn('sources','Choose a source','go')+'</div>':'')
-      +'<div class="browse-types">'+browse.map(([kind,key,label])=>'<button type="button" data-browse="'+kind+'">'+icon(key)+label+'</button>').join('')+'</div>'
+    messageCount = lastStateSeen?.conversations?.messages ?? info?.counts?.messages;
+    intro.innerHTML='<div id="desk-empty" hidden>'+icon('layers')+'<h3>Add your first messages or files</h3>'+btn('sources','Choose a source','go')+'</div>'
+      +'<div class="browse-types">'+shortcuts.map(([kind,key,label])=>'<button type="button" data-browse="'+kind+'">'+icon(key)+label+'</button>').join('')+btn('conversations','Open conversations','chat')+'</div>'
       +'<section class="desk-recent"><header><h3>Recently saved</h3>'+btn('library','Open Library','go')+'</header><div id="desk-strip"></div></section>';
     pictures(true);
   }
@@ -204,6 +221,7 @@ window.ArchiveDesk = (() => {
   function reset() {
     clearImage();
     intro.hidden=true;
+    lastItems=null;
     result.onclick=null;
     result.replaceChildren();
     actions=[];

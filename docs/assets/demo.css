@@ -350,7 +350,7 @@ html{scroll-behavior:smooth;scroll-padding-top:22px;scrollbar-color:#476456 var(
 .workspace{scrollbar-gutter:stable both-edges;padding:20px 30px 32px}
 .sample-state,.app-bar-controls button,.space-head p,.filters button,.result-actions button,.file-copy strong,.bubble,.preview-meta p,.row-copy p,.row button,.backup-log{font-size:13px}
 .search-view{max-width:930px}
-.search-stage{position:relative;display:grid;align-items:center;isolation:isolate;min-height:clamp(180px,24vh,250px);padding:0 10px}
+.search-stage{position:relative;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;isolation:isolate;min-height:clamp(180px,24vh,250px);padding:0 10px}
 #desk-orbit{width:clamp(210px,29vh,308px);height:auto;aspect-ratio:1;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:-1;pointer-events:none}
 .search-stage h2{position:absolute;bottom:calc(50% + 26px);left:50%;transform:translateX(-50%);margin:0;padding:7px 24px 4px;background:var(--accent);border-radius:14px 14px 0 0;color:var(--on-accent);font-size:13px;line-height:1.4;font-weight:680;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
 .search-box{width:min(830px,100%);margin:auto;border:2px solid var(--accent);box-shadow:0 5px 24px rgba(var(--phosphor),.11);min-height:60px}

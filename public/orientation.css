@@ -32,20 +32,21 @@
 #workspace-date {display:none}
 
 /* The search itself is the focal point. Give results the space back after typing. */
-#view-search .desk-portal {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;--orb:clamp(230px,34vh,340px);min-height:calc(var(--orb) * .86);padding:52px 0 30px}
+#view-search .desk-portal {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;--orb:clamp(170px,28vh,280px);min-height:var(--orb);padding:30px 0}
+#desk-orbit {opacity:.7}
 .desk-portal .desk-core {width:min(840px,calc(100% - 36px))}
-.desk-portal .desk-core::before,.desk-portal .desk-core::after {content:none}
 #find-form,#find-form:focus-within {min-height:66px;box-shadow:0 5px 26px rgba(var(--phosphor),.12)}
 #find-form:focus-within {outline:2px solid var(--accent);outline-offset:3px}
 #find-form .find-go {font-size:15px}
 #find-form .find-go svg {display:none}
-.search-options {display:flex;justify-content:center;align-items:center;gap:18px;font-size:13px;color:var(--text-dim)}
+.search-options {display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 16px;font-size:13px;color:var(--text-dim)}
 .search-options .desk-ai-settings {font:inherit;min-height:30px;color:var(--accent);margin:0}
 .search-options .find-ai {margin:0;font-size:inherit}
-#view-search .find-under {position:static;margin:6px 0;justify-content:center}
-#view-search .find-status {margin:0;text-align:center}
+#view-search .find-status {margin:0;text-align:center;overflow-wrap:anywhere}
+#view-search .find-status:empty {position:absolute}
 #view-search:has(#find-out:not(.hidden)) .desk-portal {min-height:0;padding:20px 0 7px}
-#view-search:has(#find-out:not(.hidden)) :is(#desk-orbit,#sv-title) {display:none}
+#view-search:has(#find-out:not(.hidden)) #desk-orbit {display:none}
+#view-search .find-tabs {margin-top:10px}
 .find-empty .btn {margin-top:14px}
 #desk-intro:not([hidden]),#find-start {max-width:960px;margin:16px auto 0}
 .browse-types {display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
@@ -57,7 +58,6 @@
 #desk-empty .btn,.desk-recent header .btn {display:flex;align-items:center;gap:8px}
 #desk-empty .btn {padding:10px 14px;color:var(--on-accent);background:var(--accent)}
 #desk-empty .btn svg {width:16px;height:16px;color:inherit}
-#desk-empty:not([hidden])~.browse-types {display:none}
 .desk-recent {margin-top:clamp(22px,4vh,44px)}
 .desk-recent header {display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
 #desk-strip {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}

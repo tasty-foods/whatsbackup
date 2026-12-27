@@ -18,8 +18,7 @@
   const startEl = el('find-start'), outEl = el('find-out'), understoodEl = el('find-understood'), noticesEl = el('find-notices');
   const answerEl = el('find-answer'), tabsEl = el('find-tabs'), resultsEl = el('find-results');
   const listenEl = el('find-listen'), levelEl = el('find-level'), listenText = el('find-listen-text');
-  // The best matches and the groups are drawn apart: what the AI adds later
-  // changes the first and leaves every picture in the second where it is.
+  // In All, each hit appears in either the ranked list or its category.
   const bestEl = document.createElement('div'), groupsEl = document.createElement('div');
   resultsEl.append(bestEl, groupsEl);
 
@@ -84,8 +83,7 @@
   let order = '';                                    // an order picked on screen; '' is the order asked for
   let seq = 0, live = null, typing = 0;
   const items = new Map();                           // key -> everything on screen that can be opened
-  // One file can appear in Top results and again in Photos. Track the file,
-  // independent of both its result buttons and the Library's own selection.
+  // Keep the selection when switching between All and a category.
   const selected = new Map();
   let selectionQuery = null;
   const selection = el('find-selection'), copy = el('find-copy');
@@ -127,9 +125,7 @@
   });
 
   const aiReady = () => !!(info && info.ai && info.ai.on);
-  // Until the app has said otherwise the AI is taken to be there: the app
-  // decides in any case, and says so when it searched the words alone.
-  const aiWanted = () => prefs.ai && (!info || aiReady());
+  const aiWanted = () => prefs.ai && aiReady();
   function setStatus(text, bad) { statusEl.textContent = text || ''; statusEl.classList.toggle('is-bad', !!bad); }
   const busy = (on) => form.classList.toggle('is-busy', !!on);
   const desk=window.ArchiveDesk;
@@ -194,13 +190,12 @@
 
   /* ---------- searching ---------- */
   function foundText(s) {
-    if (!s.total) return s.full && !s.done ? 'Looking…' : 'Nothing found';
+    if (!s.total) return s.full && !s.done ? 'Looking…' : '';
     let text = num(s.total) + (s.total === 1 ? ' result' : ' results');
     if (s.submitted && s.done) {
-      if (s.ms) text += ' in ' + (s.ms < 1000 ? Math.round(s.ms)+' ms' : (s.ms / 1000).toFixed(1)+' s');
       if (s.cost > 0) text += ' · AI cost ' + money(s.cost);
       if (s.verifying) text += ' · checking connections';
-    } else if (!s.full && aiWanted()) text += ' · press Enter to ask the AI';
+    } else if (!s.full && aiWanted()) text += ' · Enter to ask AI';
     return text;
   }
 
@@ -210,9 +205,10 @@
       // request and found nothing to add): only the words about them are drawn
       // again. Compared before anything is copied: a later step of one search
       // arrives in the object that is already on screen.
-      const shape = shapeOf({ groups: event.groups || {}, total: event.total || 0 });
+      const shape = shapeOf(event);
       const first = state !== next;
-      const same = !!state && !event.plan?.visual && state.query === next.query && state.shape === shape && !outEl.classList.contains('hidden');
+      const same = !!state && state.query === next.query && state.shape === shape &&
+        !state.plan?.visual && !event.plan?.visual && !state.checked && !next.checked && !outEl.classList.contains('hidden');
       if (same) { next.expanded = state.expanded; next.picked = state.picked; } else next.picked = {};
       Object.assign(next, { shape, coverage:event.coverage, stage: event.stage, plan: event.plan, groups: event.groups || {}, counts: event.counts || {}, origins: event.origins || null, total: event.total || 0, top: event.top || [], loose: !!event.loose });
       state = next;
@@ -229,9 +225,9 @@
       if (state === next) renderNotices();
     } else if (event.type === 'checked') {
       Object.assign(next, { best: Array.isArray(event.best) ? event.best : [], answer: String(event.answer || ''), sources: Array.isArray(event.sources) ? event.sources : [], read: event.read || 0, checked: true });
-      if (state === next) { renderAnswer(); renderBest(); }
+      if (state === next) render();
     } else if (event.type === 'done') {
-      Object.assign(next, { ms: Math.max(1,Math.round(performance.now()-next.began)), cost: (event.cost || 0)+(next.reply?.cost||0), ai: event.ai || null });
+      Object.assign(next, { cost: (event.cost || 0)+(next.reply?.cost||0), ai: event.ai || null });
       finished(next);
     } else if (event.type === 'error') {
       next.failed = true;
@@ -241,7 +237,12 @@
   function finished(next) {
     if (next.done) return;
     next.done = true;
-    if (state !== next) { state = next; render(); } else { renderAnswer(); renderBest(); if (!next.total) renderGroups(); }
+    if (state !== next) { state = next; render(); }
+    else {
+      renderAnswer();
+      if (next.checked && !next.best.length) renderBest();
+      if (!next.total) renderGroups();
+    }
     if (next.submitted || next.reply?.services?.length) displayDesk(next);
     loadOrigin(next);
     if (!next.failed) setStatus(next.appOnly ? (next.verifying ? 'Checking current connections…' : 'Request complete') : foundText(next));
@@ -261,7 +262,7 @@
     if (!query) { boxChanged(); state = null; tab = 'all'; origin = ''; busy(false); setStatus(''); showStart(); return; }
     const useAi = full && aiWanted();
     const stop = live = new AbortController();
-    const next = { query, began:performance.now(), submitted:full, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, picked: {}, origins: null, cost: 0, ms: 0, ai: null, done: false, failed: false };
+    const next = { query, submitted:full, full: useAi, shape: '', stage: 'none', plan: null, groups: {}, counts: {}, total: 0, top: [], loose: false, best: null, answer: '', sources: [], read: 0, checked: false, notices: [], expanded: {}, picked: {}, origins: null, cost: 0, ai: null, done: false, failed: false };
     const before = keep && state && state.query === query ? state : null;
     if (before) Object.assign(next, { best: before.best, answer: before.answer, sources: before.sources, read: before.read, checked: before.checked });
     busy(true);
@@ -493,7 +494,11 @@
     if (p.sort === 'newest' || p.sort === 'oldest') tags.push(tag(p.sort === 'newest' ? 'Newest first' : 'Oldest first'));
     if (p.docType) tags.push(tag(String(p.docType).replace(/_/g, ' '), 'is-word'));
     for (const text of p.exact || []) tags.push(tag('“' + text + '”', 'is-word'));
-    for (const word of p.concepts || []) tags.push(tag(word, 'is-word'));
+    // Only show concepts if the AI added something beyond the words in the box.
+    if (p.ai) {
+      const query = state.query.toLowerCase();
+      for (const word of p.concepts || []) if (!query.includes(word.toLowerCase())) tags.push(tag(word, 'is-word'));
+    }
     for (const word of p.exclude || []) tags.push(tag('Not ' + word, 'is-not'));
     understoodEl.innerHTML = tags.length ? '<span class="find-label">' + (p.ai ? 'Understood' : 'Looking for') + '</span>' + tags.join('') : '';
   }
@@ -501,7 +506,7 @@
     const s = state;
     if (!s) { noticesEl.replaceChildren(); return; }
     const notes = s.notices.map((n) => '<p class="find-note">' + esc(n.text) + (/^ai-(off|none)$/.test(n.code) ? ' <button class="find-link" type="button" data-act="settings">Open AI settings</button>' : '') + '</p>');
-    if (s.loose && s.total) notes.push('<p class="find-note is-plain">' + (s.partialOnly ? 'Nothing has all of your words. These have some of them.' : 'Few things have all of your words, so results with only some of them are shown too. They are marked Partial.') + '</p>');
+    if (s.loose && s.total) notes.push('<p class="find-note is-plain">' + (s.partialOnly ? 'No exact matches. These results contain some of your words.' : 'Partial matches contain some of your words.') + '</p>');
     noticesEl.innerHTML = notes.join('');
   }
   function renderAnswer() {
@@ -536,7 +541,7 @@
       + (s.origins && s.counts.image && (everything() || tab === 'image') ? originsHtml(s, tab === 'image' ? origin : '') : '');
   }
 
-  function bestHtml(s) {
+  function bestHtml(s, featured) {
     const reasons = new Map();
     let keys, heading;
     if (s.checked && s.best) {
@@ -552,6 +557,7 @@
     }
     const list = keys.map((key) => items.get(key)).filter(Boolean);
     if (!list.length) return '';
+    for (const it of list) featured.add(it.key);
     return '<section class="find-group find-best"><header><h3>' + heading + '</h3></header><div class="find-rows">' + list.map((it) => rowHtml(it, reasons.get(it.key))).join('') + '</div></section>';
   }
   // One click from everything to only real photos, or only what AI made.
@@ -566,11 +572,14 @@
     const pick = whole && t.type === 'image' && s.origins ? origin : '';
     const about = pick === 'real' || pick === 'ai' ? '<p class="find-small find-about">AI images are the ones ChatGPT or Gemini made, copies of those, and files an AI maker named. An AI picture someone else sent you can still be under Real photos.</p>' : '';
     const loaded = (whole && s.expanded[t.type]) || s.groups[t.type] || [];
-    const all = pick ? s.picked[pick] || loaded.filter((it) => it.origin === pick) : loaded;
-    const total = (pick ? s.origins[pick] : s.counts[t.type]) || 0;
+    const remaining = !whole && s.featured?.size ? loaded.filter(it => !s.featured.has(it.key)) : loaded;
+    const all = pick ? s.picked[pick] || loaded.filter((it) => it.origin === pick) : remaining;
+    const featured = loaded.length - remaining.length;
+    const total = (pick ? s.origins[pick] : s.counts[t.type]) - featured;
+    if (!total && featured) return '';
     const list = whole ? all : all.slice(0, t.preview);
     const body = t.tiles ? '<div class="find-grid">' + list.map(tileHtml).join('') + '</div>' : '<div class="find-rows">' + list.map((it) => rowHtml(it)).join('') + '</div>';
-    const more = !whole && total > list.length ? '<button class="find-link" type="button" data-tab="' + t.type + '">Show all ' + num(total) + '</button>' : '';
+    const more = !whole && total > list.length ? '<button class="find-link" type="button" data-tab="' + t.type + '">Show all ' + num(s.counts[t.type]) + '</button>' : '';
     let foot = '';
     if (pick && total > all.length && !s.picked[pick]) {
       foot = s.pickFailed === pick ? '<button class="btn small" type="button" data-origin="' + pick + '">Show all ' + num(total) + '</button>' : '<p class="find-small">Loading the rest…</p>';
@@ -579,7 +588,8 @@
         ? '<p class="find-small">Showing the first ' + num(all.length) + ' of ' + num(total) + '. Add a word, a name or a date to narrow it down.</p>'
         : '<button class="btn small" type="button" data-expand="' + t.type + '">Show all ' + num(total) + '</button>';
     }
-    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(t.name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + about + (list.length || !pick ? body : s.picking === pick || !s.done ? '' : '<p class="find-note is-plain">None of these pictures.</p>') + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
+    const name = featured ? 'More ' + t.name.toLowerCase() : t.name;
+    return '<section class="find-group" data-group="' + t.type + '"><header><h3>' + esc(name) + '<i>' + num(total) + '</i></h3>' + more + '</header>' + about + (list.length || !pick ? body : s.picking === pick || !s.done ? '' : '<p class="find-note is-plain">None of these pictures.</p>') + (foot ? '<footer>' + foot + '</footer>' : '') + '</section>';
   }
   function unreadText() {
     const u = (info && info.unread) || {};
@@ -594,19 +604,18 @@
     // The status line above says what went wrong.
     if (s.failed) return '<div class="find-empty"><h3>The search did not finish</h3><p>Your files and messages are not affected.</p><button type="button" class="btn" data-search-again>Try again</button></div>';
     if (s.full && !s.done) return '<div class="find-empty"><h3>Nothing with these exact words</h3><p>The AI is reading your request to look further.</p></div>';
-    const tips = [];
-    if (!s.full && aiWanted()) tips.push('Press Enter to ask your AI provider.');
     const p = s.plan;
-    if (p && (p.from || p.to || (p.kinds || []).length || p.person || p.dir || p.docType)) tips.push('Try it without the date, the name or the kind of file.');
-    const unread = unreadText();
-    if (unread.n) tips.push(unread.text + (unread.n === 1 ? ' has' : ' have') + ' not been read by the AI yet, so only the name, caption and chat can be searched there.');
-    if (!tips.length) tips.push('Try a name or a few words from the message.');
-    return '<div class="find-empty"><h3>Nothing found for “<bdi>' + esc(s.query) + '</bdi>”</h3>' + tips.map((t) => '<p>' + esc(t) + '</p>').join('') + '<button type="button" class="btn" data-clear-query>Clear search</button></div>';
+    const filtered = p && (p.from || p.to || p.kinds?.length || p.person || p.dir || p.docType);
+    const tip = filtered ? 'Try removing the date, name or file type.'
+      : !s.full && aiWanted() ? 'Try fewer words or press Enter to ask AI.'
+      : 'Try a name or a few words from the message.';
+    return '<div class="find-empty"><div role="status"><h3>Nothing found</h3><p>' + tip + '</p></div><button type="button" class="btn" data-clear-query>Clear search</button></div>';
   }
   const everything = () => tab === 'all' || !TYPE.has(tab);
   function renderBest() {
     const s = state;
-    bestEl.innerHTML = s && !s.similar && !(s.submitted && s.plan?.visual) && s.total && everything() ? bestHtml(s) : '';
+    if (s) s.featured = new Set();
+    bestEl.innerHTML = s && !s.similar && !(s.submitted && s.plan?.visual) && s.total && everything() ? bestHtml(s, s.featured) : '';
   }
   function renderGroups() {
     const s = state;
@@ -636,7 +645,7 @@
     }
   }
   // What was found and in what order, to tell a new answer from the same one again.
-  const shapeOf = (s) => TYPES.map((t) => (s.groups[t.type] || []).map((it) => it.key + '|' + (it.snippet || '') + (it.partial ? '~' : '')).join(',')).join(';') + '#' + s.total;
+  const shapeOf = (s) => TYPES.map((t) => (s.groups?.[t.type] || []).map((it) => it.key + '|' + (it.snippet || '') + (it.partial ? '~' : '')).join(',')).join(';') + '#' + s.total + '#' + JSON.stringify(s.top || []);
   function render() {
     const s = state;
     if (!s) { showStart(); return; }
@@ -704,16 +713,15 @@
     startEl.innerHTML = parts.length ? '<details'+(expanded?' open':'')+'><summary>Search tips &amp; history</summary>'+parts.join('')+'</details>' : '';
   }
   function syncAi() {
-    // Until the app has answered, the box shows what was chosen last time.
-    const ready = info ? aiReady() : true;
-    el('find-go').querySelector('span').textContent=ready && prefs.ai ? 'Ask AI' : 'Search';
+    const ready = aiReady();
+    el('find-go').querySelector('span').textContent = aiWanted() ? 'Ask AI' : 'Search';
+    aiWrap.hidden = !ready;
+    el('find-ai-settings').textContent = info?.ai?.why === 'budget' ? 'AI budget reached · Settings'
+      : info?.ai?.why === 'off' ? 'Set up AI' : 'AI settings';
+    mic.classList.toggle('hidden', !(canRecord && ready && info.voice));
     aiText.title='When enabled, your AI provider can receive your request, result excerpts and resized picture previews if photo analysis is on.';
     aiBox.disabled = !ready;
     aiBox.checked = ready && prefs.ai;
-    aiWrap.classList.toggle('is-off', !ready);
-    aiText.textContent = ready ? 'Use AI'
-      : info && info.ai.why === 'budget' ? 'Budget reached'
-        : 'AI is off';
   }
   function loadInfo(force) {
     if (infoLoading) return infoLoading;
@@ -1005,7 +1013,7 @@
       if (hearing) { event.preventDefault(); stopHearing(false); return; }
       if (box.value || state?.similar || box.placeholder.startsWith('Looking for pictures')) { event.preventDefault(); box.value = ''; boxChanged(); search(''); }
     } else if (event.key === 'ArrowDown') {
-      const first = outEl.classList.contains('hidden') ? view.querySelector('#desk-empty:not([hidden]) button, .browse-types button') : (answerEl.querySelector('[data-key]') || resultsEl.querySelector('[data-key]:not([disabled])'));
+      const first = outEl.classList.contains('hidden') ? view.querySelector('#desk-empty:not([hidden]) button, .browse-types button:not([hidden]), #desk-strip button') : (answerEl.querySelector('[data-key]') || resultsEl.querySelector('[data-key]:not([disabled])'));
       if (first) { event.preventDefault(); first.focus(); }
     }
   });
@@ -1014,10 +1022,10 @@
     prefs.ai = aiBox.checked;
     savePrefs();
     syncAi();
-    if (state && !state.similar && state.query) search(state.query, { full: true });
+    // Changing the preference alone must never submit words to a provider.
+    if (state && !state.similar && state.query) search(box.value);
   });
   if (canRecord) {
-    mic.classList.remove('hidden');
     mic.addEventListener('click', () => { hear(); });
     el('find-listen-stop').addEventListener('click', () => stopHearing(true));
     el('find-listen-cancel').addEventListener('click', () => stopHearing(false));

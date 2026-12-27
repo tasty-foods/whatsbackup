@@ -160,6 +160,22 @@ test('the buttons stand above the photos, say how many there are and which is ch
   tabs.tab = 'all'; tabs.state.origins = null; tabs.renderTabs(); assert.doesNotMatch(bar.innerHTML, /data-origin/);
 });
 
+test('All skips photos already shown at the top while Photos keeps the full set', () => {
+  const c = screen(), s = found();
+  for (const photo of s.groups.image) photo.key = 'image:' + photo.id;
+  s.featured = new Set(['image:a', 'message:b']);
+  const rest = c.groupHtml(s, PHOTOS, false);
+  assert.match(rest, /More photos<i>4</);
+  assert.match(rest, /Show all 5/);
+  assert.match(rest, /find-grid">\[b\]\[c\]<\/div>/);
+  assert.match(c.groupHtml(s, PHOTOS, true), /\[a\]\[b\]\[c\]/);
+  c.origin = 'ai';
+  assert.match(c.groupHtml(s, PHOTOS, true), /\[a\]\[c\]/);
+  s.counts.image = 3;
+  s.featured = new Set(s.groups.image.map(it => it.key));
+  assert.equal(c.groupHtml(s, PHOTOS, false), '', 'no empty section below the top results');
+});
+
 test('the rest is fetched once, only when it is missing, and a failure can be tried again', async () => {
   const c = screen(), s = c.state = found();
   c.origin = 'ai';

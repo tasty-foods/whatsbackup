@@ -387,6 +387,7 @@ window.Connections = (() => {
     ['Phone', 'kp-sec'], ['Cloud folder', 'cloud-sec'],
   ]);
   function jumpTo(name) {
+    if (name === 'Cloud folder') $('settab-storage').click();
     const target = $(sections.get(name))?.closest('.sec');
     if (!target) return;
     // Home and the shortcut bar both lead to the same section. Give the

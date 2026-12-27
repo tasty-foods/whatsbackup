@@ -19,8 +19,6 @@ window.ContentSearch = (() => {
   panel.querySelector('[data-settings-tab]').onclick = () => openSettingsTab('ai');
   const localButton = document.createElement('button'); localButton.className = 'btn'; localButton.textContent = 'Read document text locally'; localButton.title = 'No AI account or budget needed. Scanned pages can be added with AI later.'; $('content-index-run').after(localButton);
   localButton.onclick = async () => { try { const result = await request('/api/content/read-documents', {}); if (!result.ok) Workspace.toast(result.message); else lastRunning = true; refresh(); } catch (e) { Workspace.toast(e.message); } };
-  $('search').placeholder = 'Search files, chats or words inside…';
-  $('search').setAttribute('aria-label', 'Search names and contents of saved files');
   const request = (url, body) => requestJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   async function query(value, understand = false) {
     const ticket = ++sequence;

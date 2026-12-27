@@ -153,7 +153,9 @@ const KeyphonePhotos = (() => {
     const usb = state.usbStatus || {};
     byId('main').hidden = false;
     notify(byId('title'), state.deviceName || 'Your phone');
-    notify(byId('device'), state.paired ? 'Paired via Bluetooth' : 'Pair in Windows, then choose Connect phone.');
+    notify(byId('device'), state.paired ? 'Paired via Bluetooth' : 'For SMS and Bluetooth files, pair in Windows and choose Connect phone.');
+    action('sync').closest('.kp-line').hidden = !state.paired && !state.working && !state.failed && !state.messages;
+    action('receive').closest('.kp-line').hidden = !state.paired && !state.receiving && !state.transfer;
     notify(byId('contact-count'), !window.desktop.contactBooks && state.contacts ? count(state.contacts) : '');
     action('enroll').hidden = state.paired;
     for (const name of toggle) {
@@ -351,6 +353,7 @@ const KeyphonePhotos = (() => {
   byId('messages').onclick = () => Convo.showSms();
   document.addEventListener('keydown', event => {
     if (!active || page === 'overview' || event.key !== 'Escape' || document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden)')) return;
+    if (event.target.matches?.('input[type="search"]') && event.target.value) return;
     event.preventDefault();
     changePage('overview', true);
   });

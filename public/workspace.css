@@ -55,6 +55,7 @@ svg { width:19px; height:19px; flex:none; }
 .release-history { padding:0 var(--ui-space) 36px; max-width:890px; }
 .release-history article { display:grid; grid-template-columns:7.5rem minmax(0,1fr); align-items:baseline; gap:20px; padding:22px 0; border-bottom:1px solid var(--line); }
 .release-history .release-version { margin:0; font-size:13px; font-weight:600; color:var(--accent); }
+.release-history summary { cursor:pointer; color:var(--accent); padding:16px 0; }
 .release-history h2 { margin:0 0 6px; font-size:18px; font-weight:600; line-height:1.35; }
 .release-history p,.release-history ul { margin:0; color:var(--text-dim); }
 .release-history ul { padding-left:18px; }
@@ -531,7 +532,6 @@ html select { cursor:pointer; padding-right:6px; }
 .chatlist-head input { border-radius:var(--r-control); background:var(--panel); }
 html .chain-key-row input { border-color:var(--warn); }
 html .file-location-row input { font-size:12px; }
-.sv-ask-row input { background:var(--panel); }
 .workspace-search #search { min-height:0; padding:0; border:0; box-shadow:none; background:none; }
 .workspace-search #search:focus,.workspace-search #search:focus-visible { outline:0; box-shadow:none; }
 
@@ -547,8 +547,8 @@ html .file-location-row input { font-size:12px; }
 .tag,.pill { border-radius:var(--r-control); }
 
 /* Cards share one corner, one border and one quiet shadow. */
-.tile,.source-card,.next-step,.ov-backup,.ov-card,.ov-stats,.st-card,.cl-group,.tp-card,.fn-set,.fn-mark,.ov-ask,.archive-tool-card,.filterbar,.probe,.payload,.cl-item,.ai-model-picker { border-radius:var(--r-card); }
-.source-card,.next-step,.ov-backup,.ov-card,.st-card,.cl-group,.tp-card,.fn-set,.ov-ask,.archive-tool-card,.link-card { box-shadow:var(--elev-card); }
+.tile,.source-card,.next-step,.ov-backup,.ov-card,.ov-stats,.st-card,.cl-group,.tp-card,.fn-set,.fn-mark,.archive-tool-card,.filterbar,.probe,.payload,.cl-item,.ai-model-picker { border-radius:var(--r-card); }
+.source-card,.next-step,.ov-backup,.ov-card,.st-card,.cl-group,.tp-card,.fn-set,.archive-tool-card,.link-card { box-shadow:var(--elev-card); }
 .ov-card:hover,.tp-card:hover { border-color:var(--stroke-control); }
 .link-card,.wizard-card { border-radius:var(--r-dialog); }
 .modal-card { border-radius:var(--r-dialog); box-shadow:var(--elev-dialog); }

@@ -484,7 +484,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .pill.warn { border-color: var(--warn); color: var(--warn); }
 .st-actions { display: flex; gap: 18px; align-items: center; }
 .st-actions .row.toggle { margin: 0; }
-.st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+.st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; align-items: start; }
 .st-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
 .st-card h3 { margin: 0 0 12px; font-size: 15px; }
 .st-card textarea { width: 100%; background: var(--bg); border: 1px solid var(--stroke-control, var(--line)); color: var(--text);
@@ -492,6 +492,9 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .st-card textarea:focus { border-color: var(--accent2); }
 .st-row { margin-top: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .st-ai { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.st-ai summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.st-ai[open] summary { margin-bottom: 10px; }
+#st-folder-line { overflow-wrap: anywhere; }
 .sec-title.small { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
 .row.toggle.small span:last-child { font-size: 12.5px; color: var(--muted); }
 
@@ -617,7 +620,7 @@ table.paths td.v { color: var(--text); font-family: ui-monospace, Consolas, mono
 .cleanup { padding: 16px 20px 40px; max-width: 1280px; margin: 0 auto; }
 .cleanup.hidden { display: none; }
 .cl-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.cl-head h2 { margin: 0 0 4px; font-size: 18px; }
+#cl-summary { margin: 5px 0; font-size: 15px; font-weight: 600; }
 .cl-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .cl-note { margin: 10px 0 18px; max-width: 70ch; }
 #cl-imports { border-block:1px solid var(--line); padding-block:14px; margin-bottom:18px; }

@@ -4,8 +4,6 @@
 /* The box and the words about it keep a readable width; what is found uses the page. */
 .find-head, .find-start { max-width: 900px; }
 .find-head { padding: 0 0 6px; }
-.find-title { margin: 0; font-size: 30px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
-.find-lede { margin: 8px 0 20px; max-width: 62ch; color: var(--muted); font-size: 14.5px; }
 
 /* The box */
 .find-box { position: relative; display: flex; align-items: center; gap: 6px; padding: 7px 7px 7px 16px; background: var(--panel);
@@ -28,10 +26,8 @@
   animation: find-run 1.15s ease-in-out infinite; }
 @keyframes find-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 
-.find-under { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 11px; min-height: 22px; font-size: 13px; color: var(--muted); }
 .find-ai { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); }
 .find-ai input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.find-ai.is-off { color: var(--muted); cursor: default; }
 .find-note .find-link { margin-left: 6px; }
 .find-status { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
 .find-status.is-bad { color: var(--bad); }
@@ -171,7 +167,6 @@ body[data-view="media"] .workspace-search kbd { display: none; }
 body[data-view="search"] .workspace-search { visibility: hidden; }
 
 @media (max-width: 760px) {
-  .find-title { font-size: 25px; }
   .find-box { padding-left: 12px; }
   .find-box #find-q { font-size: 16px; }
   .find-go { min-width: 0; padding: 0 14px; }

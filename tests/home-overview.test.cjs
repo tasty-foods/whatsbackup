@@ -54,15 +54,20 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Home separates message sources, m
     await page.evaluateOnNewDocument(ts => {
       window.phoneCalls = [];
       window.phoneState = { paired: true, automatic: true, lastSync: new Date(ts - 60000).toISOString(), messages: 52 };
-      window.desktop = { keyphone: async (action, data) => {
-        window.phoneCalls.push(action);
-        if (action === 'messages') return Array.from({ length: Math.min(51, 52 - data.offset) }, (_, i) => ({
-          Id: 'sample-' + (i + data.offset), Address: '+12025550123', Direction: 'received', Body: 'Hello',
-          Time: new Date(ts - 60000 * (i + data.offset)).toISOString()
-        }));
-        if (action !== 'state') throw Error('Unexpected phone action');
-        return window.phoneState;
-      } };
+      window.desktop = {
+        available: true,
+        info: async () => ({ version: 'test' }),
+        pickFolder: async () => 'P:\\Media',
+        keyphone: async (action, data) => {
+          window.phoneCalls.push(action);
+          if (action === 'messages') return Array.from({ length: Math.min(51, 52 - data.offset) }, (_, i) => ({
+            Id: 'sample-' + (i + data.offset), Address: '+12025550123', Direction: 'received', Body: 'Hello',
+            Time: new Date(ts - 60000 * (i + data.offset)).toISOString()
+          }));
+          if (action !== 'state') throw Error('Unexpected phone action');
+          return window.phoneState;
+        }
+      };
     }, ts);
     const capture = async label => {
       if (process.env.WB_HOME_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.WB_HOME_SCREENSHOTS, 'home-' + label + '.png') });
@@ -130,6 +135,17 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Home separates message sources, m
     cloud = { ...cloud, configured: false, root: null };
     await page.evaluate(() => Backup.refresh());
     await page.waitForSelector('#ov-cloud-set');
+    // A discarded selection can be chosen again straight from Home.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.click('#ov-cloud-set');
+      await page.waitForSelector('#setpane-storage #cloud-sec #set-cloudRoot:focus', { visible: true });
+      await page.waitForFunction(() => document.getElementById('cloud-status').textContent.includes('No cloud folder'));
+      assert.equal(await page.$eval('#cloud-sweep', el => el.getClientRects().length), 0);
+      assert.equal(await page.$eval('#set-cloudRoot', el => el.value), 'P:\\Media');
+      await page.click('#settings-close');
+      await page.waitForSelector('#settings-discard', { visible: true });
+      await page.click('#settings-discard');
+    }
 
     // One click on a source goes to that source, even towards the bottom of Settings.
     await page.click('#home-connections > summary');
@@ -144,6 +160,15 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Home separates message sources, m
     assert.equal(await settingsScroll(), 0, 'reopening starts at the top');
     await page.click('.source-shortcuts [data-source-name="Cloud folder"]');
     assert.equal(await page.evaluate(() => document.activeElement.closest('.sec')?.id), 'cloud-sec');
+    await page.waitForSelector('#setpane-storage #cloud-sec #set-mirrorImages');
+    await page.waitForSelector('#cloud-sec #btn-browse-cloud', { visible: true });
+    await capture('cloud-setup');
+    assert.equal(await page.$eval('#set-cloudRoot', el => el.value), '', 'discard left the saved path unchanged');
+    cloud = full;
+    await page.click('#settab-connection');
+    await page.click('#settab-storage');
+    await page.waitForSelector('#cloud-sec #cloud-sweep:enabled', { visible: true });
+    assert.match(await text('#cloud-counts'), /4 backed up/);
     await page.evaluate(() => {
       document.getElementById('settab-capture').hidden = true;
       document.getElementById('settab-connection').focus();

@@ -452,7 +452,11 @@ function libraryEmptyState() {
       { text: 'Storage & copies', attrs: 'data-source-action="storage"' },
     ]);
   }
+  const searchArchive = { text: 'Search whole archive', attrs: 'data-library-action="search-archive"' };
   if (!allItems.length && !F.source) {
+    if (F.q && lastStateSeen?.conversations?.messages) {
+      return emptyStateHtml('No files yet', 'You can still search your saved messages.', [searchArchive]);
+    }
     const linked = lastStateSeen?.status === 'ready';
     return emptyStateHtml('No files yet', 'Your saved photos, videos, documents and recordings will appear here.',
       [linked ? { text: 'Import WhatsApp history', attrs: 'data-source-action="history"' }
@@ -474,11 +478,19 @@ function libraryEmptyState() {
         { text: 'All sources', attrs: 'data-library-action="all-sources"' },
       ]);
   }
-  return emptyStateHtml('No matching files', '', [{ text: 'Clear filters', attrs: 'data-library-action="clear"' }]);
+  const actions = [{ text: 'Clear filters', attrs: 'data-library-action="clear"' }];
+  if (F.q) actions.unshift(searchArchive);
+  return emptyStateHtml('No matching files', '', actions);
 }
 els.empty.addEventListener('click', event => {
   const action = event.target.closest('[data-library-action]')?.dataset.libraryAction;
   if (!action) return;
+  if (action === 'search-archive') {
+    // Keep the Library filters for Back. Only an explicit submission in Search can use AI.
+    setView('search');
+    Search.run(els.search.value);
+    return;
+  }
   if (action === 'favourites') { event.target.disabled = true; window.Workspace.load(); return; }
   if (action === 'retry') window.ContentSearch.query(els.search.value);
   else if (action === 'clear-query') clearOne('q');
@@ -795,9 +807,6 @@ function categoryForType(type) {
   if (type === 'image' || type === 'sticker') return 'photos';
   if (type === 'video') return 'videos';
   return FILE_KINDS.has(type) ? 'files' : '';
-}
-function incompatibleFileFilters() {
-  return F.fileType && F.fileType !== 'audio' && (F.exact === 'audio' || F.exact === 'voice');
 }
 let searchT;
 els.search.addEventListener('input', () => {
@@ -1177,38 +1186,41 @@ function makeSourceCard(prefix, api, label) {
 const ChatGptSource = makeSourceCard("cgpt", "/api/chatgpt", "ChatGPT");
 const GeminiSource = makeSourceCard("gem", "/api/gemini", "Gemini");
 const GooglePhotosSource = makeSourceCard('gp', '/api/google-photos', 'Google Photos');
-// The pCloud card: the same shape as the account cards, fed by the backup
-// module rather than a login.
+// The active cloud folder can differ from an edited path until capture restarts.
 const CloudCard = (function () {
   const el = (id) => document.getElementById(id);
   const status = el("cloud-status"), counts = el("cloud-counts");
-  const bSweep = el("cloud-sweep"), bOpen = el("cloud-open"), bChange = el("cloud-change");
+  const bSweep = el("cloud-sweep"), bOpen = el("cloud-open");
   if (!status) return { refresh() {}, start() {}, stop() {} };
   let timer = null;
-  const span = (cls, text) => "<span class=" + String.fromCharCode(34) + cls + String.fromCharCode(34) + ">" + text + "</span>";
   function refresh() {
     if (document.hidden) return;
-    const st = typeof Backup !== "undefined" ? Backup.status() : null;
-    const d = typeof Backup !== "undefined" ? Backup.describe() : null;
-    if (!st || !d) { status.innerHTML = span("muted", "\u25cf Checking\u2026"); return; }
-    const cls = d.state === "ok" ? "ok-text" : d.state === "warn" ? "warn-text" : "muted";
-    status.innerHTML = span(cls, "\u25cf " + (st.configured ? (st.available ? "Backing up to " + escapeHtml(st.root) : "Not reachable \u2014 " + escapeHtml(st.root)) : "No cloud folder set"));
+    const st = Backup.status(), d = Backup.describe();
+    const configured = st?.configured && !d?.unchecked;
+    bSweep.parentElement.hidden = !configured;
+    bOpen.hidden = !bridge;
+    status.className = d?.state === 'ok' ? 'ok-text' : d?.state === 'warn' ? 'warn-text' : 'muted';
+    if (!configured) {
+      status.textContent = d?.unchecked ? d.text : st ? 'No cloud folder in use. Media stays on this PC.' : 'Checking…';
+      counts.textContent = '';
+      bSweep.disabled = true;
+      return;
+    }
+    status.textContent = st.available ? 'Backing up to ' + st.root : 'Folder offline. Saving to this PC for now.';
     const sw = st.sweep || {};
     const bits = [];
-    if (st.configured) bits.push(st.onCloud + " backed up \u00b7 " + st.onlyHere + " on this PC only" + (st.unknown > 0 ? " \u00b7 " + st.unknown + " not checked yet" : ""));
+    bits.push((st.available ? "" : "Last known · ") + st.onCloud + " backed up \u00b7 " + st.onlyHere + " on this PC only" + (st.unknown > 0 ? " \u00b7 " + st.unknown + " not checked yet" : ""));
     if (sw.running) bits.push("copying\u2026 " + sw.copied + " so far");
-    else if (sw.lastSweepAt) bits.push("last sweep " + ago(sw.lastSweepAt) + (sw.copied ? ", " + sw.copied + " copied" : ""));
+    else if (sw.lastSweepAt) bits.push("last check " + ago(sw.lastSweepAt) + (sw.copied ? ", " + sw.copied + " copied" : ""));
     if (sw.lastError) bits.push(sw.lastError);   // counts is filled as plain text
     counts.textContent = bits.join(" \u00b7 ");
-    bSweep.disabled = !st.configured || !st.available || !!sw.running;
+    bSweep.disabled = !st.available || !!sw.running;
     bSweep.textContent = sw.running ? "Working\u2026" : "Back up now";
-    bOpen.disabled = !st.configured;
     clearTimeout(timer); timer = null;
     if (sw.running && modalTimer) timer = setTimeout(async () => { if (!document.hidden) { await Backup.refresh(); refresh(); } }, 3000);
   }
   bSweep.addEventListener("click", async () => { bSweep.disabled = true; bSweep.textContent = "Working\u2026"; await Backup.sweep(); refresh(); });
   bOpen.addEventListener("click", () => { const st = Backup.status(); if (st && st.root && bridge) bridge.openPath(st.root); });
-  bChange.addEventListener("click", () => { const tab = document.querySelector("#settabs [data-t=" + String.fromCharCode(34) + "storage" + String.fromCharCode(34) + "]"); if (tab) tab.click(); });
   let modalTimer = null;
   const start = () => {
     if (modalTimer) return;
@@ -1217,7 +1229,7 @@ const CloudCard = (function () {
     refreshCard();
   };
   const stop = () => { clearInterval(modalTimer); modalTimer = null; clearTimeout(timer); timer = null; };
-  return { refresh, start, stop };
+  return { pane: 'storage', refresh, start, stop };
 })();
 const SourceCards = [ChatGptSource, GeminiSource, GooglePhotosSource, CloudCard];
 
@@ -1278,12 +1290,10 @@ const Cleanup = (function () {
 
   function renderGroups() {
     if (!data) return;
-    if (!data.groups.length) {
-      groupsEl.innerHTML = emptyStateHtml("Nothing to suggest", "The library is tidy.");
-      summary.textContent = data.library + " items looked at, nothing to suggest.";
-      bQuar.disabled = true; return;
-    }
-    summary.textContent = data.totalCount + " item" + (data.totalCount === 1 ? "" : "s") + " (" + mb(data.totalBytes) + ") could be tidied away — out of " + data.library + " in your library.";
+    const files = data.library + (data.library === 1 ? ' file' : ' files');
+    summary.textContent = data.totalCount
+      ? data.totalCount + (data.totalCount === 1 ? ' suggestion' : ' suggestions') + ' · ' + mb(data.totalBytes) + ' · ' + files + ' in the Library'
+      : files + ' checked · No suggestions';
     groupsEl.innerHTML = "";
     for (const g of data.groups) {
       const sec = document.createElement("section");
@@ -1353,11 +1363,11 @@ const Cleanup = (function () {
     const older = importGroups.filter(g => g.reason !== 'import-uncertain');
     const total = older.reduce((n,g) => n + g.items.length, 0);
     const count = importGroups.find(g => g.reason === 'import-uncertain')?.items.length || 0;
-    const priority = screenToggle.checked || count > 0;
-    importFilter.innerHTML = (priority ? '<option value="import-uncertain">Needs your decision (' + count + ')</option>' : '') +
-      '<option value="all">Other suggestions (' + total + ')</option>' +
+    $c('cl-import-actions').hidden = !(count || total);
+    importFilter.innerHTML = (count ? '<option value="import-uncertain">Needs your decision (' + count + ')</option>' : '') +
+      (total ? '<option value="all">Other suggestions (' + total + ')</option>' : '') +
       older.map(g => '<option value=' + q(g.reason) + '>' + escapeHtml(g.label) + ' (' + g.items.length + ')</option>').join('');
-    importFilter.value = [...importFilter.options].some(o => o.value === previous) ? previous : priority ? 'import-uncertain' : 'all';
+    if ([...importFilter.options].some(o => o.value === previous)) importFilter.value = previous;
     renderImports();
   }
   importFilter.onchange = () => { chosenImports.clear(); shown = 36; imports.scrollTop = 0; renderImports(); };
@@ -1403,10 +1413,10 @@ const Cleanup = (function () {
   function holdStatus() {
     $c('cl-legacy-hold').hidden = screenToggle.checked;
     $c('cl-hold-status').textContent = screenToggle.checked
-      ? 'Obvious junk skips the Library and backup. Only uncertain files wait here. Your AI provider can check image previews within your AI settings. Document checks run on this PC.'
+      ? 'Review uncertain files here. Junk skips the Library and backup. Documents are checked on this PC. Your AI provider can check image previews within your budget.'
       : (hold.checked
-      ? 'Held images stay on this PC until you decide. They skip AI analysis and cloud backup. Other suggestions use file details, local text and existing AI descriptions.'
-      : 'New Gmail images go to the Library. Earlier suggestions stay here.') + ' Turn on screening to check new imports with your current AI and budget settings.';
+      ? 'Held images stay on this PC, outside AI analysis and cloud backup.'
+      : 'New Gmail images go to the Library. Earlier suggestions stay here.') + ' Screening can send image previews to your AI provider within your budget.';
   }
   screenToggle.onchange = async () => {
     screenToggle.disabled = true;
@@ -1424,7 +1434,7 @@ const Cleanup = (function () {
       if (seq !== screenSequence) return;
       if (!data.items.length && data.total && offset) return loadSkipped(Math.max(0,offset-40));
       screenOffset = data.offset;
-      skipped.hidden = !data.total && !screenToggle.checked;
+      skipped.hidden = !data.total && !skipped.open;
       $c('cl-skipped-count').textContent = ' · ' + data.total + ' total · ' + data.beforeDownload + ' before download';
       $c('cl-skip-back').hidden = !screenOffset;
       $c('cl-skip-next').hidden = screenOffset + data.items.length >= data.total;
@@ -1455,7 +1465,7 @@ const Cleanup = (function () {
         };
         row.appendChild(keep); skipList.appendChild(row);
       }
-    } catch (_) { $c('cl-skip-result').textContent='Could not load skipped items. Choose Check again.'; }
+    } catch (_) { skipped.hidden = false; $c('cl-skip-result').textContent='Could not load skipped items. Choose Check again.'; }
   }
   $c('cl-skip-back').onclick=()=>loadSkipped(Math.max(0,screenOffset-40));
   $c('cl-skip-next').onclick=()=>loadSkipped(screenOffset+40);
@@ -1528,25 +1538,28 @@ const Cleanup = (function () {
     const live = new Set(); for (const g of data.groups) for (const it of g.items) live.add(it.id);
     for (const id of [...picked]) if (!live.has(id)) picked.delete(id);
     renderGroups();
-    if (importGroups.length) {
-      summary.textContent = fresh.totalCount + ' suggestions · ' + mb(fresh.totalBytes) + ' · ' + fresh.library + ' files in the Library';
-      if (!data.groups.length) groupsEl.innerHTML = '';
-    }
     loadQuar();
   }
 
   async function loadQuar() {
     let qd = null;
     try { qd = await requestJson("/api/cleanup/list"); }
-    catch (e) { if (!quarList.querySelector(".cl-item")) showLoadError(quarList, "what was set aside", loadQuar); return; }
-    quarCount.textContent = qd.count ? qd.count + " item" + (qd.count === 1 ? "" : "s") + " · " + mb(qd.bytes) : "empty";
+    catch (e) {
+      $c('cl-quar').hidden = false;
+      if (!quarList.querySelector(".cl-item")) showLoadError(quarList, "what was set aside", loadQuar);
+      return;
+    }
+    $c('cl-quar').hidden = !qd.count;
+    const available = new Set(qd.items.map(it => it.id));
+    for (const id of pickedQ) if (!available.has(id)) pickedQ.delete(id);
+    quarCount.textContent = qd.count + " item" + (qd.count === 1 ? "" : "s") + " · " + mb(qd.bytes);
     quarList.innerHTML = qd.count ? "<div class=" + q("cl-grid") + ">" + qd.items.map((it) =>
         "<label class=" + q("cl-item" + (pickedQ.has(it.id) ? " on" : "")) + " data-qid=" + q(it.id) + ">"
         + "<input type=" + q("checkbox") + " " + (pickedQ.has(it.id) ? "checked" : "") + ">"
         + thumb({ kind: it.kind, serve: "/quarantine/" + encodeURIComponent(it.filename) })
         + "<span class=" + q("cl-meta") + ">" + escapeHtml((it.chat || "").slice(0, 26)) + "<i>" + mb(it.bytes) + "</i></span>"
         + "</label>").join("") + "</div>"
-      : "<p class=" + q("muted small") + ">Nothing set aside.</p>";
+      : "";
     const any = pickedQ.size > 0;
     bRestore.disabled = !any; bPurge.disabled = !any;
   }
@@ -1686,9 +1699,15 @@ function openSettings() {
   resetSettingsScroll();
   S.close.focus();
   loadSettings();
-  if (S.tabs.querySelector('[data-t="connection"].active')) startSourceCards();
+  showSettingsCards(S.tabs.querySelector('.active')?.dataset.t);
 }
-function startSourceCards() { SourceCards.forEach(c => c.start()); fillSourceWhere(); }
+function showSettingsCards(tab) {
+  for (const card of SourceCards) {
+    if (tab === (card.pane || 'connection')) card.start();
+    else card.stop();
+  }
+  if (tab === 'connection') fillSourceWhere();
+}
 // Typed boxes and picked folders wait for Save. This remembers which of them
 // hold something that has not been saved, so that closing the dialog (the X,
 // a click outside, Esc, Ctrl+K) cannot drop it without a word.
@@ -1751,6 +1770,8 @@ function closeSettings(force) {
     S.save.focus();
     return false;
   }
+  // Home can launch the picker again before the saved settings finish loading.
+  if (settingsDirty.has('cloudRoot')) $('set-cloudRoot').value = '';
   settingsDirty.clear();
   showDirty();
   const yiddishKey = $('yiddish-tools-key');
@@ -1802,6 +1823,7 @@ S.modal.addEventListener('input', (e) => {
   const key = el.id.slice(4);
   const type = FIELDS[key];
   if (type) settingsTouched.add(key);
+  if (key === 'cloudRoot') S.pathStatus.textContent = '';
   if ((type === 'text' || type === 'lines' || type === 'int' || type === 'money') && !settingsDirty.has(key)) { settingsDirty.add(key); showDirty(); }
 });
 S.modal.addEventListener('change', async (e) => {
@@ -1851,8 +1873,7 @@ S.tabs.addEventListener('click', (e) => {
   S.save.classList.toggle('hidden', (onAppearance || b.dataset.t === 'mcp') && !dirty);
   const hint = document.getElementById('appearance-save-hint');
   if (hint) hint.classList.toggle('hidden', !onAppearance || dirty);
-  if (b.dataset.t === 'connection') startSourceCards();
-  else SourceCards.forEach(c => c.stop());
+  showSettingsCards(b.dataset.t);
   if (b.dataset.t === 'storage') loadStorage();
   if (b.dataset.t === 'ai') { AI.loadSettingsTab(); if (typeof Chain !== 'undefined') Chain.refresh(true); }
 });
@@ -1889,13 +1910,7 @@ async function loadSettings() {
       || (d.effectiveMediaRoot !== undefined && !!trimmed(d.settings.mediaRoot) && trimmed(d.settings.mediaRoot) !== trimmed(d.effectiveMediaRoot));
     if (waiting) { restartWanted = true; showRestartPending('Saved. The new folder is used after capture restarts.'); }
     else if (!restartWanted) showRestartPending('');
-    S.pathStatus.innerHTML = waiting
-      ? '<span class="warn-text">Saved. The new folder starts being used after capture restarts.</span>'
-      : !d.cloudConfigured
-      ? '<span class="muted">No cloud folder set. Media copies stay on this PC.</span>'
-      : d.cloudAvailable
-        ? `<span class="ok-text">● Connected — ${'cloud copies use ' + cloudLayoutLabel(d.settings.cloudLayout) + ' in ' + escapeHtml(d.settings.cloudRoot)}</span>`
-        : `<span class="bad-text">● Folder not reachable — videos use the local fallback folder.</span>`;
+    if (!mine('cloudRoot')) S.pathStatus.textContent = '';
 
     const p = d.paths;
     S.paths.innerHTML = [
@@ -1919,7 +1934,9 @@ async function loadSettings() {
       if (appInfo) appInfo.startWithWindows = startup;
     }
     if (bridge && !appInfo) appInfo = await bridge.info();
-    if (appInfo) {
+    if (appInfo && bridge?.updateStatus) {
+      await refreshUpdateStatus();
+    } else if (appInfo) {
       S.version.textContent = `Version ${appInfo.version}${appInfo.packaged ? '' : ' (running from source)'}`;
     } else {
       S.version.textContent = 'Running in a browser — bridge features are in the app window.';
@@ -2728,6 +2745,7 @@ const Convo = (function () {
   const initialBody = bodyEl.innerHTML, initialHead = headEl.innerHTML;
   const phone = createPhoneView(openRecipient, onSubmitted);
   const channels = document.getElementById('convo-channels');
+  const narrow = window.matchMedia?.('(max-width: 700px)');
   const latestButton = document.getElementById('convo-latest');
   latestButton.onclick = () => {
     if (!activeChat) return;
@@ -2788,7 +2806,6 @@ const Convo = (function () {
     ++listRequest;
     searchEl.value = project = '';
     searchMode = false;
-    $('convo-browse-options').hidden = false;
     const known = lastChats.find(c => c.phoneNumber === person.number) ||
       lastChats.find(c => c.chatId === person.chatId && !c.phoneNumber);
     renderChats(known ? lastChats : [stub, ...lastChats.filter(c => !c.chatId.startsWith('sms:new:'))]);
@@ -2801,7 +2818,6 @@ const Convo = (function () {
     if (here) {
       searchEl.value = '';
       searchMode = false;
-      $('convo-browse-options').hidden = false;
       pinned = true;
     }
     if (!searchMode) loadChats(null, here ? number : null);
@@ -2809,6 +2825,7 @@ const Convo = (function () {
   function closeThread() {
     ++chatRequest;
     activeChat = null;
+    $('view-convo').classList.remove('thread-open');
     phone.bind(null);
     resetThread();
     headEl.innerHTML = initialHead;
@@ -2829,7 +2846,7 @@ const Convo = (function () {
     chatsLoaded = false;
     searchEl.value = '';
     searchMode = false;
-    $('convo-browse-options').hidden = false;
+    $('convo-browse-options').hidden = true;
   }
   function changeChannel(next) {
     const id = activeChat?.chatId;
@@ -2847,7 +2864,7 @@ const Convo = (function () {
     chatsEl.scrollTop = 0;
     searchEl.value = '';
     searchMode = false;
-    $('convo-browse-options').hidden = false;
+    $('convo-browse-options').hidden = true;
     if (currentView !== 'convo') { setView('convo'); return; }
     loadChats(id, null, true);
   }
@@ -2860,8 +2877,11 @@ const Convo = (function () {
     if (document.hidden) leave(); else enter();
   });
   document.addEventListener('keydown', event => {
-    if (currentView === 'convo' && event.key === 'Escape' && channel !== 'whatsapp' &&
-        !channels.hidden && !searchEl.value && event.target !== $('sms-text') && !document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden)')) {
+    if (currentView !== 'convo' || event.key !== 'Escape' || event.target === $('sms-text') ||
+        document.querySelector('dialog[open], [aria-modal="true"]:not(.hidden)')) return;
+    if (narrow?.matches && activeChat) {
+      headEl.querySelector('.th-back')?.click();
+    } else if (channel !== 'whatsapp' && !channels.hidden && !searchEl.value) {
       changeChannel('whatsapp');
     }
   });
@@ -2881,7 +2901,7 @@ const Convo = (function () {
         if (target) { openChat(target); return; }
       }
       const c = chats.find(x => x.chatId === (reopen || activeChat?.chatId));
-      if (switching && !activeChat && chats.length) {
+      if (switching && !activeChat && chats.length && !narrow?.matches) {
         const selected = c || chats.find(x => !x.empty) || chats[0];
         openChat(selected);
         chatsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
@@ -2915,45 +2935,43 @@ const Convo = (function () {
   }
   function refreshChats() { if (!searchMode) loadChats(); }
 
-  // The list has one state — which project, which order — read by the chips
-  // and the select alike. The project sort is the grouped list with headings;
-  // the others are flat.
+  // Keep the controls to one row even when there are many projects.
   let project = '';
   let sort = 'recent';   // newest chat first, the way the phone lists them; "Project" is one choice away
   let lastChats = [];
   const projectOf = (id) => (typeof AI !== 'undefined' && AI.chatLabelFor(id)) || null;
 
-  let chipsDrawn = '';
-  function renderProjectChips() {
-    const row = document.getElementById('convo-projects');
-    if (!row) return;
-    const groups = (typeof AI !== 'undefined' && AI.chatGroups()) || [];
-    if (channel === 'sms' || !groups.length) { row.innerHTML = chipsDrawn = ''; return; }
-    const chip = (id, label) => '<button class="chip' + (project === id ? ' active' : '') + '" data-project="' + escapeHtml(id) + '">' + escapeHtml(label) + '</button>';
-    const html = chip('', 'All') + groups.map((g) => chip(g.id, (g.emoji ? g.emoji + ' ' : '') + g.name)).join('');
-    if (html !== chipsDrawn) row.innerHTML = chipsDrawn = html;
+  const projectSel = document.getElementById('convo-projects');
+  const sortSel = document.getElementById('convo-sort');
+  let projectOptions = '';
+  function renderBrowseOptions() {
+    const groups = channel === 'sms' ? [] : AI.chatGroups();
+    if (project && !groups.some(g => g.id === project)) project = '';
+    projectSel.hidden = !groups.length;
+    const html = '<option value="">All projects</option>' + groups.map(g =>
+      '<option value="' + escapeHtml(g.id) + '">' + escapeHtml((g.emoji ? g.emoji + ' ' : '') + g.name) + '</option>').join('');
+    if (html !== projectOptions) projectSel.innerHTML = projectOptions = html;
+    projectSel.value = project;
+    sortSel.querySelector('[value="project"]').hidden = !groups.length;
+    if (!groups.length && sort === 'project') sortSel.value = sort = 'recent';
+    $('convo-browse-options').hidden = searchMode || (!project && lastChats.length < 2);
   }
-  const chipsRow = document.getElementById('convo-projects');
-  if (chipsRow) chipsRow.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-project]'); if (!b) return;
-    project = b.dataset.project || '';
-    renderProjectChips();
+  projectSel.addEventListener('change', () => {
+    project = projectSel.value;
+    chatsEl.scrollTop = 0;
     renderChats(lastChats);
   });
-  const sortSel = document.getElementById('convo-sort');
   if (sortSel) sortSel.addEventListener('change', () => { sort = sortSel.value; renderChats(lastChats); });
 
-  // Opening a project from the Overview picks its chip rather than typing
-  // its name into the search box.
+  // Opening a project from Home applies the same filter as the menu.
   function setProject(id) {
     if (channel === 'sms') changeChannel('all');
     clearTimeout(searchT2);
     searchEl.value = '';
     searchMode = false;
-    $('convo-browse-options').hidden = false;
     project = id || '';
     if (sortSel && sort !== 'project' && project) { sort = 'project'; sortSel.value = 'project'; }
-    renderProjectChips();
+    if (narrow?.matches && activeChat) closeThread();
     renderChats(lastChats);
   }
 
@@ -2973,7 +2991,7 @@ const Convo = (function () {
   }
   function renderChats(chats) {
     lastChats = chats;
-    renderProjectChips();
+    renderBrowseOptions();
     if (!chats.length) return renderStart(stateFails ? null : lastStateSeen?.status);
     let list = chats.slice();
     if (project) list = list.filter((c) => { const p = projectOf(c.chatId); return p && p.groupId === project; });
@@ -2990,7 +3008,7 @@ const Convo = (function () {
     } else {
       list.sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
     }
-    if (!list.length) { chatsEl.innerHTML = emptyStateHtml('No conversations in this project yet', 'Choose All to see every chat.', [], { extra: 'convo-empty' }); return; }
+    if (!list.length) { chatsEl.innerHTML = emptyStateHtml('No conversations in this project yet', 'Choose All projects to see every chat.', [], { extra: 'convo-empty' }); return; }
     let lastProject = null;
     const rows = [];
     for (const c of list) {
@@ -3008,7 +3026,7 @@ const Convo = (function () {
       const el = document.createElement('div');
       el.className = 'chatitem' + (activeChat && activeChat.chatId === c.chatId ? ' active' : '') + (c.empty ? ' empty' : '');
       el.dataset.chat = c.chatId;
-      const last = c.empty ? 'Known to WhatsApp — nothing saved yet. Open it and press Sync.' : (c.lastType && c.lastType !== 'chat' && !c.lastBody) ? '[' + c.lastType + ']' : (c.lastBody || '');
+      const last = c.empty ? 'Open and sync to load messages' : (c.lastType && c.lastType !== 'chat' && !c.lastBody) ? '[' + c.lastType + ']' : (c.lastBody || '');
       const behind = c.behind && !c.empty ? '<span class="ci-behind" title="Newer messages on WhatsApp">↻</span>' : '';
       const outgoingSms = c.lastSms && c.lastFromMe ? c.sms.at(-1) : null;
       el.innerHTML = `<div class="ci-top"><span class="ci-name">${escapeHtml(c.chatName || c.chatId)}${behind}</span><span class="ci-time">${c.lastTs ? shortDay(c.lastTs) : ''}</span></div>
@@ -3049,11 +3067,24 @@ const Convo = (function () {
   // The head of a thread: the name, a Sync button that pulls this chat's recent
   // messages from WhatsApp now, and the topics the AI found in it.
   function renderHead(c, extra) {
+    const opening = !$('view-convo').classList.contains('thread-open');
+    $('view-convo').classList.add('thread-open');
     const number = c.phoneNumber && c.phoneNumber !== activeChat.chatName ? ' · ' + escapeHtml(c.phoneNumber) : '';
     const detail = c.sms ? '<small>' + (c.smsOnly ? 'SMS' : 'WhatsApp + SMS') + number + '</small>' : '';
     const sync = c.smsOnly ? '' : `<span class="th-sync" id="th-sync"></span><button class="btn small" id="th-sync-btn" title="Pull this chat's recent messages and media from WhatsApp now">↻ Sync${c.sms ? ' WhatsApp' : ''}</button>`;
     headEl.innerHTML = `<span class="th-name"><bdi>${escapeHtml(activeChat.chatName)}</bdi>${detail}</span><span class="th-tools">${sync}</span>`;
     const tools = headEl.querySelector('.th-tools');
+    const back = document.createElement('button');
+    back.className = 'btn small th-back';
+    back.textContent = '← Chats';
+    back.onclick = () => {
+      const row = [...chatsEl.children].find(x => x.dataset.chat === activeChat?.chatId);
+      closeThread();
+      row?.classList.remove('active');
+      (row || searchEl).focus();
+    };
+    headEl.prepend(back);
+    if (opening && narrow?.matches) back.focus();
     if (extra) { extra.classList.add('th-latest'); tools.prepend(extra); }
     phone.bind(c);
     if (c.smsOnly) { $('thread-topics').classList.add('hidden'); return; }
@@ -3367,7 +3398,13 @@ const Convo = (function () {
 
   let searchT2;
   searchEl.addEventListener('input', () => { clearTimeout(searchT2); searchT2 = setTimeout(runSearch, 220); });
-  async function runSearch() {
+  searchEl.addEventListener('keydown', event => {
+    if (event.isComposing || event.repeat || event.key !== 'Enter' || !searchEl.value.trim()) return;
+    event.preventDefault();
+    clearTimeout(searchT2);
+    runSearch(true);
+  });
+  async function runSearch(openFirst = false) {
     const q = searchEl.value.trim();
     const ticket = ++listRequest;
     searchMode = Boolean(q);
@@ -3388,6 +3425,7 @@ const Convo = (function () {
         PhoneThreads.matches(c, q) || (!c.smsOnly && AI.matchesChat(c.chatId, ql)));
       const texts = PhoneThreads.search(lastChats, q);
       renderSearch(texts.length ? msgs.concat(texts).sort((a,b) => b.ts - a.ts).slice(0, 200) : msgs, q, matches);
+      if (openFirst === true && currentView === 'convo' && document.activeElement === searchEl) chatsEl.querySelector('.chatitem')?.click();
     } catch (error) {
       if (ticket === listRequest && searchEl.value.trim() === q) showLoadError(chatsEl, 'search results', runSearch, 'convo-empty');
     }
@@ -3403,7 +3441,7 @@ const Convo = (function () {
     if (about.length) {
       const head = document.createElement('div');
       head.className = 'projecthead';
-      head.textContent = 'Matching chats (' + about.length + ')';
+      head.textContent = 'Chats (' + about.length + ')';
       chatsEl.appendChild(head);
       for (const c of about) {
         const row = (!c.smsOnly && typeof AI !== 'undefined' && AI.chatLabelFor(c.chatId)) || null;
@@ -3425,7 +3463,7 @@ const Convo = (function () {
     if (res.length) {
       const head = document.createElement('div');
       head.className = 'projecthead';
-      head.textContent = res.length >= 200 ? 'Messages with these words (first 200)' : 'Messages with these words (' + res.length + ')';
+      head.textContent = res.length >= 200 ? 'Messages (first 200)' : 'Messages (' + res.length + ')';
       chatsEl.appendChild(head);
       for (const m of res) {
         const el = document.createElement('div');
@@ -4507,7 +4545,6 @@ function filtersActive() {
 const ACTIVE_LABELS = {
   q: (v) => '“' + v + '”',
   contentScope: (v) => v === 'names' ? 'Names & captions' : 'Contents only',
-  fileType: (v) => ({ pdf: 'PDF', sheets: 'Spreadsheets', text: 'Text & documents', audio: 'Audio', other: 'Other files' })[v] || v,
   exact: (v) => ({ image: 'Photos only', video: 'Videos only', sticker: 'Stickers', voice: 'Voice notes', audio: 'Audio', document: 'Documents' })[v] || v,
   dir: (v) => v === 'in' ? 'Received' : 'Sent',
   album: (v) => v === 'unsorted' ? 'No album yet' : 'Album: ' + (((typeof AI !== 'undefined' && AI.groups()) || []).find((g) => g.id === v) || { name: v }).name,
@@ -4522,7 +4559,7 @@ function renderActiveBar() {
   const bar = fEl('activebar');
   if (!bar) return;
   const chips = [];
-  // Category, source and Favourites stay visible in their own controls.
+  // Category, file type, source and Favourites stay visible in their own controls.
   // Only filters that would otherwise be hidden need a removal button.
   for (const k of Object.keys(ACTIVE_LABELS)) {
     if (!F[k] || (k === 'contentScope' && F[k] === 'all')) continue;
@@ -4558,7 +4595,7 @@ function clearOne(k) {
   }
   F[k] = '';
   if (k === 'q' && els.search) { els.search.value = ''; if (window.ContentSearch) return window.ContentSearch.query(''); }
-  const ids = { fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to' };
+  const ids = { exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to' };
   if (ids[k]) { const e = fEl(ids[k]); if (e) e.value = ''; }
   if (k === 'kind') syncKindUi();
   if (k === 'source' && typeof renderSourceBar === 'function') renderSourceBar();
@@ -4683,7 +4720,7 @@ function bindFilters() {
   }, true);
   fEl('f-exact').addEventListener('change', event => {
     F.exact = event.target.value;
-    if (incompatibleFileFilters()) F.fileType = fEl('document-type').value = '';
+    if (F.exact && F.fileType) F.fileType = fEl('document-type').value = '';
     syncKindUi();
     render(allItems);
   });
@@ -4712,7 +4749,7 @@ function updateFilterCount() {
   renderActiveBar();
   const open = fEl('filters-open');
   if (open) {
-    const count = Object.keys(ACTIVE_LABELS).filter(k => k !== 'q' && k !== 'fileType' && F[k] && !(k === 'contentScope' && F[k] === 'all')).length;
+    const count = Object.keys(ACTIVE_LABELS).filter(k => k !== 'q' && F[k] && !(k === 'contentScope' && F[k] === 'all')).length;
     open.classList.toggle('on', count > 0);
     open.querySelector('span').textContent = count ? 'Filters (' + count + ')' : 'Filters';
   }
@@ -4776,7 +4813,6 @@ function describeUpdate(u) {
 async function refreshUpdateStatus(update) {
   const line = document.getElementById('version-line');
   const badge = document.getElementById('ver-badge');
-  const install = document.getElementById('btn-install-update');
   if (!bridge || !bridge.updateStatus) {
     if (line) line.textContent = lastSeenVersion
       ? `Version ${lastSeenVersion} — open the desktop app for updates.` : '';
@@ -4787,7 +4823,6 @@ async function refreshUpdateStatus(update) {
   if (line) line.textContent = describeUpdate(u);
   const checked = document.getElementById('update-checked-at');
   if (checked) checked.textContent = u.checkedAt ? 'Last successful check: ' + new Date(u.checkedAt).toLocaleString() : 'No successful update check yet.';
-  if (install) install.classList.toggle('hidden', u.status !== 'ready');
   if (badge && u.current) {
     // An update waiting is the one thing worth colouring; everything else is
     // just a number people occasionally want to read.
@@ -4812,24 +4847,6 @@ async function refreshUpdateStatus(update) {
     queueMicrotask(() => document.querySelector('#viewtoggle [data-v="news"]').focus());
   });
   const badge = document.getElementById('ver-badge');
-  if (badge) badge.addEventListener('click', async () => {
-    // Ready to install: offer that. Otherwise show where the detail lives.
-    if (badge.dataset.state === 'ready' && bridge && bridge.installUpdate) {
-      const msg = 'Install the update now?' + String.fromCharCode(10,10) + 'The app closes and reopens. Capture resumes straight after.';
-      if (confirm(msg)) {
-        await bridge.installUpdate();
-        await refreshUpdateStatus();
-      }
-      return;
-    }
-    openSettings();
-    const tab = [...document.querySelectorAll('#settabs button')].find((b) => b.dataset.t === 'app');
-    if (tab) tab.click();
-  });
-  const install = document.getElementById('btn-install-update');
-  if (install) install.addEventListener('click', async () => {
-    if (bridge && bridge.installUpdate) { await bridge.installUpdate(); await refreshUpdateStatus(); }
-  });
 
   // One button in the header does the whole thing: asks, says what it found,
   // and installs from here. States are read from the shell, so what it says
@@ -4841,6 +4858,7 @@ async function refreshUpdateStatus(update) {
     const paint = (u) => {
       if (!u) return;
       const busy = ['checking', 'downloading', 'installing'].includes(u.status);
+      settingsCheck?.classList.toggle('primary', u.status === 'ready');
       for (const button of [ub, settingsCheck].filter(Boolean)) {
         button.classList.toggle('busy', busy);
         button.classList.toggle('ready', u.status === 'ready');
@@ -4870,7 +4888,12 @@ async function refreshUpdateStatus(update) {
       if (!bridge) { alert('Open the WhatsBackUp window to check for updates.'); return; }
       let u = null; try { u = await bridge.updateStatus(); } catch (e) {}
       if (u && u.status === 'ready' && bridge.installUpdate) {
-        if (confirm('Install ' + u.version + ' now?' + String.fromCharCode(10, 10) + 'The app closes and reopens. Capture resumes straight after.')) { await bridge.installUpdate(); await poll(); }
+        if (settingsDirty.size && !closeSettings()) return;
+        if (!confirm('Install ' + u.version + ' and restart WhatsBackUp?\n\nCapture resumes when the app reopens.')) return;
+        paint({ ...u, status: 'installing' });
+        try { await bridge.installUpdate(); }
+        catch { window.Workspace.toast('Could not start the update. Please try again.'); }
+        await poll();
         return;
       }
       paint({ ...u, packaged: true, status: 'checking' });
@@ -4880,7 +4903,14 @@ async function refreshUpdateStatus(update) {
       await poll();
     };
     ub.addEventListener('click', checkOrInstall);
+    badge?.addEventListener('click', () => badge.dataset.state === 'ready' ? checkOrInstall() : openSettingsTab('app'));
     if (settingsCheck) settingsCheck.addEventListener('click', checkOrInstall);
+    if (!bridge?.updateStatus) {
+      ub.hidden = true;
+      if (settingsCheck) settingsCheck.hidden = true;
+      refreshUpdateStatus();
+      return;
+    }
     poll();
     pollWhenVisible(poll, 15000);
   } else pollWhenVisible(refreshUpdateStatus, 15000);
@@ -4899,7 +4929,7 @@ const StatusView = (function () {
     dryrun: $$id('st-dryrun'), paused: $$id('st-paused'),
     text: $$id('st-text'), templates: $$id('st-templates'),
     postNow: $$id('st-post-now'), queueAdd: $$id('st-queue-add'), composeNote: $$id('st-compose-note'),
-    aiPrompt: $$id('st-ai-prompt'), chatAware: $$id('st-chat-aware'), aiWrite: $$id('st-ai-write'), aiNote: $$id('st-ai-note'),
+    writer: $$id('st-writer'), aiPrompt: $$id('st-ai-prompt'), chatAware: $$id('st-chat-aware'), aiWrite: $$id('st-ai-write'), aiNote: $$id('st-ai-note'),
     slots: $$id('st-slots'), folderLine: $$id('st-folder-line'),
     nsKind: $$id('ns-kind'), nsWeekday: $$id('ns-weekday'), nsAt: $$id('ns-at'), nsEvery: $$id('ns-every'),
     nsSource: $$id('ns-source'), nsAlbum: $$id('ns-album'), nsAdd: $$id('ns-add'),
@@ -4950,8 +4980,13 @@ const StatusView = (function () {
     els2.dryrun.checked = !!sum.dryRun;
     els2.postNow.textContent = sum.dryRun ? 'Test without posting' : 'Post now';
     els2.paused.checked = !!sum.paused;
-    els2.folderLine.textContent = 'Drop folder: ' + sum.folder + ' — anything saved there becomes the next folder-post.';
+    els2.folderLine.textContent = 'Folder posts use the next photo in ' + sum.folder;
+    showFolder();
     loadLimits();
+  }
+
+  function showFolder() {
+    els2.folderLine.hidden = els2.nsSource.value !== 'folder' && !sum?.slots?.some(s => s.source === 'folder');
   }
 
   /* ---- the limits ----
@@ -5044,7 +5079,7 @@ const StatusView = (function () {
   }
   function renderSlots() {
     const slots = (sum && sum.slots) || [];
-    els2.slots.innerHTML = slots.length ? '' : '<p class="muted small">No schedule yet — add one below. Until then, only “Post now” posts.</p>';
+    els2.slots.replaceChildren();
     for (const s of slots) {
       const row = document.createElement('div');
       row.className = 'st-slot';
@@ -5069,6 +5104,8 @@ const StatusView = (function () {
     els2.nsEvery.classList.toggle('hidden', els2.nsKind.value !== 'interval');
   });
   els2.nsSource.addEventListener('change', async () => {
+    showFolder();
+    if (els2.nsSource.value === 'ai') els2.writer.open = true;
     const isAlbum = els2.nsSource.value === 'album';
     els2.nsAlbum.classList.toggle('hidden', !isAlbum);
     if (isAlbum && typeof AI !== 'undefined') {
@@ -5092,6 +5129,7 @@ const StatusView = (function () {
     const config = {};
     if (source === 'ai') {
       // A scheduled AI post writes from the saved instructions: save what is typed first.
+      els2.writer.open = true;
       if (!els2.aiPrompt.value.trim() && !savedPrompt) { els2.aiNote.textContent = 'Write the instructions first.'; els2.aiPrompt.focus(); return; }
       if (els2.aiPrompt.value.trim() && !(await savePrompt())) return;
       config.prompt = ''; config.template = template === 'native' ? 'gradient' : template;
@@ -5122,7 +5160,7 @@ const StatusView = (function () {
     queueRead = true;
     const setAside = q.filter((i) => i.failed_at).length, waiting = q.length - setAside;
     els2.queueCount.textContent = q.length ? `· ${waiting} waiting${setAside ? `, ${setAside} set aside` : ''}` : '';
-    els2.queue.innerHTML = q.length ? '' : '<p class="muted small">Empty. “Add to queue” above, or queue any photo from its lightbox.</p>';
+    els2.queue.innerHTML = q.length ? '' : '<p class="muted small">Empty. Add a status above or queue a photo from its preview.</p>';
     for (const item of q) {
       const row = document.createElement('div');
       row.className = 'st-qitem';
@@ -5149,7 +5187,7 @@ const StatusView = (function () {
     try { h = await requestJson('/api/status/history'); }
     catch (e) { if (!historyRead) showLoadError(els2.history, 'the history', renderHistory); return false; }
     historyRead = true;
-    els2.history.innerHTML = h.length ? '' : '<p class="muted small">Nothing yet. The first post — real or dry-run — lands here.</p>';
+    els2.history.innerHTML = h.length ? '' : '<p class="muted small">Nothing yet. Posts and dry runs appear here.</p>';
     for (const row of h) {
       const el = document.createElement('div');
       el.className = 'st-hitem';
@@ -5244,7 +5282,7 @@ const StatusView = (function () {
       const r = await send('/api/status/preview', { source: 'ai', config: { prompt, template } });
       if (r.error) throw new Error(r.error);
       els2.text.value = r.text || '';
-      els2.aiNote.textContent = 'Draft ready — edit it, then Post now or queue it.';
+      els2.aiNote.textContent = 'Draft ready to edit.';
     } catch (e) { els2.aiNote.textContent = 'No draft was written. ' + reason(e); }
     finally { writing = els2.aiWrite.disabled = els2.text.readOnly = false; }
   });
@@ -5322,6 +5360,7 @@ const StatusView = (function () {
         savedPrompt = s2.settings.statusAiPrompt || '';
         if (document.activeElement !== els2.aiPrompt && !promptTimer) els2.aiPrompt.value = savedPrompt;
         els2.chatAware.checked = !!s2.settings.statusAiChatAware;
+        if (els2.chatAware.checked || sum.slots?.some(s => s.source === 'ai')) els2.writer.open = true;
       } catch (_) { /* the studio still works; the saved prompt is filled in next time */ }
       renderTemplates();
       refresh();
@@ -5756,15 +5795,6 @@ const Overview = (function () {
     el.innerHTML = topicsList.slice(0, 8).map((t) => `<button class="ov-card" data-kind="topic" data-id="${escapeHtml(t.id)}"><div class="ov-emoji">${t.theme && t.theme.emoji ? escapeHtml(t.theme.emoji) : '💬'}</div><div class="ov-body"><div class="ov-name">${escapeHtml(t.title)}</div><div class="ov-desc">${escapeHtml(t.summary || '')}</div><div class="ov-foot">${escapeHtml(t.chatName || '')} · ${new Date(t.toTs).toLocaleDateString()}${t.decisions && t.decisions.length ? ' · ✓ ' + escapeHtml(t.decisions[0]) : ''}</div></div><div class="ov-count">${t.msgCount}</div></button>`).join('');
   }
 
-  // The question box on the overview goes to Ask anything.
-  (function bindAsk() {
-    const q = $('ov-ask-q'), go = $('ov-ask-go');
-    if (!q || !go) return;
-    const run = () => { const v = q.value.trim(); if (!v) return; setView('search'); if (typeof Search !== 'undefined') Search.ask(v); };
-    go.addEventListener('click', run);
-    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
-  })();
-
   const card = (bits) =>
     '<button class="ov-card" data-kind="' + bits.kind + '" data-id="' + escapeHtml(bits.id) + '">'
     + '<div class="ov-emoji">' + (bits.emoji ? escapeHtml(bits.emoji) : '•') + '</div>'
@@ -5811,7 +5841,11 @@ const Overview = (function () {
     const button = event.target.closest('button');
     if (!button) return;
     if (button.id === 'ov-local') Backup.showOnlyHere();
-    if (button.id === 'ov-cloud-set') openSettingsTab('storage');
+    if (button.id === 'ov-cloud-set') {
+      openSettingsTab('storage');
+      $('set-cloudRoot').focus();
+      if (bridge) $('btn-browse-cloud').click();
+    }
     if (button.id === 'ov-recheck') Backup.refresh();
     if (button.id === 'ov-sweep') {
       button.disabled = true;
@@ -5862,15 +5896,7 @@ const Overview = (function () {
     clearAll();
     setView('media');
   });
-  function renderUpkeep() {
-    const el = $('ov-upkeep'); if (!el) return;
-    const go = (t) => { openSettings(); const tab = document.querySelector('#settabs [data-t="' + t + '"]'); if (tab) tab.click(); };
-    el.innerHTML = '<button class="btn small" data-up="history">Import WhatsApp history</button>'
-      + '<button class="btn small" data-up="ai">Set up AI sorting</button>'
-      + '<button class="btn small" data-up="connection">Manage sources</button>'
-      + '<button class="btn small" data-up="cleanup">Clean up</button>';
-    el.querySelectorAll('button[data-up]').forEach((b) => b.addEventListener('click', () => b.dataset.up === 'cleanup' ? setView('cleanup') : go(b.dataset.up)));
-  }
+  $('ov-cleanup').addEventListener('click', () => setView('cleanup'));
   function stat(n, label) {
     return '<div class="ov-stat"><div class="ov-n">' + n + '</div><div class="ov-l">' + escapeHtml(label) + '</div></div>';
   }
@@ -5901,7 +5927,6 @@ const Overview = (function () {
       statsEl.innerHTML = ['photos', 'videos', 'WhatsApp conversations', 'projects', 'albums'].map((l) => stat('–', l)).join('');
       renderRecent();
       renderBackup();
-      renderUpkeep();
       return;
     }
     statsEl.innerHTML = stat(photos, photos === 1 ? 'photo' : 'photos')
@@ -5915,7 +5940,6 @@ const Overview = (function () {
       + (kept ? stat(kept, 'finals kept') : '');
     renderRecent();
     renderBackup();
-    renderUpkeep();
     $('ov-projects-sec').hidden = !shownProjects.length;
     $('ov-albums-sec').hidden = !shownAlbums.length;
     renderFinals();
@@ -6072,22 +6096,36 @@ const Finals = (function () {
         return `<div class="fn-member${sug ? ' suggested' : ''}${kept ? ' kept' : ''}">${thumb(m)}
           ${kept ? '<span class="star">★ Kept</span>' : sug ? '<span class="star">✦ AI pick</span>' : ''}
           <div class="meta" title="${escapeHtml(m.docName || m.caption || '')}">${escapeHtml(new Date(m.ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))}${m.docName ? ' · ' + escapeHtml(m.docName) : m.caption ? ' · ' + escapeHtml(m.caption) : ''}</div>
-          <div class="act"><button class="btn small${sug && !kept ? ' primary' : ''}" data-keep="${escapeHtml(m.id)}">${kept ? 'Un-keep' : anyKept ? 'Keep this one too' : 'Keep this one'}</button></div></div>`;
+          <div class="act"><button class="btn small${sug && !kept ? ' primary' : ''}" data-keep="${escapeHtml(m.id)}">${kept ? 'Remove from Finals' : anyKept ? 'Keep this one too' : 'Keep this one'}</button></div></div>`;
       }).join('')}</div>
       <div class="fn-set-foot"><span class="muted small">${s.status === 'kept' ? 'Decided.' : s.status === 'dismissed' ? 'Dismissed — these stay as they are.' : 'Keeping one copies it into your Finals folder. The others are not touched.'}</span>
-        ${s.status === 'suggested' || s.status === 'pending' ? `<button class="btn small ghost" data-dismiss="${escapeHtml(s.id)}">Not versions / leave it</button>` : `<button class="btn small ghost" data-reopen="${escapeHtml(s.id)}">Reopen</button>`}</div>`;
+        ${s.status === 'suggested' || s.status === 'pending' ? `<button class="btn small ghost" data-dismiss="${escapeHtml(s.id)}">Dismiss set</button>` : `<button class="btn small ghost" data-reopen="${escapeHtml(s.id)}">Reopen</button>`}</div>`;
     return el;
   }
 
   function render() {
     if (!list) return;
-    if (sub && dirs) sub.innerHTML = `Keep a version to copy it to <span class="kbd">${escapeHtml(dirs.local)}</span>${dirs.cloud ? ' and <span class="kbd">' + escapeHtml(dirs.cloud) + '</span>' : ''}. Originals stay in the Library.`;
-    if (tabs) [...tabs.querySelectorAll('button')].forEach((b) => b.classList.toggle('active', b.dataset.status === tab));
     if (!loaded) { if (failed) showLoadError(list, 'your finals', enter); else showLoading(list, 'your finals'); return; }
+    const byStatus = {
+      suggested: sets.filter(s => s.status === 'suggested' || s.status === 'pending'),
+      kept: sets.filter(s => s.status === 'kept'),
+      dismissed: sets.filter(s => s.status === 'dismissed'),
+    };
+    const available = key => key === 'marks' ? marks.size : byStatus[key].length;
+    const buttons = [...tabs.querySelectorAll('button')];
+    for (const button of buttons) button.hidden = !available(button.dataset.status);
+    const visible = buttons.filter(button => !button.hidden);
+    tabs.hidden = visible.length < 2;
+    if (!available(tab)) tab = visible[0]?.dataset.status || 'suggested';
+    for (const button of buttons) {
+      button.classList.toggle('active', button.dataset.status === tab);
+      button.setAttribute('aria-pressed', String(button.dataset.status === tab));
+    }
+    if (dirs && byStatus[tab]?.length) sub.innerHTML = `Keep a copy in <span class="kbd">${escapeHtml(dirs.local)}</span>${dirs.cloud ? ' and <span class="kbd">' + escapeHtml(dirs.cloud) + '</span>' : ''}. Originals stay in the Library.`;
+    else sub.textContent = tab === 'marks' ? 'Finals folder · Originals stay in the Library.' : 'Keep a copy in Finals. Originals stay in the Library.';
     list.innerHTML = '';
     if (tab === 'marks') {
       const rows = [...marks.values()].sort((a, b) => b.at - a.at);
-      if (!rows.length) { list.innerHTML = emptyStateHtml('Nothing kept yet', 'Keep one from a set, or from any file\'s viewer with Keep as final.'); return; }
       for (const m of rows) {
         const r = allItems.find((x) => x.id === m.id);
         const el = document.createElement('div');
@@ -6095,16 +6133,14 @@ const Finals = (function () {
         el.innerHTML = `${r ? thumb(r) : '<div class="th file">📄</div>'}
           <div class="body"><div>${r ? escapeHtml(r.chat) + ' · ' + new Date(r.ts).toLocaleDateString() + (r.docName ? ' · ' + escapeHtml(r.docName) : '') : escapeHtml(m.id)}</div><div class="p">${escapeHtml(m.localPath || '')}${m.cloudPath ? '<br>' + escapeHtml(m.cloudPath) : ''}</div></div>
           <button class="btn small" data-show="${escapeHtml(m.localPath || '')}">📁 Show</button>
-          <button class="btn small ghost" data-keep="${escapeHtml(m.id)}">Un-keep</button>`;
+          <button class="btn small ghost" data-keep="${escapeHtml(m.id)}">Remove from Finals</button>`;
         list.appendChild(el);
       }
       return;
     }
-    const want = tab === 'kept' ? sets.filter((s) => s.status === 'kept') : tab === 'dismissed' ? sets.filter((s) => s.status === 'dismissed') : sets.filter((s) => s.status === 'suggested' || s.status === 'pending');
+    const want = byStatus[tab];
     if (!want.length) {
-      list.innerHTML = tab === 'suggested'
-        ? emptyStateHtml('No sets waiting', 'AI sorting can group similar photos and documents.', [{text:'AI settings', attrs:'data-finals-settings'}])
-        : emptyStateHtml(tab === 'kept' ? 'Nothing decided yet' : 'Nothing set aside', '');
+      list.innerHTML = emptyStateHtml('No versions to compare', 'Choose “Keep as final” in a file preview or use AI sorting to group similar files.', [{text:'AI settings', attrs:'data-finals-settings'}]);
       return;
     }
     for (const s of want) list.appendChild(setCard(s));
@@ -6198,6 +6234,7 @@ const Finals = (function () {
 /* ---------- Topics: what the conversations were about ---------------------- */
 const Topics = (function () {
   const list = $('tp-list'), themes = $('tp-themes'), search = $('tp-search'), chatSel = $('tp-chat');
+  const filters = $('tp-filters'), clear = $('tp-clear');
   let data = { topics: [], themes: [] };
   let loaded = false, failed = false;   // a failed read keeps the topics already shown
   let theme = '', q = '', chat = '';
@@ -6207,18 +6244,20 @@ const Topics = (function () {
 
   function render() {
     if (!list) return;
+    filters.hidden = !data.topics.length;
     const ql = q.toLowerCase();
     let rows = data.topics.slice().sort((a, b) => b.toTs - a.toTs);
     if (theme) rows = rows.filter((t) => t.theme && t.theme.id === theme);
     if (chat) rows = rows.filter((t) => t.chatId === chat);
     if (ql) rows = rows.filter((t) => [t.title, t.summary, t.chatName, (t.keywords || []).join(' '), (t.decisions || []).join(' ')].join(' ').toLowerCase().includes(ql));
-    if (themes) themes.innerHTML = data.themes.length
+    if (themes) themes.innerHTML = data.topics.length && data.themes.length
       ? `<button class="chip${!theme ? ' active' : ''}" data-theme="">All</button>` + data.themes.map((g) => `<button class="chip${theme === g.id ? ' active' : ''}" data-theme="${escapeHtml(g.id)}" title="${escapeHtml(g.description || '')}">${escapeHtml((g.emoji ? g.emoji + ' ' : '') + g.name)}<span class="n">${g.members}</span></button>`).join('')
       : '';
     if (chatSel) {
       // Rebuilt whenever the chats with topics change, so a chat that got its
       // first topics during this session can be picked too.
       const names = new Map(); for (const t of data.topics) names.set(t.chatId, t.chatName);
+      chatSel.hidden = names.size < 2;
       const entries = [...names.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
       const key = entries.map(([id, n]) => id + '\u0001' + n).join('\u0002');
       if (key !== chatKey || chatSel.options.length <= 1) {
@@ -6229,10 +6268,12 @@ const Topics = (function () {
     }
     if (!data.topics.length && failed) { showLoadError(list, 'topics', enter); return; }
     if (!data.topics.length && !loaded) { showLoading(list, 'topics'); return; }
+    clear.hidden = !(q || theme || chat);
+    $('tp-sub').textContent = rows.length.toLocaleString() + (rows.length === 1 ? ' topic' : ' topics');
     if (!rows.length) {
       list.innerHTML = data.topics.length
         ? emptyStateHtml('No topics match', 'Try another word, theme or chat.')
-        : emptyStateHtml('No topics yet', 'Topics are read from your conversations by the AI sorting. Turn it on in Settings, under AI & search.', [{ text: 'Open AI settings', attrs: 'data-topics-setup' }]);
+        : emptyStateHtml('No topics yet', 'AI sorting groups related messages in your conversations.', [{ text: 'Open AI settings', attrs: 'data-topics-setup' }]);
       list.querySelector('[data-topics-setup]')?.addEventListener('click', () => openSettingsTab('ai'));
       return;
     }
@@ -6254,7 +6295,12 @@ const Topics = (function () {
 
   async function enter() {
     if (!loaded) { failed = false; render(); }
-    try { data = await requestJson('/api/topics'); loaded = true; failed = false; } catch (_) { failed = true; }
+    try {
+      data = await requestJson('/api/topics');
+      if (chat && !data.topics.some(t => t.chatId === chat)) chat = '';
+      if (theme && !data.themes.some(g => g.id === theme)) theme = '';
+      loaded = true; failed = false;
+    } catch (_) { failed = true; }
     render();
   }
   if (themes) themes.addEventListener('click', (e) => { const b = e.target.closest('button[data-theme]'); if (!b) return; theme = b.dataset.theme; shown = PAGE; render(); });
@@ -6268,7 +6314,14 @@ const Topics = (function () {
     Convo.openAt(t.chatId, t.fromTs, t.chatName);
   });
   // One theme, opened from somewhere else. enter() draws with it once the topics are in.
-  function openTheme(id) { theme = String(id || ''); shown = PAGE; render(); }
+  function openTheme(id) {
+    q = search.value = '';
+    chat = chatSel.value = '';
+    theme = String(id || '');
+    shown = PAGE;
+    render();
+  }
+  clear.addEventListener('click', () => { openTheme(''); search.focus(); });
   return { enter, render, openTheme };
 })();
 
@@ -6499,7 +6552,7 @@ window.DashboardResume = (() => {
   const filterFields = { contentScope: 'content-scope', fileType: 'document-type', exact: 'f-exact', dir: 'f-dir', album: 'f-album', project: 'f-project', tag: 'f-tag', backup: 'f-backup', final: 'f-final', from: 'f-from', to: 'f-to', sort: 'f-sort' };
   function snapshot() {
     if (restoring || document.querySelector('[aria-modal="true"]:not(.hidden):not(#lightbox):not(#reels), #cl-groups input:checked, #cl-quar-list input:checked') || window.Workspace?.hasSelection()) return { stayOpen: true };
-    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'ov-ask-q', 'find-q', 'tp-search'].some(id => $(id)?.value)) return { stayOpen: true };
+    if ((currentView === 'convo' && Convo.hasSearch()) || currentView === 'status' || ['st-text', 'st-ai-prompt', 'find-q', 'tp-search'].some(id => $(id)?.value)) return { stayOpen: true };
     const scrollTop = window.scrollY;
     const state = { view: currentView, scrollTop };
     if (currentView === 'overview') state.connectionsOpen = $('home-connections').open;

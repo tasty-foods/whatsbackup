@@ -778,6 +778,23 @@ test('refreshing the conversation list keeps the focused chat and the place in t
   assert.deepEqual(c.rows(), ['c', 'a', 'b'], 'drawn again after the list was replaced by something else');
 });
 
+test('the project filter appears when projects are available and resets if removed', async () => {
+  const c = await conversations();
+  const select = c.$('convo-projects');
+  assert.equal(select.hidden, true);
+  c.context.AI.chatGroups = () => [{ id: 'work', name: 'Work' }];
+  c.context.AI.chatLabelFor = id => id === 'b' ? { groupId: 'work', groupName: 'Work' } : null;
+  await c.view.enter();
+  assert.equal(select.hidden, false);
+  select.value = 'work';
+  select.fire('change');
+  assert.deepEqual(c.rows(), ['b']);
+  c.context.AI.chatGroups = () => [];
+  await c.view.enter();
+  assert.equal(select.hidden, true);
+  assert.deepEqual(c.rows(), ['a', 'b', 'c']);
+});
+
 test('without a phone, leaving Conversations keeps the search and the list', async () => {
   for (const state of [null, { paired: false, messages: 0 }]) {
     const c = await conversations(state);

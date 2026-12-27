@@ -4,19 +4,14 @@
 /* Same gutters and width as Overview and Clean up, so headings line up with
    the title in the top bar on every view. */
 .topicsview, .finalsview { padding: 28px var(--ui-space, 20px) 45px; max-width: 1500px; margin: 0 auto; }
-.ov-ask { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; margin: 14px 0 18px; }
-.sv-ask-row { display: flex; gap: 8px; }
-.sv-ask-row input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--stroke-control, var(--line)); color: var(--text);
-  border-radius: var(--r-sm); padding: 9px 12px; font: inherit; }
-.sv-ask-row input:focus { border-color: var(--accent2); }
-.ov-ask p { margin: 8px 0 0; }
 mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 
 /* Topics */
-.tp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
-.tp-actions { display: flex; gap: 8px; align-items: center; }
+.tp-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.tp-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.tp-actions :is(input,select) { max-width: min(100%, 300px); min-width: 0; }
 .tp-actions input, .tp-actions select { background: var(--panel); border: 1px solid var(--stroke-control, var(--line)); color: var(--text); border-radius: var(--r-sm); padding: 6px 12px; font: inherit; font-size: var(--fs-sm); }
-.tp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-top: 10px; }
+.tp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 10px; margin-top: 10px; overflow-wrap: anywhere; }
 .tp-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; cursor: pointer; color: var(--text); font: inherit; text-align: left; }
 .tp-card:hover { border-color: var(--accent2); }
 .tp-card .t { font-weight: 600; font-size: 14px; }
@@ -41,6 +36,7 @@ mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); colo
 
 /* Finals */
 .fn-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+#fn-sub { flex: 1 1 300px; margin: 5px 0; overflow-wrap: anywhere; }
 .fn-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .fn-set { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
 .fn-set-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -61,12 +57,12 @@ mark, .hl { background: color-mix(in srgb, var(--accent) 24%, transparent); colo
 .fn-member.kept .star { background: var(--warn-soft); color: var(--warn); }
 .fn-member .meta { padding: 6px 8px 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fn-member .act { padding: 4px 8px 8px; }
-.fn-member .act .btn { width: 100%; }
+.fn-member .act .btn { width: 100%; white-space: normal; }
 .fn-set-foot { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .fn-set-foot .muted { flex: 1; }
-.fn-mark { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.fn-mark { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
 .fn-mark img, .fn-mark .th.file { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; background: var(--panel2); display: grid; place-items: center; font-size: 26px; color: var(--muted); flex: none; }
-.fn-mark .body { flex: 1; min-width: 0; font-size: 12.5px; }
+.fn-mark .body { flex: 1 1 160px; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .fn-mark .body .p { color: var(--muted); font-size: 11px; word-break: break-all; }
 
 /* Gallery marks */

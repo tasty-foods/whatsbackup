@@ -9,16 +9,12 @@ window.ArchiveTools=(()=>{
     if (format === 'file' && /\.doc$/i.test(LibraryOrder.filename(rec))) return 'text';
     return ['pdf', 'text', 'audio'].includes(format) ? format : 'other';
   }
-  const files=document.createElement('section');files.id='document-file-tools';files.className='archive-tool-card hidden';files.setAttribute('aria-label','Document tools');
-  files.innerHTML='<label>File type <select class="txt" id="document-type"><option value="">All files</option><option value="pdf">PDF</option><option value="sheets">Spreadsheets</option><option value="text">Text &amp; documents</option><option value="audio">Audio</option><option value="other">Other files</option></select></label><button class="btn small" id="documents-capture">Capture settings</button>';
-  document.getElementById('media-toolbar').after(files);
   $('document-type').onchange = event => {
     F.fileType = event.target.value;
-    if (incompatibleFileFilters()) F.exact = $('f-exact').value = '';
+    // The toolbar choice replaces a shortcut such as Documents or Voice notes.
+    if (F.exact) F.exact = $('f-exact').value = '';
     render(allItems);
   };
-  $('documents-capture').onclick=()=>openSettingsTab('capture');
-  const gmailLink=document.createElement('button');gmailLink.className='btn small';gmailLink.textContent='Gmail attachments';gmailLink.onclick=()=>{openSettingsTab('connection');window.Connections?.jumpTo('Gmail');};files.append(gmailLink);
 
   const cloud = document.createElement('section');
   cloud.className = 'sec';
@@ -121,12 +117,30 @@ window.ArchiveTools=(()=>{
     } catch (_) {}
   }
 
-  const exact=document.createElement('section');exact.className='archive-tool-card';exact.setAttribute('aria-label','Exact duplicate finder');exact.innerHTML='<div><b>Find identical copies, including documents.</b><p>Compare complete file contents. One original stays; selected extra copies go to Set aside first, where they can be restored.</p></div><div class="row wrap"><button class="btn primary" id="duplicates-scan">Find exact duplicates</button><button class="btn hidden" id="duplicates-stop">Stop scan</button></div><p id="duplicates-progress" role="status" class="muted small">No full-content scan has run yet.</p>';
+  const exact=document.createElement('section');exact.className='archive-tool-card';exact.setAttribute('aria-label','Exact duplicate finder');
+  exact.innerHTML='<div><b>Identical files</b><p>One original stays. You can review extra copies and restore any you set aside.</p><p id="duplicates-progress" role="status" class="muted small"></p></div>'
+    +'<div class="row wrap"><button class="btn primary" id="duplicates-scan">Find exact duplicates</button><button class="btn hidden" id="duplicates-stop">Stop scan</button></div>';
   document.querySelector('#view-cleanup .cl-head').after(exact);
   let wasScanning=false, lastFinish=0, lookedAt=0;
   $('duplicates-scan').onclick=async()=>{try{const r=await post('/api/cleanup/exact/scan');if(r.error)throw Error(r.error);await refreshDuplicates();}catch(e){toast(e.message);}};
   $('duplicates-stop').onclick=async()=>{try{await post('/api/cleanup/exact/stop');await refreshDuplicates();}catch(e){toast(e.message);}};
-  async function refreshDuplicates(){lookedAt=Date.now();try{const s=await requestJson('/api/cleanup/exact');$('duplicates-scan').disabled=s.running;$('duplicates-stop').classList.toggle('hidden',!s.running);$('duplicates-progress').textContent=s.running?`Reading ${s.processed||0} of ${s.total||0} files…`:s.phase==='idle'?'Automatic scan pending. Start now to check sooner.':`Last scan: ${s.groups?.length||0} ${s.groups?.length===1?'group':'groups'} of identical files${s.cancelled?' · scan stopped':''}. Review extra copies below.`;if(!s.running && (wasScanning || (s.finishedAt && lastFinish!==s.finishedAt))){lastFinish=s.finishedAt;$('cl-refresh').click();}wasScanning=s.running;}catch(_) {lookedAt=0;}}
+  async function refreshDuplicates(){
+    lookedAt=Date.now();
+    try {
+      const s=await requestJson('/api/cleanup/exact');
+      $('duplicates-scan').classList.toggle('hidden',!!s.running);
+      $('duplicates-stop').classList.toggle('hidden',!s.running);
+      const count=s.groups?.length||0;
+      $('duplicates-progress').textContent=s.running ? `Reading ${s.processed||0} of ${s.total||0} files…`
+        : s.phase==='idle' ? 'Automatic scan pending.'
+        : s.cancelled ? 'Scan stopped.'
+        : s.phase==='error' ? 'Scan failed. Try again.'
+        : s.failed || s.missing || s.cloudOffline ? 'Scan incomplete. Some files were unavailable.'
+        : count ? `${count} ${count===1?'group':'groups'} of identical files found.` : 'No identical files found.';
+      if(!s.running && (wasScanning || (s.finishedAt && lastFinish!==s.finishedAt))){lastFinish=s.finishedAt;$('cl-refresh').click();}
+      wasScanning=s.running;
+    } catch(_) {lookedAt=0;}
+  }
   const loadCloudOptions=async()=>{try{const s=await requestJson('/api/settings');if (layout.value !== s.settings.cloudLayout) clearPlan(); layout.value = s.settings.cloudLayout || 'content'; updateControls();}catch(_) {}};
   const storagePane = document.querySelector('[data-pane="storage"]');
   function storageVisible() { return !$('settings').classList.contains('hidden') && !storagePane.classList.contains('hidden'); }

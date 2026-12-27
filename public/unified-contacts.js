@@ -173,7 +173,7 @@ function createUnifiedContacts(call) {
     counts('suggestions', people.filter(p => p.other).length, 'Suggestions');
     field('title').textContent = count(people.filter(p => !p.other).length);
     field('destination').textContent = destination ? 'Main Google account · ' + account(destination.id) :
-      accounts.length ? 'Choose a main account for names and new Google copies.' : 'Connect Google to see your saved contacts here.';
+      accounts.length ? 'Choose a main account in Accounts to copy contacts.' : people.length ? '' : 'Connect Google or read your phonebook to get started.';
     field('plan').hidden = !destination;
     field('setup').hidden = !!data.configured;
     field('auto-label').hidden = !destination && !data.auto;
@@ -185,12 +185,16 @@ function createUnifiedContacts(call) {
       phone.phonebook === false ? 'This phone does not share contacts.' :
       phone.contactsAt ? 'Last read ' + new Date(phone.contactsAt).toLocaleString() : 'Allow contact access on your phone.';
     const previous = source.value;
-    source.replaceChildren(new Option('All sources', ''), new Option('Phone', 'phone'), new Option('WhatsApp', 'whatsapp'));
+    const available = new Set(people.flatMap(sourcesOf));
+    source.replaceChildren(new Option('All sources', ''));
+    for (const id of ['phone', 'whatsapp']) {
+      if (available.has(id)) source.add(new Option(label(id), id));
+    }
     field('accounts').replaceChildren();
     for (const a of accounts) {
       const name = account(a.id), row = node('div', '', 'book-line'), text = node('div');
       const active = destination === a;
-      source.add(new Option(name, a.id));
+      if (available.has(a.id)) source.add(new Option(name, a.id));
       text.append(node('strong', name), node('p', !a.email || a.legacy ? 'Reconnect to verify your email before copying.' :
         (active ? 'Main account' : 'Google Contacts') + (a.separate ? ' · Separate sign-in' : '') + (a.other ? ' · Gmail suggestions on' : '')));
       row.append(text);
@@ -211,9 +215,12 @@ function createUnifiedContacts(call) {
       for (const b of row.querySelectorAll('button')) b.setAttribute('aria-label', b.textContent + ' ' + name);
       field('accounts').append(row);
     }
-    source.add(new Option('Missing on phone', 'missing'));
-    if (Array.from(source.options).some(o => o.value === previous)) source.value = previous;
-    if (!destination) showSettings(true);
+    if (available.has('phone') && people.some(p => !p.accounts.includes('phone'))) {
+      source.add(new Option('Missing on phone', 'missing'));
+    }
+    source.hidden = source.options.length <= 2;
+    if (!source.hidden && Array.from(source.options).some(o => o.value === previous)) source.value = previous;
+    if (!people.length && !destination) showSettings(true);
     warnings.textContent = [...errors.map(e => label(e.accountId) + ' · ' + e.error),
       data.syncError || (data.needsReview && 'Some phone contacts were left out. Check Review or Copy to Google.')].filter(Boolean).join('  ');
     render();
@@ -323,7 +330,8 @@ function createUnifiedContacts(call) {
       field(id).classList.toggle('active', mode === id);
       field(id).setAttribute('aria-pressed', String(mode === id));
     }
-    field('tabs').hidden = field('heading').hidden = !!plan;
+    field('heading').hidden = !!plan;
+    field('tabs').hidden = !!plan || (field('review').hidden && field('suggestions').hidden);
     field('copy').hidden = !plan;
     field('tip').hidden = !!plan || (!comparing && mode === 'all');
     field('merge').hidden = !!comparing || mode !== 'review' || !data.accounts?.length;
@@ -337,8 +345,13 @@ function createUnifiedContacts(call) {
     } else help.textContent = mode === 'review' ? 'Open a contact to compare sources. Check the account in Google before merging.' :
       'Gmail’s Other contacts stay separate. Save a suggestion in Google Contacts to include it here.';
     field('count').textContent = rows.length ? (q || scope ? count(rows.length) : '') :
-      q || scope ? 'No matches. Try another name or source.' :
+      q || scope ? 'No matches. ' :
       plan ? 'No new contacts to copy.' : 'No contacts yet. Connect an account or read the phonebook.';
+    if (!rows.length && (q || scope)) field('count').append(button('Clear filters', () => {
+      search.value = source.value = '';
+      search.oninput();
+      search.focus();
+    }));
     const rank = p => mode === 'review' && !comparing ? (p.duplicate ? 0 : comparisons.has(p) ? 1 : 2) : 0;
     rows.sort((a,b) => rank(a) - rank(b) || Number(!a.names.length) - Number(!b.names.length));
     list.replaceChildren(...rows.slice(0, limit).map(entry));

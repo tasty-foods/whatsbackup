@@ -116,7 +116,7 @@ window.Workspace = (() => {
   function onView(view) {
     const inFavourites = view === 'media' && F.favorite;
     scheduleLocation();
-    node('document-file-tools')?.classList.toggle('hidden', view !== 'media' || F.kind !== 'files');
+    node('document-type').classList.toggle('hidden', view !== 'media' || F.kind !== 'files');
     const mediaNav = document.querySelector('#viewtoggle [data-v="media"]');
     for (const [button, active] of [[mediaNav, view === 'media' && !inFavourites], [node('nav-favorites'), inFavourites]]) {
       button.classList.toggle('active', active);

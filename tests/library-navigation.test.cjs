@@ -20,6 +20,8 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     store.addRecord({ id: 'photo', sample: true, filename: 'Pier.jpg', kind: 'image', ts: Date.now(), dir: 'in', source: 'whatsapp' });
     store.addRecord({ id: 'voice', sample: true, filename: 'Directions.ogg', kind: 'voice', ts: Date.now() - 5000, dir: 'in', source: 'whatsapp' });
     store.addRecord({ id: 'doc', filename: 'Timetable.pdf', kind: 'document', mimetype: 'application/pdf', ts: Date.now() - 9000, dir: 'in', source: 'whatsapp' });
+    const query = 'Blue Harbour';
+    require('../src/messages').addMessage({ id: 'boat', chatId: 'travel', chatName: 'Travel', ts: Date.now(), body: query });
     server = require('../src/web')().listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = 'http://127.0.0.1:' + server.address().port;
@@ -30,11 +32,13 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     await page.setRequestInterception(true);
     const mark = fs.readFileSync(path.join(__dirname, '../public/wb-monogram.svg'));
     let retries = 0;
+    const searches = [];
     page.on('request', request => {
       const url = new URL(request.url());
       if (url.protocol === 'data:' || url.protocol === 'blob:') return request.continue();
       if (url.origin !== base) { errors.push(url.origin); return request.abort(); }
       if (url.pathname.startsWith('/api/thumbnail/')) return request.respond({ contentType: 'image/svg+xml', body: mark });
+      if (url.pathname === '/api/find' || url.pathname === '/api/find/assistant') searches.push(JSON.parse(request.postData()));
       if (url.pathname === '/api/content/search' && !retries++) return request.respond({ status: 503, body: 'Offline' });
       return request.continue();
     });
@@ -56,6 +60,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     await page.setViewport({ width: 1024, height: 740 });
     await page.goto(base);
     await page.waitForSelector('.tile[data-id="photo"]', { visible: true });
+    await page.waitForSelector('#document-type', { hidden: true });
     await fits('#media-toolbar');
     await snap('toolbar');
     assert.ok(await page.$('#f-backup:disabled'));
@@ -68,6 +73,9 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
       await click('[data-browse="document"]');
       assert.deepEqual(await tiles(), ['doc']);
       assert.ok(await page.$('#kind [data-kind="files"][aria-pressed="true"]'));
+      await page.select('#document-type', 'audio');
+      assert.deepEqual(await tiles(), ['voice']);
+      assert.equal(await page.$('#activebar [data-clear]'), null, 'no repeated type or stale shortcut');
       await click('#kind [data-kind="' + category + '"]');
       assert.deepEqual(await tiles(), category ? ['photo'] : ['doc', 'photo', 'voice']);
       assert.equal(await page.$eval('#f-exact', n => n.value), '');
@@ -76,6 +84,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     await click('.tile[data-id="photo"] .tile-open');
     assert.ok(await page.$('.tile[data-id="photo"] input:checked'));
     await click('#kind [data-kind="files"]');
+    await page.waitForSelector('#media-toolbar #document-type', { visible: true });
     assert.match(await page.$eval('#selection-count', n => n.textContent), /1 outside this view/);
     await click('#select-all');
     assert.match(await page.$eval('#selection-count', n => n.textContent), /3 selected/);
@@ -106,6 +115,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     await click('#kind [data-kind="files"]');
     assert.ok(await page.$('.tile[data-id="voice"]'));
     await page.select('#library-source', 'gmail');
+    assert.equal(await page.$('#empty [data-library-action="search-archive"]'), null);
     await click('#empty [data-library-action="all-sources"]');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'library-source');
     await click('#library-view');
@@ -117,9 +127,21 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Library controls keep a narrow wi
     await click('#save-view');
     await click('#save-view-cancel');
     await page.waitForFunction(() => document.activeElement.id === 'library-view');
-    await page.type('#search', 'no such file');
+    await page.type('#search', query);
     await page.keyboard.press('Enter');
     await click('#empty [data-library-action="retry"]');
+    await page.waitForSelector('#empty [data-library-action="clear"]', { visible: true });
+    await page.waitForSelector('#activebar .clear', { hidden: true });
+    await click('#empty [data-library-action="search-archive"]');
+    await page.waitForSelector('#find-out [data-key="message:boat"]', { visible: true });
+    assert.equal(await page.$eval('#find-q', n => n.value), query);
+    assert.equal(searches.length, 1);
+    assert.equal(searches[0].ai, false);
+    await click('#workspace-back');
+    await page.waitForSelector('#search', { visible: true });
+    assert.equal(await page.$eval('#search', n => n.value), query);
+    assert.ok(await page.$('#kind [data-kind="files"][aria-pressed="true"]'));
+    assert.equal(await page.$eval('#f-sort', n => n.value), 'old');
     await click('#empty [data-library-action="clear"]');
     assert.deepEqual(await tiles(), ['doc', 'photo', 'voice']);
     assert.deepEqual(errors, []);

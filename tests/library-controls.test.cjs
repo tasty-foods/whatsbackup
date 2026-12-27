@@ -27,6 +27,11 @@ test('empty Library offers the next available action for each source, search or 
   assert.doesNotMatch(empty(), /Import WhatsApp/);
   context.lastStateSeen.status = 'ready';
   assert.match(empty(), /Import WhatsApp/);
+  context.F.q = 'letter';
+  assert.doesNotMatch(empty(), /search-archive/);
+  context.lastStateSeen.conversations = { messages: 1 };
+  assert.match(empty(), /search-archive/);
+  context.F.q = '';
   context.allItems.push({ id: 'one' });
   context.F.source = 'keyphone';
   assert.match(empty(), /Open Phone/);
@@ -35,9 +40,11 @@ test('empty Library offers the next available action for each source, search or 
   context.F = { favorite: true };
   assert.match(empty(), /Browse the Library/);
   context.F = { q: 'letter' };
+  assert.match(empty(), /search-archive/);
   assert.match(empty(), /Clear filters/);
   context.window.ContentSearch = { state: () => 'failed' };
   assert.match(empty(), /Retry local search/);
+  assert.doesNotMatch(empty(), /search-archive/);
   assert.doesNotMatch(empty(), /No matching/);
 });
 

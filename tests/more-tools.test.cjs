@@ -1,0 +1,75 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { once } = require('node:events');
+
+if (process.env.WB_TEST_CITATION_CHROME) test('More tools only offers available choices and can clear all topic filters', async t => {
+  const home = process.env.WB_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-more-tools-'));
+  process.env.WB_NO_WHATSAPP = '1';
+  delete process.env.WA_CLOUD_DIR;
+  let server, browser;
+  t.after(async () => {
+    await browser?.close();
+    server?.close();
+    server?.closeAllConnections();
+    require('../src/cleanup').shutdown();
+    require('../src/messages').close();
+    assert.ok(path.basename(home).startsWith('wb-more-tools-'));
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  require('../src/store').ensureDirs();
+  require('../src/settings').write({ setupComplete: true, statusPaused: true, statusConsent: true, statusDryRun: true });
+  server = require('../src/web')().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  browser = await require('puppeteer').launch({ executablePath: process.env.WB_TEST_CITATION_CHROME, headless: true });
+  const page = await browser.newPage(), errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(8000);
+  const view = name => page.evaluate(name => setView(name), name);
+  const visible = selector => page.waitForSelector(selector, { visible: true });
+  await page.goto(base);
+  await view('cleanup');
+  await page.waitForFunction(() => document.querySelector('#cl-summary').textContent.includes('No suggestions'));
+  assert.ok(await page.$('#cl-import-actions[hidden]'));
+  assert.ok(await page.$('#cl-quar[hidden]'));
+  await view('status');
+  await visible('#st-main');
+  assert.ok(await page.$('#st-folder-line[hidden]'));
+  assert.ok(await page.$('#st-writer:not([open])'));
+  await page.select('#ns-source', 'folder');
+  await visible('#st-folder-line');
+  await page.select('#ns-source', 'ai');
+  await visible('#st-ai-prompt');
+  assert.ok(await page.$('#st-folder-line[hidden]'));
+  await view('finals');
+  await visible('[data-finals-settings]');
+  assert.ok(await page.$('#fn-tabs[hidden]'));
+  await view('topics');
+  await visible('[data-topics-setup]');
+  assert.ok(await page.$('#tp-filters[hidden]'));
+  // The dashboard may receive its first topics or saved final after startup.
+  await page.evaluate(async () => {
+    const topics = ['Boat', 'Train'].map((title, i) => ({ title, id: String(i), chatName: title, chatId: title, fromTs: 1, toTs: 2, msgCount: 2 }));
+    const original = window.fetch;
+    window.fetch = (url, init) => {
+      if (url === '/api/topics') return Response.json({ topics, themes: [] });
+      if (url === '/api/finals/marks') return Response.json([{ id: 'photo', localPath: 'Photo.jpg', at: 1 }]);
+      return original(url, init);
+    };
+    await Topics.enter();
+  });
+  await page.select('#tp-chat', 'Train');
+  await page.type('#tp-search', 'Boat');
+  await visible('#tp-list .empty-state');
+  await page.click('#tp-clear');
+  assert.equal(await page.$$eval('.tp-card', cards => cards.length), 2);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'tp-search');
+  await view('finals');
+  await visible('#fn-list .fn-mark');
+  assert.ok(await page.$('#fn-tabs[hidden]'));
+  assert.deepEqual(errors, []);
+});

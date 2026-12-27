@@ -46,7 +46,7 @@
       <button id="app-exit" class="quit-button" aria-label="Quit WhatsBackUp" title="Quit WhatsBackUp completely">⏻</button></div></div></aside>
   <main class="app-workspace" id="workspace-content" tabindex="-1"><header class="workspace-topbar"><div class="workspace-location">
         <button type="button" id="workspace-back" class="back-link" aria-label="Back" title="Back" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
-        <h1 id="workspace-title" tabindex="-1">Search</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search media in your archive" type="search" placeholder="Find a photo or file…" autocomplete="off">
+        <h1 id="workspace-title" tabindex="-1">Search</h1></div><div class="workspace-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" aria-label="Search Library file names and contents" type="search" placeholder="Search file names and contents…" autocomplete="off">
       <button type="button" class="ask-door" id="ask-door" aria-keyshortcuts="Control+K">Search the archive…</button><kbd>Ctrl K</kbd></div><div class="connection-menu">
         <button type="button" class="btn" popovertarget="connection-list" id="connection-button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Connections
@@ -271,6 +271,14 @@
         <button data-kind="videos" aria-pressed="false">Videos</button>
         <button data-kind="files" aria-pressed="false" title="Documents, spreadsheets, voice notes and other audio">Files &amp; audio</button>
       </div>
+      <select id="document-type" class="sort hidden" aria-label="File type">
+        <option value="">All file types</option>
+        <option value="pdf">PDF</option>
+        <option value="sheets">Spreadsheets</option>
+        <option value="text">Text &amp; documents</option>
+        <option value="audio">Audio</option>
+        <option value="other">Other files</option>
+      </select>
       <select id="library-source" class="sort" aria-label="Source"><option value="">All sources</option></select>
       <button id="filters-open" class="btn" aria-controls="filterbar" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></svg>
@@ -403,19 +411,19 @@
           <label class="chat-search-label" for="convo-search">Chats</label>
           <button class="btn small" id="sms-new" hidden>New SMS</button>
         </div>
-        <input id="convo-search" type="search" placeholder="Search chats and messages" autocomplete="off" />
+        <input id="convo-search" type="search" placeholder="Search chats and messages" dir="auto" autocomplete="off" aria-controls="chats" />
         <div class="seg" id="convo-channels" role="group" aria-label="Message source" hidden>
           <button data-channel="all" aria-pressed="true" class="active">All</button>
           <button data-channel="whatsapp" aria-pressed="false">WhatsApp</button>
           <button data-channel="sms" aria-pressed="false">SMS</button>
         </div>
         <p id="convo-notice" role="status" hidden></p>
-        <div id="convo-browse-options">
-          <div class="chipsrow" id="convo-projects"></div>
+        <div id="convo-browse-options" hidden>
+          <select id="convo-projects" aria-label="Filter chats by project" hidden></select>
           <label class="sortlbl"><svg class="conv-sort-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h12M3 11h9M3 16h6M17 10v10m-4-4 4 4 4-4"/></svg>
             <select id="convo-sort" aria-label="Sort chats">
               <option value="recent">Latest first</option>
-              <option value="project">Project</option>
+              <option value="project" hidden>Project</option>
               <option value="name">Name A–Z</option>
             </select>
           </label>
@@ -427,7 +435,7 @@
       <div class="thread-head" id="thread-head"><span class="th-name">Messages</span></div>
       <div class="thread-topics hidden" id="thread-topics"></div>
       <div class="thread-body" id="thread-body">
-        <div class="thread-placeholder empty-state"><p class="empty-title">No conversation open</p><p class="empty-hint">Choose a conversation on the left to read its messages.</p></div>
+        <div class="thread-placeholder empty-state"><p class="empty-title">Choose a chat to read its messages</p></div>
       </div>
       <button id="convo-latest" class="btn small" hidden><span aria-hidden="true">↓</span> Latest</button>
       <form id="sms-reply" autocomplete="off" hidden>
@@ -451,8 +459,7 @@
       <div class="desk-portal">
         <canvas id="desk-orbit" aria-hidden="true"></canvas>
         <div class="desk-core">
-          <h2 class="find-title" id="sv-title">Find in your archive</h2>
-      <form class="find-box" id="find-form" role="search">
+          <form class="find-box" id="find-form" role="search" aria-label="Search your archive">
             <svg class="find-glass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
             <textarea id="find-q" rows="1" role="searchbox" dir="auto" autocomplete="off" spellcheck="false" enterkeyhint="search" maxlength="500" placeholder="Search messages, photos and files…" aria-label="Search your archive" aria-describedby="find-status"></textarea>
             <button class="find-tool hidden" type="button" id="find-clear" aria-label="Clear the box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
@@ -464,17 +471,15 @@
         </div>
       </div>
       <div class="search-options">
-        <label class="find-ai" id="find-ai-wrap"><input type="checkbox" id="find-ai"><span id="find-ai-text">Use AI</span></label>
-        <button type="button" data-settings-tab="ai" class="desk-ai-settings">AI settings</button>
+        <label class="find-ai" id="find-ai-wrap" hidden><input type="checkbox" id="find-ai"><span id="find-ai-text">Use AI</span></label>
+        <button type="button" data-settings-tab="ai" class="desk-ai-settings" id="find-ai-settings">AI settings</button>
+        <span class="find-status" id="find-status" role="status" aria-live="polite"></span>
       </div>
       <div class="find-listen hidden" id="find-listen" role="status" aria-live="polite">
         <span class="find-level" aria-hidden="true"><i id="find-level"></i></span>
         <span id="find-listen-text">Listening. Speak now.</span>
         <button class="find-link" type="button" id="find-listen-stop">Done</button>
         <button class="find-link" type="button" id="find-listen-cancel">Cancel</button>
-      </div>
-      <div class="find-under">
-        <span class="find-status" id="find-status" role="status" aria-live="polite"></span>
       </div>
     </header>
     <div id="desk-intro"></div>
@@ -496,14 +501,12 @@
 
   <!-- ===== Topics: what the conversations were about, stretch by stretch ===== -->
   <div id="view-topics" class="topicsview hidden">
-    <div class="tp-head">
-      <div>
-        <h2 class="section-title">Topics</h2>
-        <p class="muted small" id="tp-sub">Pick a topic to open the matching messages.</p>
-      </div>
+    <div class="tp-head" id="tp-filters" hidden>
+      <span class="muted small" id="tp-sub" role="status"></span>
       <div class="tp-actions">
         <input id="tp-search" type="search" placeholder="Filter topics…" aria-label="Filter topics" autocomplete="off" />
         <select id="tp-chat" aria-label="Chat"><option value="">Every chat</option></select>
+        <button type="button" id="tp-clear" class="btn small" hidden>Clear filters</button>
       </div>
     </div>
     <div class="chipsrow" id="tp-themes"></div>
@@ -513,15 +516,12 @@
   <!-- ===== Finals: versions of one thing, and which to keep ===== -->
   <div id="view-finals" class="finalsview hidden">
     <div class="fn-head">
-      <div>
-        <h2 class="section-title">Finals</h2>
-        <p class="muted small" id="fn-sub">Compare versions. Keep one in your Finals folder. Originals stay in the Library.</p>
-      </div>
+      <p class="muted small" id="fn-sub">Keep a copy in Finals. Originals stay in the Library.</p>
       <div class="fn-actions">
         <button class="btn" id="fn-detect">Look for new sets</button>
       </div>
     </div>
-    <div class="chipsrow" id="fn-tabs">
+    <div class="chipsrow" id="fn-tabs" hidden>
       <button class="chip active" data-status="suggested">Suggested</button>
       <button class="chip" data-status="kept">Decided</button>
       <button class="chip" data-status="dismissed">Dismissed</button>
@@ -557,16 +557,10 @@
     <details class="home-group"><summary>Archive details and tools</summary>
     <details class="overview-scope"><summary>Filter archive totals by source</summary><div class="ov-sources"><span class="muted small">Show</span><div class="seg" id="ov-sources"></div></div>
     </details><div class="ov-stats" id="ov-stats"></div>
-    <section class="ov-ask" id="ov-ask">
-      <div class="sv-ask-row">
-        <input id="ov-ask-q" type="text" placeholder="Ask about a saved message or file…" aria-label="Ask your archive" />
-        <button class="btn primary" id="ov-ask-go">Ask</button>
-      </div>
-      <p class="muted small">Optional AI includes links to the sources it uses.</p>
-    </section>
-    <div class="ov-sec">
-      <h2 class="section-title">Keep it up to date</h2>
-      <div class="ov-upkeep" id="ov-upkeep"></div>
+    <div class="ov-upkeep">
+      <button class="btn small" data-settings-tab="history">Import older chats</button>
+      <button class="btn small" data-settings-tab="ai">AI settings</button>
+      <button class="btn small" id="ov-cleanup">Clean up</button>
     </div>
     <div class="ov-sec" id="ov-finals-sec">
       <h2>Finals to decide <span class="muted small" id="ov-fin-count"></span></h2>
@@ -593,15 +587,11 @@
 
   <div id="view-cleanup" class="cleanup hidden">
     <div class="cl-head">
-      <div>
-        <h2 class="section-title">Review files for cleanup</h2>
-        <p class="muted small" id="cl-summary">Looking&hellip;</p>
-      </div>
+      <p id="cl-summary" role="status">Looking&hellip;</p>
       <div class="cl-actions">
         <button class="btn" id="cl-refresh">Check again</button>
       </div>
     </div>
-    <p class="muted small cl-note">You can restore files from Set aside. Only <em>Delete forever</em> removes the saved copies permanently.</p>
     <section id="cl-imports" aria-labelledby="cl-imports-title">
       <div class="cl-import-heading">
         <h3 id="cl-imports-title">Review imports</h3>
@@ -615,7 +605,7 @@
         <span>Hold likely Gmail logos and tracking pixels here</span>
       </label>
       <p class="muted small" id="cl-hold-status" role="status"></p>
-      <div class="cl-import-actions">
+      <div class="cl-import-actions" id="cl-import-actions" hidden>
         <select aria-label="Filter import suggestions" id="cl-import-filter" class="txt"></select>
         <label class="cl-all"><input type="checkbox" id="cl-import-all"> Select shown</label>
         <span class="muted small" id="cl-import-total" aria-live="polite"></span>
@@ -640,13 +630,14 @@
       <header><h2 id="cl-preview-title">Held image</h2><form method="dialog"><button class="btn small">Close</button></form></header>
       <div id="cl-preview-body"></div>
     </dialog>
-    <div class="cl-head" id="cl-other">
+    <div class="cl-head" id="cl-other" hidden>
       <h3>Other suggestions</h3>
       <button class="btn primary" id="cl-quarantine" disabled>Set aside selected</button>
     </div>
     <div id="cl-groups"></div>
-    <div class="cl-quar">
+    <div class="cl-quar" id="cl-quar" hidden>
       <h3>Set aside <span class="muted small" id="cl-quar-count"></span></h3>
+      <p class="muted small cl-note">You can restore files here. Only <em>Delete forever</em> removes the saved copies permanently.</p>
       <div id="cl-quar-list"></div>
       <div class="row wrap" id="cl-quar-actions" style="margin-top:10px">
         <button class="btn" id="cl-restore" disabled>Bring selected back</button>
@@ -698,23 +689,23 @@
 
         <section class="st-card" id="st-compose">
           <h3>Compose</h3>
-          <textarea id="st-text" rows="3" aria-label="Status text" placeholder="Type a status — or press ✨ to let the AI write from your instructions below"></textarea>
+          <textarea id="st-text" rows="3" aria-label="Status text" placeholder="Write a status…"></textarea>
           <div class="st-templates" id="st-templates"></div>
           <div class="row st-row">
             <button class="btn primary" id="st-post-now">Post now</button>
             <button class="btn" id="st-queue-add">Add to queue</button>
             <span class="muted small" id="st-compose-note" role="status"></span>
           </div>
-          <div class="st-ai">
-            <h4 class="sec-title small">✨ AI writer</h4>
+          <details class="st-ai" id="st-writer">
+            <summary>AI writer</summary>
             <textarea id="st-ai-prompt" rows="2" aria-label="Instructions for the AI writer" placeholder="e.g. A short warm daily greeting for my customers, in Dutch. Mention it's {weekday}."></textarea>
             <label class="row toggle small"><input type="checkbox" id="st-chat-aware" /><span class="switch"></span>
-              <span>Chat-aware — may read a 2-day digest of recent messages for context</span></label>
+              <span>Share a two-day message digest with your AI provider</span></label>
             <div class="row st-row">
-              <button class="btn" id="st-ai-write">✨ Write one</button>
+              <button class="btn" id="st-ai-write">Write a draft</button>
               <span class="muted small" id="st-ai-note" role="status"></span>
             </div>
-          </div>
+          </details>
         </section>
 
         <section class="st-card" id="st-planner">
@@ -739,14 +730,14 @@
               <option value="ai">AI writes it</option>
             </select>
             <select id="ns-album" class="hidden" aria-label="Album to post from"></select>
-            <button class="btn" id="ns-add">Add</button>
+            <button class="btn" id="ns-add">Add schedule</button>
           </div>
           <p class="small warn-text hidden" id="ns-note" role="status"></p>
           <p class="muted small" id="st-folder-line"></p>
         </section>
 
         <section class="st-card" id="st-limits-card">
-          <h3>Limits <span class="muted small">guardrails for automatic posting</span></h3>
+          <h3>Posting limits</h3>
           <div class="st-limits">
             <label>Posts per day, at most
               <input id="set-statusMaxPerDay" type="number" min="1" max="12" step="1">
@@ -788,6 +779,19 @@
   </div>
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
+    <article>
+      <p class="release-version">Version 2.16.0</p>
+      <div><h2>Find what you saved in fewer steps</h2>
+        <ul>
+          <li>Search shows each result once. Open a category to see all its matches together.</li>
+          <li>If the Library finds no files, choose <b>Search whole archive</b> to look in messages too. Back keeps your filters.</li>
+          <li>Contacts opens on your saved names. In a narrow window, choose <b>Chats</b> or press Esc to return to the conversation list.</li>
+          <li>Choose a backup folder from Home or manage it in <b>Storage &amp; copies</b>.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.15.0</p>
       <div><h2>Check files before they enter your Library</h2>
@@ -964,6 +968,7 @@
         <p>Read PDFs at fit width, switch worksheets in a spreadsheet, and see a recording’s saved transcript alongside playback.</p>
       </div>
     </article>
+    </details>
   </section>
   </main>
 <dialog id="sms-compose" aria-labelledby="sms-title">
@@ -1267,20 +1272,6 @@
             </div>
             <p class="muted small" id="kp-where"></p>
           </div>
-          <div class="sec" id="cloud-sec">
-            <h3 class="sec-title">Cloud folder</h3>
-            <p class="muted small">A second copy of your media. File sizes are checked here. Check your cloud app to confirm uploads have finished. Message backups have their own setting.</p>
-            <div class="row"><span id="cloud-status" class="muted">&hellip;</span></div>
-            <div class="row"><span id="cloud-counts" class="muted small"></span></div>
-            <div class="row wrap">
-              <button id="cloud-sweep" class="btn primary">Back up now</button>
-              <button id="cloud-open" class="btn">Open folder</button>
-              <button id="cloud-change" class="btn">Change folder&hellip;</button>
-            </div>
-            <label class="row toggle"><input type="checkbox" id="set-mirrorImages" /><span class="switch"></span>
-              <span>Copy photos immediately when they arrive</span></label>
-            <p class="muted small">When the cloud folder is available, videos save there directly. All media is checked and copied every 30 minutes. This switch also copies new WhatsApp photos immediately.</p>
-          </div>
         </div>
 
         <!-- Capture -->
@@ -1342,15 +1333,23 @@
             </div>
             <p class="muted small">Photos, voice notes and documents are saved here. A new folder is used after a restart. Files already saved are not moved for you. To keep seeing them, close WhatsBackUp and move the images, videos and files folders from the old folder into the new one.</p>
           </div>
-          <div class="sec">
+          <div class="sec" id="cloud-sec">
             <h3 class="sec-title">Cloud folder</h3>
-            <p class="muted small">Photos and files are copied here. Videos can go straight to the cloud drive. Check your cloud app for upload progress.</p>
+            <p class="muted small">Media is checked by file size and copied every 30 minutes. Videos save here directly when available. Check your cloud app for upload progress. Message backups are separate.</p>
             <div class="row">
               <input id="set-cloudRoot" type="text" class="txt" aria-label="Cloud folder" placeholder="P:\WhatsApp Media" />
               <button class="btn" id="btn-browse-cloud">Browse…</button>
               <button class="btn" id="btn-checkpath">Check</button>
             </div>
-            <div class="row"><span id="path-status" class="muted small"></span></div>
+            <div id="path-status" class="muted small" role="status"></div>
+            <label class="row toggle"><input type="checkbox" id="set-mirrorImages" /><span class="switch"></span>
+              <span>Copy new WhatsApp photos immediately</span></label>
+            <div id="cloud-status" class="muted" role="status">Checking…</div>
+            <div id="cloud-counts" class="muted small"></div>
+            <div class="row wrap" hidden>
+              <button id="cloud-sweep" class="btn primary" disabled>Back up now</button>
+              <button id="cloud-open" class="btn">Open folder</button>
+            </div>
           </div>
           <div class="sec">
             <h3 class="sec-title">Space used</h3>
@@ -1543,6 +1542,17 @@
         <!-- App -->
         <div class="pane hidden" data-pane="app" role="tabpanel" id="setpane-app" aria-labelledby="settab-app">
           <div class="sec">
+            <h3 class="sec-title">Updates</h3>
+            <p id="version-line" role="status" aria-live="polite"></p>
+            <div class="row wrap">
+              <button id="btn-check-updates" class="btn">Check for updates</button>
+              <button id="read-release-notes" class="btn">What’s new</button>
+              <span id="update-checked-at" class="muted small"></span>
+            </div>
+            <label class="row toggle"><input type="checkbox" id="set-autoUpdate" /><span class="switch"></span><span>Check for updates automatically</span></label>
+            <p class="muted small">Check at startup and every four hours. Downloads run in the background. Restart to install, or quit from the tray.</p>
+          </div>
+          <div class="sec">
             <h3 class="sec-title">Starting and closing</h3>
             <label class="row toggle"><input type="checkbox" id="set-startWithWindows" /><span class="switch"></span><span>Start when Windows starts</span></label>
             <label class="row toggle"><input type="checkbox" id="set-startMinimized" /><span class="switch"></span><span>Start hidden in the system tray</span></label>
@@ -1560,15 +1570,6 @@
             <label class="row toggle"><input type="checkbox" id="set-notifyStatus" /><span class="switch"></span><span>WhatsApp status posts, skips and delivery issues</span></label>
             <label class="row toggle"><input type="checkbox" id="set-notifyUpdates" /><span class="switch"></span><span>Windows alerts for available updates</span></label>
             <label class="row toggle"><input type="checkbox" id="set-notifyOnProblem" /><span class="switch"></span><span>Problems with capture, copies, imports or AI</span></label>
-            <label class="row toggle"><input type="checkbox" id="set-autoUpdate" /><span class="switch"></span><span>Check for updates automatically</span></label>
-            <div class="row wrap">
-              <button id="btn-check-updates" class="btn">Check for updates</button>
-              <button id="btn-install-update" class="btn primary hidden">Restart and install now</button>
-              <button id="read-release-notes" class="btn">What’s new</button>
-              <span id="version-line" class="muted small" role="status" aria-live="polite"></span>
-            </div>
-            <p id="update-checked-at" class="muted small"></p>
-            <p class="muted small">Checks on startup and every four hours. New versions download in the background, then install when you choose Restart and install or quit the app. Closing to the tray keeps the app running.</p>
           </div>
           <div class="sec">
             <h3 class="sec-title">Help &amp; diagnostics</h3>
