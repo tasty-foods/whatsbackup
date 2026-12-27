@@ -664,3 +664,17 @@ test('a Gmail run with nothing new asks for the lists only, and still notices a 
   fs.truncateSync(fileOf(of('m5')), 3);
   before = reads(f).length; await restarted.sync(); assert.deepEqual(reads(f).slice(before), ['m5'], 'a file cut short is looked at again');
 });
+
+test('the live Gmail probe checks only the saved mailbox and sync refuses a different user', async t => {
+  let changed = false;
+  const f = fixture(t, { intercept: url => changed && url.pathname.endsWith('/profile') ? json({emailAddress:'someone@example.test'}) : null });
+  await f.api.init();
+  assert.equal(await f.api.checkLink(), true);
+  assert.equal(f.api.getState().connectionVerified, true);
+  changed = true;
+  const run = await f.api.sync();
+  assert.equal(run.ok, false);
+  assert.equal(f.api.getState().needsReconnect,true);
+  assert.deepEqual(f.requests.map(r => r.url.pathname.split('/').at(-1)), ['profile','profile']);
+  assert.equal(f.records.length, 0);
+});

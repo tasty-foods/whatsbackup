@@ -37,6 +37,8 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Sources, connection health and fi
     const timeline = { enabled: true, status: 'error', hasSavedSession: true, connectionVerified: false,
       lastRun: failed, lastBrowserRun: failed, nextScanAt: now + 840000, lastError: 'Could not read the Google Photos timeline.' };
     t.mock.method(require('../src/google-photos'), 'getState', () => timeline);
+    const probe = t.mock.method(require('../src/google-photos'), 'checkLink', async () => false);
+    t.mock.method(require('../src/google-photos/picker'), 'checkLink', async () => true);
     t.mock.method(require('../src/google-photos/picker'), 'getState', () => ({ configured: true, linked: true, status: 'linked' }));
     t.mock.method(require('../src/gmail'), 'getState', () => ({ enabled: true, configured: true, hasSavedConnection: true,
       status: 'error', needsReconnect: true, linked: false, lastError: 'Google authorization expired. Connect Gmail again.', lastRun: { ...failed, saved: 2, held: 1 } }));
@@ -96,6 +98,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Sources, connection health and fi
       window.desktop = {
         available: true, info: async () => ({ version: 'test', packaged: true, paths: {} }),
         getStartup: async () => ({ enabled: false }), hasAiKey: async () => ({}),
+        pcloudLinks: async action => ({ connected:true, verified:action === 'check' }),
         keyphone: async () => ({ paired: false }), updateStatus: async () => ({ status: 'idle' }),
         configureGmail: async options => {
           window.googleChangeAttempts = (window.googleChangeAttempts || 0) + 1;
@@ -129,6 +132,18 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Sources, connection health and fi
     for (const name of ['pCloud', 'Dropbox', 'Google Drive', 'Backup folder']) await visible(provider(name));
     await page.click(provider('Google Photos'));
     await visible('#gp-browser-details[open]');
+    await page.click('#check-sources');
+    await waitText('#source-check-status', 'Checked ');
+    assert.equal(probe.mock.callCount(), 1);
+    await waitText('#source-check-results', 'Timeline scan failed');
+    await waitText('#source-check-results', 'Picker access verified');
+    await waitText('#source-check-results', 'Reconnect');
+    await waitText('#source-check-results', 'pCloud sharing');
+    await waitText('#source-check-results', 'Sign-in verified');
+    await page.$$eval('#source-check-results button', buttons => buttons.find(b => b.textContent === 'Local drive').click());
+    await visible('#set-mediaRoot');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Media folder');
+    await page.click('#settab-connection');
     await waitText('#gp-status', 'Could not read');
     await waitText('#gp-picker-connect', 'Switch Picker account');
     assert.equal(await page.$eval('#gp-picker-choose', el => el.classList.contains('primary')), true);

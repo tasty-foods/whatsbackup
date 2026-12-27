@@ -205,6 +205,36 @@ function createConnector({ settings, cfg, paths, store, history, screen, fetchIm
     }
     return false;
   }
+  async function identify(signal) {
+    const profile = await api.profile({ signal });
+    signal.throwIfAborted();
+    const account = String(profile.emailAddress || '').toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account)) throw reconnectError('Could not identify this Gmail account. Connect again.');
+    if (tokens?.account && tokens.account.toLowerCase() !== account) throw reconnectError('The signed-in Gmail account changed. Connect again.');
+    return account;
+  }
+
+  async function checkLink(signal) {
+    if (state.busy || session || closing || !state.linked) return null;
+    state.busy = true;
+    controller = new AbortController();
+    const check = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const task = identify(check);
+    activeRun = task;
+    try {
+      await task;
+      state.connectionVerified = true;
+      return true;
+    } catch (err) {
+      state.connectionVerified = false;
+      if (!check.aborted && err.reconnect) requireReconnect(err.message);
+      throw err;
+    } finally {
+      activeRun = controller = null;
+      state.busy = state.stopping = false;
+      schedule();
+    }
+  }
   async function sync({ reason = 'manual' } = {}) {
     if (state.busy || session) return { ok: false, error: 'Gmail is already busy.' };
     state.busy = true; state.status = 'scanning'; state.lastError = null; state.stopping = false; state.nextScanAt = null; clearTimeout(timer);
@@ -219,9 +249,7 @@ function createConnector({ settings, cfg, paths, store, history, screen, fetchIm
       };
       try {
         await loadTokens(); signal.throwIfAborted();
-        const profile = await api.profile({ signal });
-        const account = String(profile.emailAddress || '').toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account)) throw reconnectError('Could not identify this Gmail account. Connect again.');
+        const account = await identify(signal);
         verifiedAccount(account);
         const s = settings.read(), query = String(s.gmailQuery || 'has:attachment').slice(0, 2000), maxMessages = Math.floor(clamp(s.gmailMaxMessagesPerSync, 1, 5000, 500));
         const limitBytes = Math.floor(clamp(s.gmailMaxAttachmentMB, 1, 100, 25) * 1024 * 1024), jsonLimit = Math.ceil(limitBytes / 3) * 4 + 4 * 1024 * 1024;
@@ -251,7 +279,7 @@ function createConnector({ settings, cfg, paths, store, history, screen, fetchIm
           if (!finished.has(id)) return false;
           for (const recordId of finished.get(id)) {
             const record = store.get(recordId);
-            if (!hiddenIds.has(recordId) && !await catalog.available(record, record?.size)) return false;
+            if (!hiddenIds.has(recordId) && !await catalog.available(record, record?.size, signal)) return false;
           }
           return true;
         };
@@ -610,7 +638,7 @@ function createConnector({ settings, cfg, paths, store, history, screen, fetchIm
     await replaying;
   }
   async function shutdown() { closing = true; clearTimeout(timer); const current = session; current?.cancel(); controller?.abort(new Error('App closing; import progress is saved.')); await Promise.allSettled([activeRun, current?.result, replaying].filter(Boolean)); }
-  return { setVault, setClientSecret, init, beginConnect, connect: beginConnect, disconnect, sync, scan: sync, retrySkipped, stop, cancel: stop, schedule, status, getState: status, shutdown };
+  return { setVault, setClientSecret, init, checkLink, beginConnect, connect: beginConnect, disconnect, sync, scan: sync, retrySkipped, stop, cancel: stop, schedule, status, getState: status, shutdown };
 }
 
 let instance;
@@ -619,4 +647,4 @@ function current() {
   return instance;
 }
 module.exports = { createConnector };
-for (const method of ['setVault', 'setClientSecret', 'init', 'beginConnect', 'connect', 'disconnect', 'sync', 'scan', 'retrySkipped', 'stop', 'cancel', 'schedule', 'status', 'getState', 'shutdown']) module.exports[method] = (...args) => current()[method](...args);
+for (const method of ['setVault', 'setClientSecret', 'init', 'checkLink', 'beginConnect', 'connect', 'disconnect', 'sync', 'scan', 'retrySkipped', 'stop', 'cancel', 'schedule', 'status', 'getState', 'shutdown']) module.exports[method] = (...args) => current()[method](...args);

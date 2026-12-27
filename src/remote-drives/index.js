@@ -106,6 +106,19 @@ function createDrive({ source, settings, onLinked = () => {}, fetchImpl = fetch,
     if (error instanceof TypeError) throw new Error(plain(error));
     throw error;
   }
+  async function checkLink(signal) {
+    signal = transferSignal(signal);
+    const account = tokens?.account;
+    if (!status().linked) return false;
+    try {
+      // Use the normal refresh path on 401, without listing any files.
+      const actual = await client.account(null, signal);
+      signal.throwIfAborted();
+      if (tokens?.account !== account || changed()) return false;
+      if (actual !== account.toLowerCase()) throw reconnect('The signed-in account changed. Connect ' + title + ' again.');
+      return true;
+    } catch (error) { failed(error, signal); }
+  }
   async function* list({ signal } = {}) {
     signal = transferSignal(signal);
     try { yield* listFiles(client, google, signal); }
@@ -141,7 +154,7 @@ function createDrive({ source, settings, onLinked = () => {}, fetchImpl = fetch,
     stop();
     await Promise.allSettled([auth, loading, refreshing]);
   }
-  return { setVault, setClientSecret, init, status, beginConnect, stop, disconnect, shutdown, list, download };
+  return { setVault, setClientSecret, init, status, checkLink, beginConnect, stop, disconnect, shutdown, list, download };
 }
 
 module.exports = { createDrive };

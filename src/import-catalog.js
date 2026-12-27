@@ -3,6 +3,7 @@
 // for matching bytes, even if two independent downloads finish together.
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { hashFile } = require('./gmail/files');
 const locks = new Map(), indexes = new WeakMap();
 async function lock(hash, signal) {
@@ -40,13 +41,28 @@ function create({ cfg, store, cloudPathsFor = () => [] }) {
     if (!row.filename || /[\\/:\0]/.test(row.filename) || /^\.+$/.test(row.filename)) return [];
     const dirs = ['image', 'sticker'].includes(row.kind) ? [cfg.IMAGES_DIR]
       : row.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : [cfg.FILES_DIR];
-    return new Set([...dirs.filter(Boolean).map(d => path.join(d, row.filename)), ...cloudPathsFor(row)]);
+    return new Set([...dirs.filter(Boolean).map(d => path.join(d, row.filename)), ...(cloudPathsFor(row) || [])]);
   }
-  async function available(row, size) {
+  // Verify a receipt against the stored bytes. Avoid reading the whole
+  // archive on every poll when the same file has not changed since verification.
+  const verified = new WeakMap();
+  async function available(row, size, signal) {
+    signal?.throwIfAborted();
     if (!row) return false;
     if (hidden(row)) return true;
+    const digest = digestOf(row);
+    if (!digest) return false;
     for (const file of locations(row)) {
-      try { const st = await fs.stat(file); if (st.isFile() && st.size === size) return true; } catch (_) {}
+      try {
+        const st = await fs.lstat(file);
+        if (!st.isFile() || st.size !== size) continue;
+        const stamp = JSON.stringify([file, digest, size, st.dev, st.ino, st.mtimeMs, st.ctimeMs]);
+        if (verified.get(row) === stamp) return true;
+        if (await hashFile(file, signal) === digest) {
+          verified.set(row, stamp);
+          return true;
+        }
+      } catch (_) { signal?.throwIfAborted(); }
     }
     return false;
   }
@@ -58,12 +74,12 @@ function create({ cfg, store, cloudPathsFor = () => [] }) {
       if (hidden(row)) { if (digest === hash) return row; continue; }
       for (const file of locations(row)) {
         try {
-          const st = await fs.stat(file);
+          const st = await fs.lstat(file);
           if (!st.isFile() || st.size !== size) continue;
           const actual = await hashFile(file, signal);
           // Some older sources have their own fingerprints. Keep them intact.
           if (!digest) store.setField?.(row.id, 'contentHash', actual);
-          if (actual === hash) return row;
+          if (actual === hash && (!store.get || store.get(row.id) === row)) return row;
         } catch (_) { signal?.throwIfAborted(); }
       }
     }
@@ -75,6 +91,28 @@ function create({ cfg, store, cloudPathsFor = () => [] }) {
     if (Object.hasOwn(aliases, source)) return;
     store.setField?.(row.id, 'alsoFrom', { ...aliases, [source]: String(name || '').slice(0, 250) });
   }
-  return { lock, find, link, available };
+  // In-memory downloads must participate in the same lock as streamed
+  // attachments. Keep it until the index append, not just the file write.
+  async function saveBytes(rec, bytes, write, { signal, cancelled, onMatch } = {}) {
+    if (!bytes.length) throw Error('An empty file cannot be imported.');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const unlock = await lock(hash, signal);
+    try {
+      const match = await find({ hash, size: bytes.length }, signal);
+      signal?.throwIfAborted();
+      if (cancelled?.()) return false;
+      if (match) {
+        const source = rec.source || 'whatsapp';
+        link(match, source, rec.originalFilename || rec.docName || rec.filename);
+        // Gemini rotates tokens each scan. Never accumulate those tokens.
+        if (source === 'whatsapp' || source === 'chatgpt' || source === 'keyphone') store.rememberImport?.(match, rec.id);
+        if (!hidden(match) && !store.isImportHeld?.(match)) onMatch?.(match);
+        return false;
+      }
+      rec.contentHash = hash;
+      return await write();
+    } finally { unlock(); }
+  }
+  return { lock, find, link, available, saveBytes };
 }
 module.exports = { create, digestOf };

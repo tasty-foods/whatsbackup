@@ -100,6 +100,14 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
     };
     await enter();
     await visible('#cl-legacy-hold');
+    assert.equal(await page.$eval('#cl-filter-extras', el => el.checked), true);
+    for (const value of [false, true]) {
+      await page.click('#cl-filter-extras + .switch');
+      await page.waitForFunction(() => !document.querySelector('#cl-filter-extras').disabled);
+      assert.equal(settings.read().filterImportExtras, value);
+      assert.equal(settings.read().importScreening, false);
+      assert.equal(settings.read().aiConsent, false);
+    }
     assert.equal(await page.$eval('#cl-screen', el => el.checked), false);
     assert.equal(await page.$eval('#cl-skipped', el => el.hidden), true);
     assert.equal(await text('#cl-import-aside'), 'Set aside');

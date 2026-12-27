@@ -306,3 +306,42 @@ test('real preflight history survives restart and restores only the requested dr
     assert.equal(screen.history().beforeDownload, 0);
   } finally { screen.close(); }
 });
+
+test('Drive skips a verified existing file before transfer and notices same-size damage', async t => {
+  const f = await fixture(t);
+  const hash = crypto.createHash('sha256').update('book').digest('hex');
+  const filename = await f.put('Library/files/existing.pdf','book');
+  const row = {id:'prior', source:'gmail', filename:'existing.pdf', size:4, kind:'document', hash};
+  f.rows.set(row.id, row);
+  let transfers = 0, verified = 0;
+  const drive = await f.make('googledrive', {
+    status:()=>({linked:true,account:'one'}), init(){}, stop(){}, shutdown(){},
+    checkLink() { verified++; return true; },
+    async *list() { yield { id:'x', name:'new.pdf', mime:'application/pdf', size:4, revision:hash, sha256:hash }; },
+    async download(item,target) { transfers++; await fs.writeFile(target,'book'); }
+  });
+  const scan = async () => { assert.ok(drive.start().ok); return f.done(drive); };
+  assert.equal((await scan()).duplicates,1);
+  assert.equal(row.alsoFrom.googledrive,'new.pdf');
+  assert.equal((await scan()).unchanged,1);
+  assert.equal(transfers,0);
+  await fs.writeFile(filename,'xxxx');
+  assert.equal((await scan()).saved,1);
+  assert.equal(verified,3);
+  assert.equal(transfers,1);
+  assert.equal(await fs.readFile(filename,'utf8'),'xxxx');
+});
+
+test('a saved folder must still exist and remain outside the destination', async t => {
+  const f = await fixture(t);
+  await f.put('hello.txt','test');
+  f.prefs.pcloudFolder = f.input;
+  const drive = await f.make();
+  assert.equal(await drive.checkLink(), true);
+  f.prefs.pcloudFolder = f.cfg.MEDIA_ROOT;
+  await fs.mkdir(f.cfg.MEDIA_ROOT);
+  await assert.rejects(drive.checkLink(), /inside WhatsBackUp/);
+  f.prefs.pcloudFolder = path.join(f.input,'unavailable');
+  await assert.rejects(drive.checkLink(), { code:'ENOENT' });
+  assert.equal(f.rows.size, 0);
+});

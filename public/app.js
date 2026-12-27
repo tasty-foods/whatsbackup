@@ -1418,6 +1418,15 @@ const Cleanup = (function () {
       ? 'Held images stay on this PC, outside AI analysis and cloud backup.'
       : 'New Gmail images go to the Library. Earlier suggestions stay here.') + ' Screening can send image previews to your AI provider within your budget.';
   }
+  const extras = $c('cl-filter-extras');
+  extras.onchange = async () => {
+    extras.disabled = true;
+    try {
+      const r = await post('/api/settings', { filterImportExtras: extras.checked });
+      if (r.settings?.filterImportExtras !== extras.checked) throw Error('Please try again.');
+    } catch (e) { extras.checked = !extras.checked; importResult.textContent = e.message; }
+    finally { extras.disabled = false; }
+  };
   screenToggle.onchange = async () => {
     screenToggle.disabled = true;
     try {
@@ -1517,6 +1526,8 @@ const Cleanup = (function () {
     summary.textContent = "Checking your library…";
     if (hold.disabled && !saving) await requestJson('/api/settings').then(r => {
       hold.checked = r.settings.gmailHoldJunk !== false;
+      extras.checked = r.settings.filterImportExtras !== false;
+      extras.disabled = false;
       screenToggle.checked = !!r.settings.importScreening;
       screenToggle.disabled = false;
       hold.disabled = false; holdStatus();

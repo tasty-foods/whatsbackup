@@ -65,7 +65,7 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
     const prior = seen.get(key);
     const row = prior && store.get(prior.id);
     if (row && item.revision && prior.revision === item.revision && digestOf(row) === prior.hash &&
-        await catalog.available(row, prior.size)) {
+        await catalog.available(row, prior.size, signal)) {
       catalog.link(row, origin, item.name);
       run.unchanged++;
       return;
@@ -75,11 +75,31 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
     if (item.size === 0 || (source === 'photofolder' && !['image','video'].includes(kind))) { run.skipped++; return; }
     // A skip refers to a particular revision. Keep the account, path and
     // provider ID out of its identifier. There is no receipt until saved.
-    const candidate = source + '_' + sha(JSON.stringify([source, key, item.revision ?? '']));
+    const candidate = source + '_' + sha(JSON.stringify([source, key, item.revision || [name, item.size, item.date]]));
     const before = await screen?.before({ id: candidate, source, kind, name, mime: item.mime, size: item.size, signal });
     signal.throwIfAborted();
     if (before?.action === 'skip') { run.autoSkipped++; return; }
     const restoring = before?.action === 'keep';
+    async function receipt(record, hash, size) {
+      const entry = { key, id: record.id, revision: item.revision, hash, size };
+      await fs.appendFile(file, '\n' + JSON.stringify(entry), { mode: 0o600 });
+      seen.set(key, entry);
+    }
+    // Google Drive supplies a content digest for ordinary files. A match
+    // must still be verified against a real copy or a removal decision.
+    if (!restoring && !local && /^[a-f0-9]{64}$/.test(item.sha256) && Number.isSafeInteger(item.size)) {
+      const unlock = await catalog.lock(item.sha256, signal);
+      try {
+        const match = await catalog.find({ hash: item.sha256, size: item.size }, signal);
+        signal.throwIfAborted();
+        if (match) {
+          catalog.link(match, origin, name);
+          await receipt(match, item.sha256, item.size);
+          run.duplicates++;
+          return;
+        }
+      } finally { unlock(); }
+    }
     const sub = kind === 'image' ? 'images' : kind === 'video' ? 'videos' : 'files';
     const directory = kind === 'image' ? cfg.IMAGES_DIR : kind === 'video' ? cfg.LOCAL_VIDEO_DIR : cfg.FILES_DIR;
     await fs.mkdir(directory, { recursive: true });
@@ -139,14 +159,21 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
             }
           }
         }
-        const receipt = { key, id: record.id, revision: item.revision, hash, size };
-        await fs.appendFile(file, '\n' + JSON.stringify(receipt), { mode: 0o600 });
-        seen.set(key, receipt);
+        await receipt(record, hash, size);
         if (restoring) screen.restored(candidate);
       } finally { releaseClaim?.(); release(); }
     } finally { await fs.unlink(temporary).catch(() => {}); }
   }
   const origin = source === 'photofolder' ? 'googlephotos' : source;
+  async function checkLink(signal) {
+    const { folder: directory, exclusions } = prefs();
+    if (!directory) return remote?.checkLink(signal) ?? false;
+    const { root } = await folder.validate(directory, exclusions);
+    signal?.throwIfAborted();
+    const handle = await fs.opendir(root);
+    await handle.close();
+    return prefs().folder === directory;
+  }
   async function scan(options, signal) {
     const run = progress = { at: Date.now(), total:0, saved:0, images:0, videos:0, files:0, duplicates:0,
       unchanged:0, failed:0, skipped:0, autoSkipped:0, held:0, firstError:null, complete:false, cancelled:false };
@@ -155,6 +182,7 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
       await fs.mkdir(paths.DATA_DIR, { recursive:true });
       const seen = await readKnown();
       const local = !!options.folder;
+      if (!local && remote.checkLink && !await remote.checkLink(signal)) throw Error('Check the connected account before importing.');
       const account = local ? 'local' : remote.status().account;
       const list = local ? folder.list(options.folder, options.exclusions, { signal, issue }) : remote.list({ signal });
       for await (const item of list) {
@@ -232,7 +260,7 @@ function createImporter({ source, cfg, store, paths, settings, history, remote, 
     closing = true; clearTimeout(timer); stop();
     await Promise.allSettled([active, remote?.shutdown()]);
   }
-  return { getState, start, stop, configure, disconnect, connect, init, schedule, shutdown, remote };
+  return { getState, checkLink, start, stop, configure, disconnect, connect, init, schedule, shutdown, remote };
 }
 const instances = new Map();
 function get(source) {

@@ -387,8 +387,8 @@ window.Connections = (() => {
     ['Phone', 'kp-sec'], ['Cloud folder', 'cloud-sec'],
   ]);
   function jumpTo(name) {
-    if (name === 'Cloud folder') $('settab-storage').click();
-    const target = $(sections.get(name))?.closest('.sec');
+    if (name === 'Cloud folder' || name === 'Media folder') $('settab-storage').click();
+    const target = $(name === 'Media folder' ? 'set-mediaRoot' : sections.get(name))?.closest('.sec');
     if (!target) return;
     // Home and the shortcut bar both lead to the same section. Give the
     // heading focus so Tab goes straight to that source's first control.
@@ -410,6 +410,41 @@ window.Connections = (() => {
     shortcuts.append(button);
   }
   document.querySelector('[data-pane="connection"]')?.prepend(shortcuts);
+  const checkButton = $('check-sources');
+  if (checkButton) checkButton.onclick = () => action(checkButton, async () => {
+    const results = $('source-check-results');
+    results.replaceChildren();
+    note('source-check-status', 'Checking saved connections and folders…');
+    const targets = { whatsapp:'WhatsApp', chatgpt:'ChatGPT', gemini:'Gemini', google:'Google Photos',
+      photofolder:'Photo folder', gmail:'Gmail', pcloudsource:'pCloud', googledrive:'Google Drive',
+      dropbox:'Dropbox', keyphone:'Phone', local:'Media folder', pcloud:'Cloud folder' };
+    const sharing = desktop?.pcloudLinks && window.CloudSharing?.setup;
+    const [data, account] = await Promise.all([
+      post('/api/find/verify', { ids: Object.keys(targets) }),
+      sharing ? desktop.pcloudLinks('check').catch(() => null) : null,
+    ]);
+    // A mounted pCloud folder and the separate sharing account can each
+    // work independently. Never report a sign-in from a drive letter.
+    if (sharing) data.services.push({ id:'sharing', name:'pCloud sharing',
+      label: account?.connected && account.verified ? 'Sign-in verified'
+        : account?.connected === false && !account.error ? 'Not connected' : 'Unverified',
+      detail:'Used for sharing links and verifying online copies.' });
+    for (const s of data.services) {
+      const row = document.createElement('div');
+      row.className = 'row wrap';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn small';
+      button.textContent = s.id === 'pcloudsource' ? 'pCloud imports' : s.name;
+      button.onclick = s.id === 'sharing' ? () => window.CloudSharing.setup() : () => jumpTo(targets[s.id]);
+      const info = document.createElement('span');
+      info.textContent = s.label + ' · ' + s.detail;
+      if (s.state === 'offline') info.className = 'bad-text';
+      row.append(button, info);
+      results.append(row);
+    }
+    note('source-check-status', 'Checked ' + date(data.checkedAt) + '. Choose a source to open its settings.');
+  }, 'source-check-status');
   if (typeof SourceCards !== 'undefined') SourceCards.push({ start, stop, refresh });
   return { start, stop, refresh, jumpTo };
 })();

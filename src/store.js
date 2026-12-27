@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const cfg = require('./config');
 
 // In-memory, parsed index — loaded once, kept in sync on append. Avoids
@@ -9,6 +9,21 @@ const cfg = require('./config');
 let records = [];
 const seen = new Set();
 const byId = new Map();
+// A message can point to an existing file from another source. Keep this
+// lookup separate so an alias can never be used to edit or delete that file.
+const importIds = new Map();
+// The original WhatsApp message key may contain a phone number.
+const importKey = id => createHash('sha256').update(id).digest('hex');
+function rememberImport(record, id) {
+  if (!id || id === record.id || byId.get(record.id) !== record) return;
+  const key = importKey(id);
+  if (importIds.has(key)) return;
+  setField(record.id, 'importIds', [...(record.importIds || []), key]);
+  importIds.set(key, record);
+}
+function importMatch(id) {
+  if (importIds.size && typeof id === 'string') return importIds.get(importKey(id));
+}
 const session = randomUUID();
 let revision = 0;
 let cachedCounts = null;
@@ -248,10 +263,14 @@ function loadAll(tries = 5) {
   records = broken ? recover(parsed.good, prior, gone, aside) : parsed.good;
   seen.clear();
   byId.clear();
+  importIds.clear();
   for (const r of records) seen.add(r.id);
   if (seen.size < records.length) records = oncePerFile(records);
   // Of two files with one id the later is the one looked up, but not one deleted for good.
   for (const r of records) if (!r.purged || (byId.get(r.id)?.purged ?? true)) byId.set(r.id, r);
+  for (const r of byId.values()) {
+    if (Array.isArray(r.importIds)) for (const key of r.importIds) importIds.set(key, r);
+  }
   records.sort((a, b) => b.ts - a.ts);
   if (broken && recovery.fromCopy) {
     try { rewriteIndex(); } catch (e) { reloadFirst = true; console.error('[store] the restored index could not be written back yet:', e.message); }
@@ -461,6 +480,7 @@ function removeRecords(ids) {
   const before = records.length;
   records = records.filter((r) => !drop.has(r.id));
   if (records.length === before) return 0;
+  for (const [alias, row] of importIds) if (drop.has(row.id)) importIds.delete(alias);
   for (const id of drop) { seen.delete(id); byId.delete(id); hidden.delete(id); }
   saveHidden();
   rewriteIndex();
@@ -547,15 +567,19 @@ function updateRecords(patches) {
 // written with the next rewrite, at most a few seconds on, so a pass that
 // fills in hundreds of them rewrites the index once.
 let fieldTimer = null;
+function flushFields() {
+  if (!fieldTimer) return;
+  clearTimeout(fieldTimer);
+  fieldTimer = null;
+  try { rewriteIndex(); } catch (e) { console.error('[store] a learned detail could not be written to the index:', e.message); }
+}
 function setField(id, field, value) {
   const r = byId.get(id);
   if (!r || field === 'id' || r[field] === value) return false;
   r[field] = value;
+  if (field === 'alsoFrom' || field === 'gmailAsset') cachedCounts = null;
   if (!fieldTimer) {
-    fieldTimer = setTimeout(() => {
-      fieldTimer = null;
-      try { rewriteIndex(); } catch (e) { console.error('[store] a learned detail could not be written to the index:', e.message); }
-    }, 3000);
+    fieldTimer = setTimeout(flushFields, 3000);
     if (fieldTimer.unref) fieldTimer.unref();
   }
   return true;
@@ -563,5 +587,5 @@ function setField(id, field, value) {
 
 module.exports = { renameChat, retitleChat, renameChats, retitleChats, retitleMany: retitleChats,
   ensureDirs, loadAll, has, get, everyRecord, hasFilename, findRecord, findByFilename,
-  addRecord, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField,
+  addRecord, rememberImport, importMatch, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField, flushFields,
   listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden, isImportHeld, heldImports };

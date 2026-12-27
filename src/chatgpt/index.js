@@ -20,6 +20,8 @@ const paths = require('../paths');
 const cfg = require('../config');
 const settings = require('../settings');
 const store = require('../store');
+const catalog = require('../import-catalog').create({ cfg, store,
+  cloudPathsFor: row => require('../backup').cloudPathsFor?.(row) });
 const history = require('../source-history');
 
 const PROFILE_DIR = paths.CHATGPT_DIR;
@@ -246,7 +248,7 @@ async function checkLink() {
     const b = await launch();
     const page = await openPage(b);
     const session = await sessionToken(page);
-    if (session && session.state === 'in') { state.linked = true; markLinked(true); state.status = 'linked'; unsureLooks = 0; return true; }
+    if (session && session.state === 'in') { state.linked = true; markLinked(true); state.status = 'linked'; state.lastError = null; unsureLooks = 0; return true; }
     if (session && session.state === 'out') {
       state.linked = false; markLinked(false); state.status = 'unlinked';
       state.lastError = SIGNED_OUT;
@@ -472,7 +474,7 @@ const SLOW_MS = 10 * 1000;
 async function savePart(page, token, part, takeUploads, takeGenerated, run) {
   if (part.role === 'user' ? !takeUploads : !takeGenerated) { run.skipped++; return 'skipped'; }
   const id = 'chatgpt_' + part.fileId;
-  if (store.has(id)) { run.skipped++; return 'skipped'; }
+  if (store.has(id) || store.importMatch?.(id)) { run.skipped++; return 'skipped'; }
   let got; const asked = Date.now();
   try { got = await fetchImage(page, token, part.fileId); }
   catch (e) { got = { error: e.message }; }
@@ -511,14 +513,22 @@ async function savePart(page, token, part, takeUploads, takeGenerated, run) {
       generated: !!part.generated,
       cloud: false,
     };
-    fs.writeFileSync(path.join(cfg.IMAGES_DIR, filename), bytes);
+    const saved = await catalog.saveBytes(rec, bytes, () => {
+      const target = path.join(cfg.IMAGES_DIR, filename);
+      try { fs.writeFileSync(target, bytes, { flag: 'wx' }); }
+      catch (err) {
+        // A previous index append may have failed after the file was saved.
+        if (err.code !== 'EEXIST') throw err;
+        const stat = fs.lstatSync(target);
+        if (!stat.isFile() || stat.size !== bytes.length || !fs.readFileSync(target).equals(bytes)) throw err;
+      }
+      return store.addRecord(rec);
+    }, { cancelled: halted });
+    if (!saved) { run.skipped++; return 'skipped'; }
   } catch (e) { run.failed++; run.failedImages++; if (!run.firstError) run.firstError = e.message; return 'retry'; }
-  if (store.addRecord(rec)) {
-    run.saved++;
-    try { require('../ai').noteNewMedia(rec); } catch (_) {}
-    // Only this picture needs a cloud copy; no sweep of the whole archive.
-    try { require('../backup').nudge(rec); } catch (_) {}
-  }
+  run.saved++;
+  try { require('../ai').noteNewMedia(rec); } catch (_) {}
+  try { require('../backup').nudge(rec); } catch (_) {}
   return 'saved';
 }
 

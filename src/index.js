@@ -32,7 +32,9 @@ const createApp = require('./web');
 const { startClient } = require('./whatsapp');
 const gmail = require('./gmail');
 const photosPicker=require('./google-photos/picker');
-const googleVault=type=>({
+// In standalone mode there is no desktop credential store. Leaving it
+// unconfigured keeps a missing bridge from looking like a revoked account.
+const googleVault = type => !process.parentPort ? null : ({
   load:async()=>{const r=await require('./shell').request(type,{action:'load'});if(!r)throw Error('Desktop secure storage is unavailable. Open the installed app.');return r.tokens;},
   save:async tokens=>{const r=await require('./shell').request(type,{action:'save',tokens});if(!r)throw Error('Google credentials could not be saved securely.');},
   clear:async()=>{const r=await require('./shell').request(type,{action:'clear'});if(!r)throw Error('Google credentials could not be cleared.');},
@@ -204,6 +206,7 @@ function prepareStop() {
   return require('./shell').prepareStop(parts, {
     timeoutMs: 10000,
     finish: () => {
+      store.flushFields();
       loaded('./import-screen')?.close?.();
       const messages = loaded('./messages'); if (messages && typeof messages.close === 'function') messages.close();
     },

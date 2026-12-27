@@ -27,6 +27,8 @@ const paths = require('../paths');
 const cfg = require('../config');
 const settings = require('../settings');
 const store = require('../store');
+const catalog = require('../import-catalog').create({ cfg, store,
+  cloudPathsFor: row => require('../backup').cloudPathsFor?.(row) });
 const history = require('../source-history');
 
 const PROFILE_DIR = paths.GEMINI_DIR;
@@ -261,7 +263,7 @@ async function checkLink() {
     const b = await launch();
     const page = await openPage(b, '/app');
     const seen = await waitForSignIn(page);
-    if (seen === 'in') { state.linked = true; markLinked(true); state.status = 'linked'; unsureLooks = 0; return true; }
+    if (seen === 'in') { state.linked = true; markLinked(true); state.status = 'linked'; state.lastError = null; unsureLooks = 0; return true; }
     if (seen === 'out') {
       state.linked = false; markLinked(false); state.status = 'unlinked';
       state.lastError = SIGNED_OUT;
@@ -435,8 +437,6 @@ async function scan({ reason = 'manual' } = {}) {
       // The next look saves this picture under another name, so half of one
       // would stay here for good: it gets its name only once it is whole.
       const target = path.join(cfg.IMAGES_DIR, filename), part = target + require('../cloud-io').PART;
-      try { fs.writeFileSync(part, got.bytes); fs.renameSync(part, target); }
-      catch (e) { try { fs.rmSync(part, { force: true }); } catch (_) {} run.failed++; continue; }
       const rec = {
         id, ts,
         dir: 'in',                     // Gemini made it; nothing here was sent
@@ -453,14 +453,20 @@ async function scan({ reason = 'manual' } = {}) {
         cloud: false,
         hash,
       };
-      held.add(hash);
-      if (store.addRecord(rec)) {
+      try {
+        const saved = await catalog.saveBytes(rec, got.bytes, () => {
+          try { fs.writeFileSync(part, got.bytes); fs.renameSync(part, target); }
+          catch (e) { try { fs.rmSync(part, { force: true }); } catch (_) {} throw e; }
+          return store.addRecord(rec);
+        }, { cancelled: halted });
+        held.add(hash);
+        if (!saved) { run.skipped++; continue; }
         run.saved++;
         if (state.progress) state.progress.saved = run.saved;
         try { require('../ai').noteNewMedia(rec); } catch (_) {}
         // Only this picture needs a cloud copy; no sweep of the whole archive.
         try { require('../backup').nudge(rec); } catch (_) {}
-      }
+      } catch (_) { run.failed++; }
     }
     if (halted()) run.cancelled = true;
     if (lastListTruncated) run.truncated = true;

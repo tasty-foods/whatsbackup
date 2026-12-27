@@ -203,12 +203,12 @@ function writeSeen(seen) {
   fs.renameSync(SEEN_FILE + '.tmp', SEEN_FILE);
 }
 
-async function savedAlias(alias) {
+async function savedAlias(alias, signal) {
   if (!alias) return false;
   // Legacy entries held only the ID of another Google Photos record.
   if (typeof alias === 'string') return store.has(alias);
   const row = store.get(alias.recordId);
-  if (!row || digestOf(row) !== alias.hash || !await catalog.available(row, row.size)) return false;
+  if (!row || digestOf(row) !== alias.hash || !await catalog.available(row, row.size, signal)) return false;
   catalog.link(row, 'googlephotos', alias.name);
   return true;
 }
@@ -368,7 +368,7 @@ async function scanNow({ reason = 'manual' } = {}) {
       const id = recordId(item.mediaId);
       // Already here. It also ends a run of failures: the three-in-a-row stop
       // is for files that sit next to each other and all fail.
-      if (store.has(id) || await savedAlias(aliases[id])) { run.skipped++; consecutiveFailures = 0; state.progress.skipped = run.skipped; return; }
+      if (store.has(id) || await savedAlias(aliases[id], signal)) { run.skipped++; consecutiveFailures = 0; state.progress.skipped = run.skipped; return; }
       // An item that failed before is not downloaded again for nothing.
       const known = failedItems[id];
       if (known && (known.kind === 'unsupported' || (automatic && known.attempts >= 2 && Date.now() - (known.at || 0) < RETRY_FAILED_MS))) {

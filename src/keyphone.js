@@ -157,6 +157,9 @@ function createPhotos(root, archived = () => false) {
 }
 
 module.exports = {
-  ...createPhotos(installedRoot(), id => require('./store').has(id)), createPhotos,
+  ...createPhotos(installedRoot(), id => {
+    const store = require('./store');
+    return store.has(id) || !!store.importMatch(id);
+  }), createPhotos,
   installedRoot, candidates, plainDirectory, stamp, inspect, hash,
 };

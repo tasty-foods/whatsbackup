@@ -19,6 +19,7 @@ function load({ prefs = { geminiEnabled: true, geminiScanHours: 6 }, seen = 'in'
       if (name === '../paths') return { GEMINI_DIR: 'profile' };
       if (name === '../config') return { IMAGES_DIR: 'images', DATA_DIR: 'data' };
       if (name === '../settings') return { read: () => prefs };
+      if (name === '../import-catalog') return require('../src/import-catalog');
       if (name === '../store') return { has: () => false, listRecords: () => [], everyRecord: () => held, addRecord: rec => { records.push(rec); return true; } };
       if (name === '../source-history') return { read: () => null, write: (_name, run) => histories.push({ ...run }) };
       if (name === '../ai') return { noteNewMedia() {} };

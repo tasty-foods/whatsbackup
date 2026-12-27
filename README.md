@@ -1,6 +1,10 @@
 # WhatsBackUp
 
-**Version 2.16.0** · Find files and messages in one search. Open a matching chat, or return to the Library with your filters intact. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
+**Version 2.17.0** · Keep one copy of identical imports, review possible clutter on Home and check your saved connections. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
+
+Use **Settings → Sources & imports → Check connections now** to check saved sign-ins and folders without starting an import. The phone photo check covers the local backup folder. A change of account in Gmail, Google Drive or Dropbox requires reconnecting before imports continue.
+
+New media with identical bytes can share one Library file across sources, even when names differ. A source may need to download a file to compare it. Under **Clean up → Review imports**, the local filter skips common system files, Office lock files and unfinished downloads from Gmail and cloud drives. Use **Skipped imports** to request a copy from the source. AI screening is optional. After an import, Home shows files worth reviewing. The background review leaves originals in place.
 
 Choose an archive folder, then link WhatsApp now or later. Search opens with recent files. In Library, use **Files & audio** for documents and recordings. **Show original message** opens a matching saved WhatsApp message. **Back** (Alt + Left) returns to your last view. The website lets visitors try these paths with fictional data.
 

@@ -144,3 +144,18 @@ test('document screening reads a temporary file locally, protects business recor
   assert.notEqual(rules.documentDecision(c,{chunks:[{text:offer}],truncated:true}).action,'skip');
   assert.deepEqual(calls,[]);
 });
+
+test('local clutter filtering is reversible with AI screening off and leaves personal documents alone', t => {
+  const {screen,prefs,calls}=setup(t);
+  Object.assign(prefs,{importScreening:false,filterImportExtras:true});
+  const doc = {...sample,kind:'document',mime:'application/octet-stream',inline:false,name:'~$sheet.docx'};
+  assert.equal(screen.before({...doc,name:'~$invoice.docx'}),null);
+  assert.equal(screen.before({...doc,name:'old.docx'}),null);
+  assert.equal(screen.before(doc).action,'skip');
+  assert.ok(screen.recover(doc.id).queued);
+  assert.ok(screen.before(doc).restore);
+  assert.equal(screen.history().beforeDownload,1);
+  prefs.filterImportExtras=false;
+  assert.equal(screen.before({...doc,id:'gmail_'+'c'.repeat(64),name:'Thumbs.db'}),null);
+  assert.deepEqual(calls,[]);
+});

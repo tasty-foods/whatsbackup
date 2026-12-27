@@ -15,6 +15,7 @@ function fixture() {
   const settings = { ...require('../src/settings').DEFAULTS };
   const sources = {
     cfg: { MEDIA_ROOT: 'private media', CLOUD_ROOT: 'private cloud' },
+    access: async () => {},
     stat: async file => { calls.push(['stat', file]); return { isDirectory: () => true }; },
     store: {
       health: () => ({ loadFailed: false }), catalogRevision: () => 'one',
@@ -240,4 +241,45 @@ test('Google Picker checks authorization without creating or clearing a selectio
   assert.equal(await picker.checkLink(), false);
   assert.equal(picker.getState().linked, false);
   assert.deepEqual(urls.slice(1), [auth.TOKEN_URL, auth.TOKEN_URL]);
+});
+
+test('live source status does not infer connectivity from a saved account or earlier import', async () => {
+  const { sources } = fixture(), probes = [];
+  const check = createStatus({ ...sources,
+    readSource: key => ({ linked:true, account:'private@example.test', enabled:true, lastScanAt:Date.now(),
+      lastRun:{complete:true}, busy:key==='gemini' }),
+    checkSource: async (key, signal) => {
+      signal.throwIfAborted(); probes.push(key);
+      if (key === 'dropbox') throw Error('private error');
+      return key === 'gmail';
+    },
+  });
+  const ids = ['gmail', 'googledrive', 'dropbox', 'gemini'];
+  await check({ids});
+  assert.deepEqual(probes,[]);
+  const result = await check({ids,verify:true});
+  assert.deepEqual(probes.sort(),['dropbox','gmail','googledrive']);
+  assert.deepEqual(result.services.map(s=>s.state),['connected','offline','unknown','busy']);
+  assert.doesNotMatch(JSON.stringify(result),/private/);
+});
+
+test('verification reports inaccessible destinations, missing desktop and inconclusive sessions separately', async () => {
+  const { sources } = fixture();
+  const denied = sources.cfg.CLOUD_ROOT;
+  const check = createStatus({ ...sources,
+    access: async path => { if (path === denied) throw Error('denied'); },
+    readSource: key => key === 'whatsapp' ? { status:'ready' } : { linked:false, vaultConfigured:false, needsReconnect:true },
+    checkSource: async () => false,
+    google: { getState: () => ({ enabled:true, hasSavedSession:true, connectionVerified:true }), checkLink: async () => null },
+  });
+  const result = await check({ ids:['google','gmail','whatsapp','local','pcloud'], verify:true });
+  const byId = Object.fromEntries(result.services.map(s=>[s.id,s]));
+  assert.equal(byId.google.state,'unknown');
+  assert.equal(byId.gmail.label,'Desktop required');
+  assert.equal(byId.whatsapp.state,'offline');
+  assert.equal(byId.pcloud.state,'offline');
+  assert.equal(byId.local.state,'connected');
+  sources.cfg.CLOUD_ROOT = sources.cfg.MEDIA_ROOT;
+  const same = await check({ ids:['local','pcloud'], verify:true });
+  assert.equal(same.services.find(s=>s.id==='pcloud').label, 'Same as media folder');
 });

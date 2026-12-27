@@ -158,6 +158,20 @@ function publicGroups(groups) {
 }
 function exactStatus() { return { ...scan, groups: publicGroups(scannedGroups), issues: scan.issues.slice(-25) }; }
 let lastRevision, scanNonce, autoTimer, lastCloud;
+let review, reviewing = false;
+// Run the same non-destructive review as Clean up, after a quiet interval.
+// A background pass never moves originals or sends files for analysis.
+async function reviewAfterImport(revision, labels) {
+  reviewing = true;
+  try {
+    const count = await suggest({ countImportsOnly: true });
+    if (revision === store.catalogRevision() && labels === ai.revision?.() && !mutationBusy && !scan.running) {
+      review = { revision, labels, count };
+    }
+  } catch (_) {
+    // A closed database or changing archive can be checked again next tick.
+  } finally { reviewing = false; }
+}
 function scanExact({ force = false, automatic = false } = {}) {
   if (scan.running) return { ok: true, alreadyRunning: true };
   if (mutationBusy) return { ok: false, error: 'Wait for the current cleanup action to finish.' };
@@ -260,9 +274,15 @@ function init({ delay = 25000, interval = 30000, busy = () => false } = {}) {
       const revision = store.catalogRevision();
       const changed = observed !== revision;
       observed = revision;
-      if (!changed && !mutationBusy && !scan.running && (lastRevision !== revision || lastCloud !== cfg.CLOUD_AVAILABLE) &&
+      if (!changed && !mutationBusy && !scan.running && !reviewing &&
           !cfg.CLOUD_ORGANIZING && !require('../backup').statusBusy?.() && !busy()) {
-        if (nothingToCompare()) lastRevision = revision; else scanExact({ automatic: true });
+        if (lastRevision !== revision || lastCloud !== cfg.CLOUD_AVAILABLE) {
+          if (nothingToCompare()) lastRevision = revision; else scanExact({ automatic: true });
+        }
+        if (!scan.running && scan.phase === 'complete') {
+          const labels = ai.revision?.();
+          if (review?.revision !== revision || review?.labels !== labels) reviewAfterImport(revision, labels);
+        }
       }
     } catch (error) { console.warn('[cleanup] scan deferred:', error.message); }
     autoTimer = setTimeout(tick, interval);
@@ -299,7 +319,7 @@ function protectedRecords() {
     if (row.record_id) ids.add(row.record_id);
     if (row.type !== 'text' && row.body) names.add(canonical(path.basename(row.body)));
   }
-  return rec => rec.importKept === true || Object.keys(rec.alsoFrom || {}).length > 0 ||
+  return rec => rec.importKept === true || rec.importIds?.length > 0 || Object.keys(rec.alsoFrom || {}).length > 0 ||
     ids.has(rec.id) || names.has(canonical(rec.filename));
 }
 
@@ -356,7 +376,11 @@ function readyPlan() {
   return { out, pairs };
 }
 
-function ready() { return readyPlan().out; }
+function ready() {
+  const result = readyPlan().out;
+  result.importReview = review && review.revision === store.catalogRevision() ? review.count : 0;
+  return result;
+}
 async function confirmReady(token) {
   const declined = error => ({ ok: false, moved: 0, skipped: 0, error });
   if (cfg.CLOUD_ORGANIZING || require('../backup').statusBusy?.()) return declined('Wait for the current cloud operation to finish.');
@@ -399,11 +423,16 @@ const REASONS = {
   burst: { label: 'Near-identical shots', detail: 'Described the same way by the sorting, from the same chat, minutes apart. One is kept.', sure: 'likely' },
   sticker: { label: 'Stickers', detail: 'WhatsApp stickers. Entirely your call.', sure: 'optional' },
 };
-async function suggest() {
+async function suggest({ countImportsOnly = false } = {}) {
   const all = visible(), claimed = new Set(), groups = {};
+  let reviewCount = 0;
   const put = (reason, rec, keep, extra) => {
     if (rec.importKept === true || claimed.has(rec.id)) return;
     claimed.add(rec.id);
+    if (countImportsOnly) {
+      if (REASONS[reason]?.review) reviewCount++;
+      return;
+    }
     (groups[reason] ||= []).push(item(rec, keep, extra));
   };
   const keepers = new Set();
@@ -424,10 +453,12 @@ async function suggest() {
     all, held, claimed, labelOf, breathe, put,
     isProtected: rec => !rec.filename || keepers.has(rec.id) || times.get(rec.id) > 1 || names.get(nameKey(rec)) > 1 || protectedItem(rec),
     onImage(rec, label) {
+      if (countImportsOnly) return;
       const key = (rec.chat || '') + '\0' + norm(label.caption) + '\0' + norm(Array.isArray(label.subjects) ? label.subjects.join(' ') : '');
       const list = descriptions.get(key) || []; list.push(rec); descriptions.set(key, list);
     },
   });
+  if (countImportsOnly) return reviewCount;
   for (const id of protectedIds) claimed.add(id);
   for (const rec of all) if (['image', 'sticker'].includes(rec.kind) && rec.size > 0 && rec.size < TINY_BYTES) put('tiny', rec);
   const prompts = new Map();

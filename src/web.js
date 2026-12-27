@@ -127,6 +127,7 @@ const SETTING_SPEC = {
   cloudLayout: {type:'enum',values:['content','flat','source-date']},
   gmailEnabled:{type:'bool'},
   gmailHoldJunk:{type:'bool'},
+  filterImportExtras:{type:'bool'},
   importScreening:{type:'bool'},
   gmailQuery:{type:'path'},
   gmailSyncMinutes:{type:'int',min:0,max:10080},
@@ -1543,7 +1544,7 @@ function createApp() {
     res.json(await require('./find/connections').status({signal}));
   }));
   app.post('/api/find/verify', sameOrigin, deskRoute(async (req,res,signal) => {
-    const ids = ['google','local','gmail','googledrive','dropbox','pcloudsource','photofolder'].filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
+    const ids = ['google','local','gmail','googledrive','dropbox','pcloudsource','photofolder','pcloud','whatsapp','chatgpt','gemini','keyphone'].filter(id => Array.isArray(req.body?.ids) && req.body.ids.includes(id));
     res.json(await require('./find/connections').status({signal,verify:true,ids}));
   }));
   app.post('/api/find/assistant', sameOrigin, deskRoute(async (req,res,signal) => {

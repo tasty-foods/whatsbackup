@@ -95,7 +95,12 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Clean up shows reasons and allows
   await page.setViewport({width:1200,height:820});
   await page.goto(origin);
   await page.waitForSelector('#connection-button',{visible:true});
-  await page.evaluate(()=>setView('cleanup'));
+  review.init({delay:5, interval:25});
+  t.after(()=>review.shutdown());
+  await page.waitForFunction(async () => (await (await fetch('/api/cleanup/ready')).json()).importReview > 0);
+  await page.evaluate(()=>setView('overview'));
+  await page.waitForSelector('#home-duplicates + .dup-offer button',{visible:true,timeout:10000});
+  await page.click('#home-duplicates + .dup-offer button');
   await page.waitForSelector('#cl-import-list input[value="logo"]',{visible:true,timeout:10000});
   assert.match(await page.$eval('#cl-import-list',el=>el.textContent),/AI suggestion/);
   for (const width of [1200,900]){
@@ -114,4 +119,47 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Clean up shows reasons and allows
   assert.equal(store.get('logo').importKept,true);
   assert.equal(store.isImportHeld(store.get('pixel')),true);
   assert.deepEqual(errors,[]);
+});
+
+test('simultaneous imports use one file, retain references across restart and respect cleanup decisions', async () => {
+  const bytes = Buffer.from('same media from multiple sources');
+  const refs = [];
+  let writes = 0;
+  const receive = (source, id, data = bytes) => {
+    const rec = { id, source, filename:id + '.png', kind:'image', size:data.length, ts:Date.now(), dir:'in' };
+    const client = require('../src/import-catalog').create({ cfg, store });
+    return client.saveBytes(rec, data, async () => {
+      writes++;
+      await fs.promises.writeFile(path.join(cfg.IMAGES_DIR, rec.filename), data, { flag:'wx' });
+      return store.addRecord(rec);
+    }, { onMatch: match => refs.push(match.id) });
+  };
+  const imported = await Promise.all([
+    receive('gemini', 'gemini_first'), receive('chatgpt', 'chatgpt_second'),
+    receive('whatsapp', 'message_third'), receive('keyphone', 'kp_fourth'),
+  ]);
+  assert.equal(writes, 1);
+  assert.deepEqual(imported, [true, false, false, false]);
+  assert.deepEqual(refs, Array(3).fill('gemini_first'));
+  const first = store.get('gemini_first');
+  assert.deepEqual(Object.keys(first.alsoFrom).sort(), ['chatgpt', 'keyphone', 'whatsapp']);
+  assert.equal(JSON.stringify(first.importIds).includes('message_third'), false);
+  assert.ok(await receive('whatsapp', 'different', Buffer.alloc(bytes.length, 99)));
+  assert.equal(writes, 2);
+  store.flushFields();
+  assert.ok(store.loadAll());
+  for (const id of ['message_third', 'kp_fourth', 'chatgpt_second']) {
+    assert.equal(store.importMatch(id).id, first.id);
+    assert.equal(store.get(id), null);
+  }
+  store.hide([first.id]);
+  assert.equal(await receive('whatsapp', 'message_fifth'), false);
+  assert.equal(refs.length, 3);
+  assert.ok(store.isHidden(first.id));
+  store.unhide([first.id]);
+  store.updateRecords([{id:first.id, importKept:false, importScreen:{action:'review'}}]);
+  assert.equal(await receive('whatsapp', 'message_sixth'), false);
+  assert.equal(refs.length, 3);
+  assert.equal(writes, 2);
+  assert.ok(store.isImportHeld(store.get(first.id)));
 });

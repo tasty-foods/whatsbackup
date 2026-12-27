@@ -280,3 +280,20 @@ for (const action of ['disable', 'shutdown']) {
     if (action === 'shutdown') assert.throws(() => f.service.configure(true));
   });
 }
+
+test('phone import shares the verified library copy with another source', async t => {
+  const f = fixture(t);
+  const bytes = await png('teal');
+  const original = f.put('USB/DCIM/camera.png',bytes);
+  fs.mkdirSync(f.images,{recursive:true});
+  fs.writeFileSync(path.join(f.images,'saved.png'),bytes);
+  const row = { id:'other',source:'googlephotos',filename:'saved.png',size:bytes.length,kind:'image' };
+  f.records.set(row.id,row);
+  f.store.setField = (id,k,v)=>{f.records.get(id)[k]=v;};
+  await f.service.check();
+  assert.equal(f.records.size,1);
+  assert.equal(row.alsoFrom.keyphone,'camera.png');
+  assert.deepEqual(f.ai,[]);
+  assert.deepEqual(f.backup,[]);
+  assert.deepEqual(fs.readFileSync(original),bytes);
+});

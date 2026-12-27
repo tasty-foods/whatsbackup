@@ -1,7 +1,7 @@
 'use strict';
 // No network or disk access. The model learns locally from this archive's
 // Gmail graphics and explicit Keep choices. No sender or subject leaves it.
-const { normal, important, classifyImport } = require('./import-review');
+const { normal, important, classifyImport, extraFile } = require('./import-review');
 const path = require('node:path');
 const graphic = /\b(?:logo|companylogo|brandlogo|signature|footer|spacer|badge|facebook|instagram|linkedin|social|icon|pixel|tracker|tracking|transparent)\d*\b/;
 const valuable = /\b(?:artwork|die cut|dieline|sample|mockup|packaging|passport|statement|pay slip|proof|shipping|reservation|booking|school report|medical|insurance|hospital|confirmation|estimate|order number|invoice|bill|credit note|cv|resume|tax|certificate|id card|order form|delivery|payment|balance|contract|policy|approval|barcode|qr code|family|personal)\b|תעודה|הזמנה לחתונה|חתונה|קבלה|חשבון|חתימה/;
@@ -53,13 +53,11 @@ function train(examples) {
   };
 }
 
-function before(c, prediction) {
-  if (c.source !== 'gmail') {
-    if (['googledrive','pcloud','dropbox'].includes(c.source) && /^(?:thumbs\.db|desktop\.ini|\.ds_store)$/i.test(c.name))
-      return skip('A folder display file created by the operating system.');
-    return null;
-  }
-  if (!smallInline(c) || prediction?.protected || safe(stem(c))) return null;
+function before(c, prediction, localOnly = false) {
+  if (['gmail','googledrive','pcloud','dropbox'].includes(c.source) && c.kind === 'document' &&
+      extraFile(c.name) && !protect(c)) return skip('A folder display file, Office lock file or unfinished download.');
+  if (localOnly || c.source !== 'gmail') return null;
+  if (!smallInline(c) || prediction?.protected || protect(c)) return null;
   if (c.size <= 160 && /^(?:tracking pixel|email tracker|tracker|tracking|pixel|track|1x1|transparent|spacer)\d*$/.test(stem(c)))
     return skip('A tiny inline email tracking or spacing image.');
   if (prediction?.probability >= 0.985 && /^(?:logo|signature|pixel)$/.test(prediction.reason))

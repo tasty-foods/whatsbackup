@@ -1661,3 +1661,41 @@ test('files whose download never ends are given up after a few tries each, also 
     assert.ok(h.asked.length <= 25, `asked ${h.asked.length} times`); assert.equal(h.gaps(), 4); assert.equal(h.ticks.size, 4);
   } finally { h.env.cleanup(); }
 });
+
+test('a WhatsApp message links to an exact match from Drive and only downloads once', async t => {
+  const bytes = Buffer.from(JPEG,'base64');
+  const row = {id:'drive-item',kind:'image',source:'googledrive',filename:'same.jpg',size:bytes.length,serve:'/media/images/same.jpg'};
+  const aliases = new Map();
+  let transfers = 0;
+  const env = load({
+    page:{evaluate:async (fn,key)=>{ if (typeof key !== 'string') return []; transfers++; return {data:JPEG,mimetype:'image/jpeg'}; }},
+    store:{everyRecord:()=>[row], get:id=>id===row.id ? row : null, setField:(id,k,v)=>{row[k]=v;},
+      importMatch:id=>aliases.get(id),rememberImport:(r,id)=>aliases.set(id,r)},
+  });
+  t.after(()=>env.cleanup());
+  fs.mkdirSync(env.config.IMAGES_DIR,{recursive:true});
+  fs.writeFileSync(path.join(env.config.IMAGES_DIR,row.filename),bytes);
+  env.wa.startClient({retry:true});
+  const c = env.clients[0], msg = photo(alice);
+  await send(c,msg); await send(c,msg);
+  assert.equal(transfers,1);
+  assert.equal(env.calls.addRecord.length,0);
+  assert.equal(env.calls.addMessage[0].mediaId,row.id);
+  assert.equal(env.calls.addMessage[0].mediaServe,row.serve);
+  assert.equal(env.calls.addMessage[0].id,msg.id._serialized);
+  assert.ok(Object.hasOwn(row.alsoFrom,'whatsapp'));
+});
+
+test('manual connection checks consult WhatsApp Web without restarting a busy or offline phone', async () => {
+  let answer = 'CONNECTED';
+  const env = load({clientExtra:{ getState:async () => answer }});
+  try {
+    assert.equal(await env.wa.checkLink(), false);
+    await linked(env);
+    assert.equal(await env.wa.checkLink(), true);
+    answer = 'TIMEOUT';
+    assert.equal(await env.wa.checkLink(), false);
+    assert.equal(env.wa.getState().status, 'ready');
+    assert.equal(env.clients.length, 1);
+  } finally { env.cleanup(); }
+});

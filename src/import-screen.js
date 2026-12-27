@@ -92,13 +92,16 @@ function createScreen({settings, store, dataDir, ai, labels, readDocument, nudge
         return rules.skip(old.reason,old.evidence);
       }
     }
-    if (!active()) return null;
+    const prefs = settings.read();
+    const localOnly = prefs.importScreening !== true;
+    if (localOnly && !prefs.filterImportExtras) return null;
     let prediction;
-    if (rules.smallInline(c)) {
+    if (!localOnly && rules.smallInline(c)) {
       if (!predict || clock()-trained > 5*60000) rebuild(aliases);
       prediction = predict(c);
     }
-    const decision = rules.before(c,prediction);
+    const decision = prefs.filterImportExtras === false && c.kind === 'document' ? null
+      : rules.before(c,prediction,localOnly);
     if (!decision) return null;
     db().prepare('INSERT INTO skips (id,source,account,messageId,name,size,reason,evidence,at) VALUES(?,?,?,?,?,?,?,?,?)')
       .run(c.id,c.source,idFor(c.account),c.messageId || null,String(c.name||'File').slice(0,200),
@@ -111,7 +114,7 @@ function createScreen({settings, store, dataDir, ai, labels, readDocument, nudge
     c.signal?.throwIfAborted();
     if (!['gmail','pcloud','dropbox','googledrive','googlephotos','photofolder'].includes(c.source) ||
         !['image','document'].includes(c.kind)) return null;
-    if (c.source==='gmail' && c.kind==='image' && c.inline && !rules.protect({name:c.name})) {
+    if (c.source==='gmail' && c.kind==='image' && c.inline && !rules.protect(c)) {
       if (c.asset?.reason==='pixel') return rules.skip('A tracking pixel confirmed by its dimensions.');
       if (c.asset?.reason==='signature' && c.asset.inlineMessages>=3)
         return rules.skip('A small signature graphic repeated across multiple emails.');

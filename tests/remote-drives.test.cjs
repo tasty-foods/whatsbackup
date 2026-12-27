@@ -252,3 +252,17 @@ test('size, integrity and path checks reject bad downloads and remove partial fi
   await assert.rejects(drive.download({ id: 'x' }, dest), { code: 'EEXIST' });
   assert.equal(await fs.readFile(dest, 'utf8'), 'old');
 });
+
+for (const source of ['googledrive','dropbox']) test(source + ' probes the current identity and refuses a different account', async t => {
+  let email = 'reader@example.com';
+  const { drive } = await setup(t,source,async (url,options) => {
+    assert.match(String(url), source === 'googledrive' ? /about\?fields=user/ : /get_current_account$/);
+    assert.equal(options.headers.Authorization, 'Bearer access-token');
+    return json(source === 'googledrive' ? {user:{emailAddress:email}} : {email});
+  });
+  assert.equal(await drive.checkLink(),true);
+  email = 'other@example.com';
+  await assert.rejects(drive.checkLink(), /account changed/);
+  assert.equal(drive.status().needsReconnect,true);
+  assert.equal(drive.status().linked,false);
+});

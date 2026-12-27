@@ -52,10 +52,12 @@ async function saveOriginal(target, photo) {
 
 function createImporter({
   root = phone.installedRoot(), store = require('./store'), settings = require('./settings'),
-  images = require('./config').IMAGES_DIR,
+  cfg = require('./config'), images = cfg.IMAGES_DIR,
+  cloudPathsFor = rec => require('./backup').cloudPathsFor(rec),
   notifyBackup = rec => require('./backup').nudge(rec),
   notifyAI = rec => require('./ai').noteNewMedia(rec),
 } = {}) {
+  const catalog = require('./import-catalog').create({ cfg: { ...cfg, IMAGES_DIR: images }, store, cloudPathsFor });
   let timer, pending, stopped = false, generation = 0, cache = new Map();
   let enabled = !!root && settings.read().keyphoneImport === true;
   const stats = { saved: 0, skipped: 0, failed: 0, lastCheck: 0 };
@@ -63,7 +65,7 @@ function createImporter({
   function status() {
     const revision = store.catalogRevision?.();
     if (revision !== countedAt) {
-      total = store.everyRecord().filter(r => r.source === 'keyphone' && !r.purged && !store.isHidden(r.id)).length;
+      total = store.everyRecord().filter(r => (r.source === 'keyphone' || Object.hasOwn(r.alsoFrom || {}, 'keyphone')) && !store.isImportHeld?.(r) && !r.purged && !store.isHidden(r.id)).length;
       countedAt = revision;
     }
     return { available: !!root, enabled, running: !!pending, total, ...stats };
@@ -95,14 +97,12 @@ function createImporter({
             next.set(file, { signature, id });
             // Also covers hidden and permanently removed items. A reconnect
             // must never resurrect a user's cleanup decisions.
-            if (store.has(id)) { stats.skipped++; continue; }
+            if (store.has(id) || store.importMatch?.(id)) { stats.skipped++; continue; }
             if (cancelled()) return;
             const ts = Math.trunc(info.mtimeMs);
             const stamp = new Date(ts).toISOString().slice(0, 19).replace(/[-:T]/g, '');
             const filename = stamp + '__keyphone__' + photo.digest.slice(0, 32) + path.extname(file).toLowerCase();
             await fs.mkdir(images, { recursive: true });
-            await saveOriginal(path.join(images, filename), photo);
-            if (cancelled()) return;
             const rec = {
               id, ts, importedAt: Date.now(), dir: 'in', kind: 'image', source: 'keyphone',
               chat: 'Keyphone', number: '', filename, docName: path.basename(file),
@@ -110,7 +110,11 @@ function createImporter({
               size: photo.bytes.length, mimetype: photo.type, hash: photo.digest,
               caption: '', generated: false, cloud: false, importMethod: folder === 'USB' ? 'usb' : 'bluetooth',
             };
-            if (store.addRecord(rec)) {
+            const saved = await catalog.saveBytes(rec, photo.bytes, async () => {
+              await saveOriginal(path.join(images, filename), photo);
+              return !cancelled() && store.addRecord(rec);
+            }, { cancelled, onMatch: match => next.set(file, { signature, id: match.id }) });
+            if (saved) {
               stats.saved++;
               try { notifyBackup(rec); } catch { /* The periodic cloud sweep will retry. */ }
               try { notifyAI(rec); } catch { /* The normal AI queue can retry. */ }

@@ -3,6 +3,10 @@
   const home = document.getElementById('home-duplicates');
   const head = document.querySelector('#view-cleanup .cl-head');
   if (!home || !head) return;
+  const imports = document.createElement('div');
+  imports.hidden = true;
+  imports.className = 'dup-offer';
+  home.after(imports);
   const here = document.createElement('div');
   here.hidden = true;
   here.className = 'dup-offer';
@@ -63,6 +67,18 @@
     let result;
     try { result = await requestJson(endpoint); } catch (_) { result = {}; }
     finally { reading = false; }
+    if (imports.dataset.count !== String(result.importReview)) {
+      imports.dataset.count = String(result.importReview);
+      imports.hidden = !result.importReview;
+      imports.replaceChildren();
+      if (result.importReview) {
+        const button = node('button', 'Review imports');
+        button.className = 'btn small';
+        button.onclick = () => setView('cleanup');
+        imports.append(node('span', result.importReview.toLocaleString() +
+          (result.importReview === 1 ? ' file to review' : ' files to review')), button);
+      }
+    }
     if (last && last === result.token) return;
     last = result.token;
     for (const host of [home, here]) paint(host, result);

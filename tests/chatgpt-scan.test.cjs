@@ -19,6 +19,7 @@ function load({ prefs = { chatgptEnabled: false }, session = { state: 'in', toke
       if (name === '../paths') return { CHATGPT_DIR: 'profile' };
       if (name === '../config') return { IMAGES_DIR: 'images', DATA_DIR: 'data' };
       if (name === '../settings') return { read: () => prefs };
+      if (name === '../import-catalog') return require('../src/import-catalog');
       if (name === '../store') return { has: () => false, addRecord: rec => { records.push(rec); return true; } };
       if (name === '../source-history') return { read: () => null, write: (name, run) => histories.push({ ...run }) };
       if (name === '../ai') return { noteNewMedia() {} };

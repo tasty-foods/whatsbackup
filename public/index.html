@@ -600,6 +600,11 @@
           <span>Check before importing</span>
         </label>
       </div>
+      <label class="row toggle">
+        <input type="checkbox" id="cl-filter-extras" disabled><span class="switch"></span>
+        <span>Skip folder metadata, Office lock files and incomplete downloads in Gmail and cloud drives</span>
+      </label>
+      <p class="muted small">Exact matches share one Library file. After imports, Home shows files to review. You can restore filtered items in Skipped imports.</p>
       <label class="row toggle" id="cl-legacy-hold">
         <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
         <span>Hold likely Gmail logos and tracking pixels here</span>
@@ -780,6 +785,19 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.17.0</p>
+      <div><h2>Keep one copy and check your connections</h2>
+        <ul>
+          <li>WhatsApp, phone photos, ChatGPT and Gemini now check for identical files from other sources. WhatsApp messages can link to the same saved file.</li>
+          <li>A local filter skips common temporary files in Gmail and cloud drives. To request one again, open <b>Clean up → Review imports → Skipped imports</b>.</li>
+          <li>After imports finish, Home shows files worth reviewing. You decide what to keep or set aside.</li>
+          <li>Choose <b>Settings → Sources &amp; imports → Check connections now</b> to check saved sign-ins and folders.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.16.0</p>
       <div><h2>Find what you saved in fewer steps</h2>
         <ul>
@@ -790,8 +808,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.15.0</p>
       <div><h2>Check files before they enter your Library</h2>
@@ -1148,6 +1164,13 @@
 
         <!-- Connection -->
         <div class="pane" data-pane="connection" role="tabpanel" id="setpane-connection" aria-labelledby="settab-connection">
+          <div class="sec" id="source-check">
+            <div class="row wrap">
+              <button type="button" class="btn" id="check-sources">Check connections now</button>
+              <span id="source-check-status" class="muted small" role="status">Check saved sign-ins, import folders and backup locations without importing files.</span>
+            </div>
+            <div id="source-check-results" class="small"></div>
+          </div>
           <div class="sec">
             <h3 class="sec-title">WhatsApp</h3>
             <div class="row"><span id="conn-status" class="muted">…</span></div>

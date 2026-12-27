@@ -198,3 +198,16 @@ test('changes, new hard links, changed candidate bytes and lost keepers cannot r
   assert.ok(fs.existsSync(b.file));
   assert.equal(f.cleanup.list().count, 0);
 });
+
+test('after imports the idle pass finds review items without moving files and honors Keep', async t => {
+  const f = fixture(t);
+  const a = f.add('a',{source:'dropbox',kind:'document',originalFilename:'~$draft.xlsx'});
+  f.add('b',{source:'gmail',kind:'document',originalFilename:'invoice.pdf'},'invoice');
+  f.cleanup.init({delay:5,interval:15});
+  await until(() => f.cleanup.ready().importReview === 1);
+  assert.ok(fs.existsSync(a.file));
+  assert.equal(f.cleanup.list().count,0);
+  assert.ok((await f.cleanup.keepImports(['a'])).ok);
+  await until(() => f.cleanup.ready().importReview === 0);
+  assert.ok(f.store.get('a').importKept);
+});

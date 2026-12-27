@@ -694,13 +694,19 @@ function noteLaterChange(held, msg, key) {
     if (body && body !== (held.body || '')) messages.updateBody(key, body, Number(msg.latestEditSenderTimestampMs) || Date.now());
   } catch (_) {}
 }
+function knownMedia(id) {
+  const row = store.get(id) || store.importMatch?.(id);
+  return row && !row.purged && !store.isHidden?.(row.id) && !store.isImportHeld?.(row) ? row : null;
+}
+const captured = id => store.has(id) || !!store.importMatch?.(id);
+
 // Saves a batch of conversation rows. `fatal` means the database itself is in
 // trouble (a full disk, a damaged file) rather than one odd message: the chat
 // is then not ticked off, so the same messages are asked for again later.
 function saveRows(rows) {
   // A slow file can have been saved since its row was put together.
   for (const row of rows) {
-    const rec = row.mediaServe ? null : store.get(row.id);
+    const rec = row.mediaServe ? null : knownMedia(row.id);
     if (rec) Object.assign(row, { mediaKind: rec.kind, mediaServe: rec.serve, mediaId: rec.id });
   }
   try {
@@ -819,7 +825,7 @@ async function catchUp(c, { reason = 'startup', chatIds = null, limit = CATCHUP_
         if (held) {
           noteLaterChange(held, msg, key);
           // Already held: nothing to download, nothing to insert.
-          if (!msg.hasMedia || store.has(key)) continue;
+          if (!msg.hasMedia || captured(key)) continue;
         }
         let mediaRec = null, tried = false;
         // Media from before the last tick-off had its tries.
@@ -955,7 +961,7 @@ function buildMsgRow(msg, chat, mediaRec) {
   const chatName = (chat && (chat._wbName || chat.name)) || cachedChatName(chat)
     || (known && known.name) || contacts.resolve(chatId) || 'unknown';
   // Link to the saved media file: the fresh record, or an already-captured one.
-  const existing = mediaRec || store.get(id);
+  const existing = mediaRec || knownMedia(id);
   const rawAuthor = msg.fromMe ? 'me' : (chat && chat.isGroup ? (msg.author ? String(msg.author) : '') : null);
   return {
     id, chatId, chatName, ts, fromMe: !!msg.fromMe,
@@ -1065,7 +1071,7 @@ async function saveMediaMessage(msg, chatObj, { live = false } = {}) {
   // Live capture and a catch-up can meet the same new message at one moment.
   // The second waits, and saves it itself only if the first could not.
   while (saving.has(id)) await saving.get(id);
-  if (store.has(id)) return null;
+  if (captured(id)) return null;
   const work = storeMedia(msg, chat, kind, id, live);
   saving.set(id, work.then(() => {}, () => {}));
   try {
@@ -1120,6 +1126,20 @@ async function storeMedia(msg, chat, kind, id, live) {
     docName: msg.type === 'document' ? (msg._data && msg._data.filename) || '' : '',
     cloud: false,
   };
+  const catalog = require('./import-catalog').create({ cfg, store,
+    cloudPathsFor: row => require('./backup').cloudPathsFor?.(row) });
+  try {
+    const saved = await catalog.saveBytes(rec, buf, () => writeMedia(rec, buf, area), {
+      onMatch: match => {
+        if (heldRow(id)) messages.linkMedia(id, match.kind, match.serve, match.id);
+      },
+    });
+    return saved ? rec : null;
+  } catch (error) { error.storage = true; throw error; }
+}
+
+async function writeMedia(rec, buf, area) {
+  const { id, kind, dir, filename } = rec;
   const directCloud = cfg.CLOUD_ROOT && cfg.CLOUD_AVAILABLE && !cfg.CLOUD_ORGANIZING &&
     (area === 'videos' || (area === 'images' && mirrorImages()));
   const relative = directCloud ? require('./storage-layout').cloudRelative(rec, cfg.CLOUD_LAYOUT) : null;
@@ -1168,7 +1188,7 @@ async function storeMedia(msg, chat, kind, id, live) {
   // The text was saved before its file: the conversation is shown the file now.
   if (heldRow(id)) { try { messages.linkMedia(id, rec.kind, rec.serve, rec.id); } catch (_) {} }
   try { require('./backup').nudge(rec); } catch (_) {}
-  return rec;
+  return true;
 }
 
 async function handleMessage(msg) {
@@ -1189,7 +1209,7 @@ async function handleMessage(msg) {
     const kind = KIND_BY_TYPE[msg.type];
     const key = msgKey(msg);
     wanted = !!kind && msg.from !== 'status@broadcast' && msg.to !== 'status@broadcast'
-      && shouldCapture(msg, chat, kind) && !(key && store.has(key));
+      && shouldCapture(msg, chat, kind) && !(key && captured(key));
   } catch (_) {}
   // Media and transcript are tracked separately: a failed download must not
   // cost us the message text, and only download failures count against health.
@@ -1199,7 +1219,7 @@ async function handleMessage(msg) {
       noteCaptureOk();
       console.log(`[capture] ${new Date(rec.ts).toLocaleString()}  ${rec.kind.toUpperCase()} ${rec.dir === 'out' ? '→sent' : '←recv'}  (${(rec.size / 1024).toFixed(0)} KB)  ${health.totalCaptured} since the app was started`);
       try { require('./ai').noteNewMedia(rec); } catch (_) {}
-    } else if (wanted && !store.has(msgKey(msg))) {
+    } else if (wanted && !captured(msgKey(msg))) {
       health.silentMisses++;
       if (health.silentMisses >= SILENT_MISSES) {
         health.lastError = 'photos and files are arriving but none could be read - WhatsApp internals may have changed';
@@ -1939,6 +1959,17 @@ function reconnectNow() {
   return { ok: true };
 }
 
+// A manual check asks the current page directly. Leave reconnect decisions
+// to the heartbeat so one slow response cannot stop a running import.
+async function checkLink(signal) {
+  const c = readyClient;
+  if (!c || c !== client || stopping || state.status !== 'ready') return false;
+  signal?.throwIfAborted();
+  const answer = await withTimeout(c.getState(), 7500, 'WhatsApp connection');
+  signal?.throwIfAborted();
+  return c === client && c === readyClient && state.status === 'ready' && answer === 'CONNECTED';
+}
+
 const whenLinked = (fn) => (readyClient && state.status === 'ready' && readyClient === client)
   ? fn(readyClient) : Promise.resolve({ ok: false, error: 'not linked' });
 
@@ -1948,5 +1979,5 @@ module.exports = {
   catchUp: (opts) => whenLinked((c) => catchUp(c, { reason: 'manual', ...(opts || {}) })),
   syncChat: (chatId, limit) => whenLinked((c) => catchUp(c, { reason: 'chat', chatIds: [chatId], limit: Math.min(1000, Math.max(20, limit || 200)) })),
   getSyncState: () => ({ ...sync }),
-  startClient, getState, getHealth, runBackfill, cancelBackfill, unlink, reconnectNow, sendStatus, getBrowser, shutdown,
+  startClient, checkLink, getState, getHealth, runBackfill, cancelBackfill, unlink, reconnectNow, sendStatus, getBrowser, shutdown,
 };
