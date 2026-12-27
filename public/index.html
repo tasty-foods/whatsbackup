@@ -385,6 +385,20 @@
       </details>
       <button id="filters-done" type="button" class="btn">Done</button>
     </div>
+    <div id="library-trash-notice" hidden>
+      <span role="status" id="library-trash-result"></span>
+      <button class="btn small" id="library-trash-open">Open Trash</button>
+      <button class="btn small ghost" id="library-trash-dismiss" aria-label="Dismiss Trash message">×</button>
+    </div>
+    <dialog id="library-trash-dialog" class="wb-action-dialog" aria-labelledby="library-trash-title" aria-describedby="library-trash-scope library-trash-detail">
+      <h2 id="library-trash-title"></h2>
+      <p id="library-trash-scope"></p>
+      <p id="library-trash-detail">This moves your Library copies and any copies in your backup folder. Originals stay at their source. Restore files in Clean up → Trash.</p>
+      <footer>
+        <button class="btn" id="library-trash-cancel" autofocus>Cancel</button>
+        <button class="btn danger" id="library-trash-confirm">Move to Trash</button>
+      </footer>
+    </dialog>
     <div id="selection-bar" class="selection-bar hidden" role="group" aria-label="Selected files">
       <b id="selection-count" role="status">0 selected</b>
       <button class="btn small" id="select-all">Select all in view</button>
@@ -398,6 +412,7 @@
         <button class="btn ghost" data-file-action="paths">Copy path</button>
         <button class="btn ghost" data-file-action="links" title="Copy a link that requires access to the same storage path">Copy local link</button>
       </div>
+      <button class="btn small danger" id="selection-trash" disabled>Move to Trash</button>
       <button class="btn small primary" id="selection-export">Export selected</button>
       <button class="btn small" id="selection-clear">Done</button>
     </div>
@@ -590,68 +605,83 @@
 
   <div id="view-cleanup" class="cleanup hidden">
     <div class="cl-head">
-      <p id="cl-summary" role="status">Looking&hellip;</p>
-      <div class="cl-actions">
-        <button class="btn" id="cl-refresh">Check again</button>
-      </div>
+      <nav aria-label="Clean up files" id="cl-tabs">
+        <button data-stage="before" aria-pressed="true">Before import <span id="cl-before-count"></span></button>
+        <button data-stage="after" aria-pressed="false">After import <span id="cl-after-count"></span></button>
+        <button data-stage="skipped" aria-pressed="false">Skipped <span id="cl-history-count"></span></button>
+        <button data-stage="trash" aria-pressed="false">Trash <span id="cl-quar-count"></span></button>
+      </nav>
+      <button class="btn small" id="cl-refresh">Check again</button>
     </div>
-    <section id="cl-imports" aria-labelledby="cl-imports-title">
-      <div class="cl-import-heading">
-        <h3 id="cl-imports-title">Review imports</h3>
+    <section id="cl-before" aria-label="Before import">
+      <div class="cl-row">
         <label class="row toggle">
           <input type="checkbox" id="cl-screen" aria-describedby="cl-hold-status" disabled><span class="switch"></span>
           <span>Check before importing</span>
         </label>
+        <button class="cl-link" id="cl-options" aria-expanded="false" aria-controls="cl-rules">Import settings</button>
       </div>
-      <label class="row toggle">
-        <input type="checkbox" id="cl-filter-extras" disabled><span class="switch"></span>
-        <span>Skip folder metadata, Office lock files and incomplete downloads in Gmail and cloud drives</span>
-      </label>
-      <p class="muted small">Exact matches share one Library file. After imports, Home shows files to review. You can restore filtered items in Skipped imports.</p>
-      <label class="row toggle" id="cl-legacy-hold">
-        <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
-        <span>Hold likely Gmail logos and tracking pixels here</span>
-      </label>
-      <p class="muted small" id="cl-hold-status" role="status"></p>
-      <div class="cl-import-actions" id="cl-import-actions" hidden>
-        <select aria-label="Filter import suggestions" id="cl-import-filter" class="txt"></select>
-        <label class="cl-all"><input type="checkbox" id="cl-import-all"> Select shown</label>
-        <span class="muted small" id="cl-import-total" aria-live="polite"></span>
-        <button class="btn small" id="cl-import-keep" disabled>Keep in Library</button>
-        <button class="btn small" id="cl-import-aside" disabled>Set aside</button>
+      <p class="muted small" id="cl-hold-status"></p>
+      <div id="cl-rules" hidden>
+        <label class="row toggle">
+          <input type="checkbox" id="cl-filter-extras" disabled><span class="switch"></span>
+          <span>Skip folder metadata, Office lock files and incomplete downloads in Gmail and cloud drives</span>
+        </label>
+        <label class="row toggle" id="cl-legacy-hold">
+          <input type="checkbox" id="cl-hold" disabled><span class="switch"></span>
+          <span>Hold Gmail logos and tracking pixels for review</span>
+        </label>
       </div>
-      <div id="cl-import-list"></div>
-      <button class="btn small" id="cl-import-more" hidden>Show more</button>
-      <p class="muted small" id="cl-import-result" role="status"></p>
-      <details id="cl-skipped">
-        <summary>Skipped imports <span id="cl-skipped-count"></span></summary>
-        <p class="muted small">Originals stay at the source. Files skipped before download can be fetched again while the original is available. Staged copies stay on this PC.</p>
-        <div id="cl-skipped-list"></div>
-        <div class="cl-import-actions">
-          <button class="btn small" id="cl-skip-back" hidden>Previous</button>
-          <button class="btn small" id="cl-skip-next" hidden>Next</button>
-          <span class="muted small" id="cl-skip-result" role="status"></span>
+    </section>
+    <section id="cl-after" aria-label="After import" hidden>
+      <div id="cl-duplicates"></div>
+      <p class="muted small">Trash moves saved files and their backup copies. You can restore them here. Source messages stay in place.</p>
+    </section>
+    <section id="cl-skipped" aria-label="Skipped imports" hidden>
+      <div class="cl-row">
+        <strong>Skipped imports <span id="cl-skipped-count" class="muted small"></span></strong>
+        <label class="cl-all"><input type="checkbox" id="cl-local"> On this PC only</label>
+      </div>
+      <p class="muted small">Only copies on this PC can go to Trash. Choose Import to request an original from its source again.</p>
+    </section>
+    <p id="cl-quar" class="muted" hidden>Restore returns files to their previous location. Delete forever removes the saved copies permanently.</p>
+    <section id="cl-imports" aria-label="Review files">
+      <div id="cl-toolbar">
+        <div class="cl-row" id="cl-find" hidden>
+          <select aria-label="Filter suggestions" id="cl-import-filter" class="txt"></select>
+          <input type="search" id="cl-search" class="txt" aria-label="Search cleanup files" placeholder="Filter by name, source or reason">
+          <button id="cl-clear" class="cl-link" hidden>Clear</button>
         </div>
-      </details>
+        <div class="cl-row cl-import-actions" id="cl-import-actions" hidden>
+          <label class="cl-all"><input type="checkbox" id="cl-import-all"> <span id="cl-select-label">Select page</span></label>
+          <button class="cl-link" id="cl-matches" hidden></button>
+          <button class="cl-link" id="cl-reset" hidden>Clear selection</button>
+          <span class="muted small" id="cl-import-total" aria-live="polite"></span>
+          <div class="cl-row" id="cl-decide">
+            <button class="btn small" id="cl-import-keep" disabled>Keep in Library</button>
+            <button class="btn small" id="cl-import-aside" disabled>Skip</button>
+            <button class="btn small danger" id="cl-trash" disabled>Move to Trash</button>
+            <button class="btn small" id="cl-restore" hidden>Restore</button>
+            <button class="btn small danger" id="cl-purge" hidden>Delete forever…</button>
+          </div>
+        </div>
+        <div class="cl-row" id="cl-status">
+          <span class="muted small" id="cl-summary" role="status">Checking…</span>
+          <div id="cl-pages" class="cl-row" hidden>
+            <button class="btn small" id="cl-back">Previous</button>
+            <button class="btn small" id="cl-next">Next</button>
+          </div>
+          <span id="cl-import-result" role="status"></span>
+          <button class="cl-link" id="cl-undo" hidden>Undo</button>
+        </div>
+      </div>
+      <div id="cl-empty" hidden></div>
+      <div id="cl-import-list"></div>
     </section>
     <dialog id="cl-preview" class="wb-action-dialog" aria-labelledby="cl-preview-title">
-      <header><h2 id="cl-preview-title">Held image</h2><form method="dialog"><button class="btn small">Close</button></form></header>
+      <header><h2 id="cl-preview-title">File preview</h2><form method="dialog"><button class="btn small">Close</button></form></header>
       <div id="cl-preview-body"></div>
     </dialog>
-    <div class="cl-head" id="cl-other" hidden>
-      <h3>Other suggestions</h3>
-      <button class="btn primary" id="cl-quarantine" disabled>Set aside selected</button>
-    </div>
-    <div id="cl-groups"></div>
-    <div class="cl-quar" id="cl-quar" hidden>
-      <h3>Set aside <span class="muted small" id="cl-quar-count"></span></h3>
-      <p class="muted small cl-note">You can restore files here. Only <em>Delete forever</em> removes the saved copies permanently.</p>
-      <div id="cl-quar-list"></div>
-      <div class="row wrap" id="cl-quar-actions" style="margin-top:10px">
-        <button class="btn" id="cl-restore" disabled>Bring selected back</button>
-        <button class="btn danger" id="cl-purge" disabled>Delete selected forever&hellip;</button>
-      </div>
-    </div>
   </div>
 
   <div id="view-status" class="statusview hidden">
@@ -788,6 +818,19 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.19.0</p>
+      <div><h2>Clean up before or after import</h2>
+        <ul>
+          <li>Filter by filename, source or reason. Select a page or every match.</li>
+          <li>Move one file or a selection to Trash from Clean up or the Library. Choose <b>Undo</b> to bring it back.</li>
+          <li>Open <b>Skipped → On this PC only</b> to find local copies. Files skipped before download stay at the source.</li>
+          <li>Open <b>Trash</b> to restore files or choose <b>Delete forever</b> to remove saved copies permanently.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.18.0</p>
       <div><h2>Find people in your photos</h2>
         <ul>
@@ -798,8 +841,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.17.0</p>
       <div><h2>Keep one copy and check your connections</h2>
@@ -1752,6 +1793,7 @@
 <script src="/archive-desk.js"></script>
 <script src="/find.js"></script>
 <script src="/people.js"></script>
+<script src="/cleanup.js"></script>
 <script src="/archive-tools.js"></script>
 <script src="/duplicate-review.js"></script>
 <script src="/connections.js"></script>

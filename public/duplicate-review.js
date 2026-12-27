@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const home = document.getElementById('home-duplicates');
-  const head = document.querySelector('#view-cleanup .cl-head');
+  const head = document.getElementById('cl-duplicates');
   if (!home || !head) return;
   const imports = document.createElement('div');
   imports.hidden = true;
@@ -16,8 +16,8 @@
   dialog.setAttribute('aria-labelledby', 'dup-title');
   dialog.innerHTML = '<header><h2 id="dup-title">Identical files</h2><button class="btn small" id="dup-close">Cancel</button></header>' +
     '<p id="dup-summary"></p><div id="dup-list"></div><small id="dup-limits"></small>' +
-    '<p id="dup-info">One original stays. Extra copies on this PC and in your cloud folder move to <b>Set aside</b>. Their chat attachments are hidden until you restore them.</p>' +
-    '<footer><button class="btn" id="dup-review">Review individually</button><button class="btn primary" id="dup-confirm">Set aside</button></footer>' +
+    '<p id="dup-info">One original stays. Extra copies on this PC and in your cloud folder move to <b>Trash</b>. Their chat attachments are hidden until you restore them.</p>' +
+    '<footer><button class="btn" id="dup-review">Review individually</button><button class="btn primary" id="dup-confirm">Move to Trash</button></footer>' +
     '<div id="dup-status" role="status"></div>';
   document.body.append(dialog);
   const el = id => document.getElementById('dup-' + id);
@@ -51,12 +51,12 @@
       }
       const info = document.createElement('div');
       info.append(node('strong', keeper.chat || keeper.source), node('div', 'Keep · ' + keeper.filename));
-      for (const item of items) info.append(node('small', 'Set aside · ' + item.filename));
+      for (const item of items) info.append(node('small', 'Move to Trash · ' + item.filename));
       row.append(info);
       el('list').append(row);
     }
     el('limits').textContent = result.truncated ? 'Sample shown. Confirmation applies to all ' + count(result.count) + '.' : '';
-    el('confirm').textContent = 'Set aside ' + result.count.toLocaleString();
+    el('confirm').textContent = 'Move ' + result.count.toLocaleString() + ' to Trash';
     el('confirm').disabled = false;
     el('status').textContent = '';
     dialog.showModal();
@@ -74,7 +74,7 @@
       if (result.importReview) {
         const button = node('button', 'Review imports');
         button.className = 'btn small';
-        button.onclick = () => setView('cleanup');
+        button.onclick = () => window.CleanupView.openReview();
         imports.append(node('span', result.importReview.toLocaleString() +
           (result.importReview === 1 ? ' file to review' : ' files to review')), button);
       }
@@ -85,7 +85,7 @@
   }
   el('close').onclick = () => dialog.close();
   dialog.oncancel = event => { if (saving) event.preventDefault(); };
-  el('review').onclick = () => { dialog.close(); setView('cleanup'); };
+  el('review').onclick = () => { dialog.close(); window.CleanupView.openAfter(); };
   el('confirm').onclick = async event => {
     if (!event.isTrusted || saving || !shown?.token) return;
     saving = true;
@@ -95,7 +95,7 @@
       const result = await requestJson(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:shown.token})});
       if (!result.ok && !result.moved) throw new Error(result.error || 'Review the latest scan and try again.');
       dialog.close();
-      window.Workspace?.toast('Set aside ' + result.moved + (result.skipped ? ' · ' + result.skipped + ' skipped' : '') + '. Restore in Clean up.');
+      window.Workspace?.toast(result.moved + ' moved to Trash' + (result.skipped ? ' · ' + result.skipped + ' skipped' : '') + '. Restore in Clean up → Trash.');
       document.getElementById('cl-refresh').click();
       loadItems(true);
     } catch (e) {

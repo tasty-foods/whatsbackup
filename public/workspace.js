@@ -125,6 +125,7 @@ window.Workspace = (() => {
     }
   }
   let selectedOutsideView = 0;
+  let movingToTrash = false;
   let lastChecked = null;
   const dragIds = id => selected.has(id) ? [...selected] : [id];
   function updateSelection() {
@@ -134,6 +135,7 @@ window.Workspace = (() => {
     node('selection-count').textContent = selected.size + ' selected' +
       (selectedOutsideView ? ' (' + selectedOutsideView + ' outside this view)' : '');
     node('selection-reset').hidden = !selected.size;
+    node('selection-trash').disabled = movingToTrash || !selected.size;
     node('selection-location').disabled = !selected.size;
     node('select-mode').setAttribute('aria-pressed',String(selecting));
     node('select-mode').textContent=selecting?'Selecting files':'Select files';
@@ -167,8 +169,9 @@ window.Workspace = (() => {
     // on each click. Only visible files can be added or unchecked individually.
     if (selected.size) {
       for (const id of selected) if (!records.has(id)) selected.delete(id);
-      selectedOutsideView = selected.size;
-      for (const item of filteredCache) if (selected.has(item.id)) selectedOutsideView--;
+      const outside = new Set(selected);
+      for (const item of filteredCache) outside.delete(item.id);
+      selectedOutsideView = outside.size;
     }
     node('reels-open').disabled = !filteredCache.some(item => item.kind === 'video');
     document.querySelectorAll('.tile[data-id]').forEach(el=>{const item=records.get(el.dataset.id);if(item)decorateTile(el,item);});
@@ -326,6 +329,58 @@ window.Workspace = (() => {
   });
   node('selection-favorite').addEventListener('click',async event=>{event.currentTarget.disabled=true;await favorite([...selected],true);updateSelection();});
   node('selection-export').addEventListener('click',event=>exportItems(allItems.filter(item=>selected.has(item.id)),event.currentTarget));
+  const trashDialog = node('library-trash-dialog'), trashNotice = node('library-trash-notice');
+  const trashResult = node('library-trash-result'), openTrash = node('library-trash-open');
+  const countFiles = count => count.toLocaleString() + (count === 1 ? ' file' : ' files');
+  node('library-trash-dismiss').onclick = () => { trashNotice.hidden = true; };
+  openTrash.onclick = () => {
+    trashNotice.hidden = true;
+    window.CleanupView?.openTrash();
+  };
+  node('library-trash-cancel').onclick = () => trashDialog.close();
+  node('selection-trash').onclick = () => {
+    if (!selected.size || movingToTrash) return;
+    const ids = [...selected];
+    node('library-trash-title').textContent = 'Move ' + countFiles(ids.length) + ' to Trash?';
+    node('library-trash-scope').textContent = selectedOutsideView
+      ? 'Includes ' + selectedOutsideView.toLocaleString() + ' outside this view.' : '';
+    node('library-trash-confirm').onclick = () => {
+      if (!trashDialog.open || movingToTrash) return;
+      trashDialog.close();
+      moveToTrash(ids);
+    };
+    trashDialog.showModal();
+  };
+  async function moveToTrash(ids) {
+    movingToTrash = true;
+    updateSelection();
+    trashNotice.hidden = false;
+    openTrash.hidden = node('library-trash-dismiss').hidden = true;
+    trashResult.textContent = 'Moving ' + countFiles(ids.length) + ' to Trash…';
+    trashNotice.scrollIntoView({ block: 'nearest' });
+    try {
+      const { moved, failed } = await requestJson('/api/cleanup/quarantine', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, reason: 'chosen' }), timeoutMs: 600000,
+      });
+      const done = new Set(ids);
+      for (const failure of failed) done.delete(failure.id);
+      if (moved !== done.size || moved + failed.length !== ids.length) throw Error('Some results are missing.');
+      for (const id of done) selected.delete(id);
+      trashResult.textContent = failed.length
+        ? moved.toLocaleString() + ' of ' + ids.length.toLocaleString() + ' moved to Trash. ' +
+          failed.length.toLocaleString() + ' failed. ' + (failed[0].error || '')
+        : countFiles(moved) + ' moved to Trash.';
+    } catch (error) {
+      trashResult.textContent = 'Could not confirm the move. ' + error.message + ' Check Trash before trying again.';
+    } finally {
+      movingToTrash = false;
+      if (!selected.size) selecting = false;
+      openTrash.hidden = node('library-trash-dismiss').hidden = false;
+      onRender();
+      loadItems(true);
+    }
+  }
   document.querySelectorAll('[data-file-action]').forEach(button=>button.addEventListener('click',()=>window.FileActions?.run(button.dataset.fileAction,allItems.filter(item=>selected.has(item.id)),button)));
   node('export-matching').addEventListener('click',event=>exportItems(filteredCache,event.currentTarget));
   node('nav-favorites').addEventListener('click',()=>{clearAll();F.favorite=true;setView('media');render(allItems);});

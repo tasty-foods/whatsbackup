@@ -103,11 +103,22 @@ async function roots() {
   return (await Promise.all(storageFolders().map(value => fsp.realpath(value).catch(() => null)))).filter(Boolean);
 }
 function inside(root, file) { const relative = path.relative(canonical(root), canonical(file)); return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
-async function filePaths(rec, allowed, strict = false) {
+async function filePaths(rec, allowed, strict = false, staged = false) {
   if (!rec.filename || path.basename(rec.filename) !== rec.filename) return [];
+  if (strict && /[\\/:\0]|[. ]$/.test(rec.filename)) throw Error('Invalid archive filename.');
   const backup = require('../backup');
   let candidates;
-  if (backup.pathsFor) candidates = await backup.pathsFor(rec);
+  if (staged) {
+    // These files have never entered backup. A matching cloud filename
+    // could belong to another file, even when its contents happen to match.
+    if (!['image','document'].includes(rec.kind)) return [];
+    const dir = rec.kind === 'image' ? cfg.IMAGES_DIR : cfg.FILES_DIR;
+    candidates = [path.join(dir, rec.filename)];
+    allowed = [await fsp.realpath(dir)];
+  } else if (strict && rec.source === 'pcloud' && rec.kind === 'video') {
+    // The video playback folder may point at the source drive.
+    candidates = [path.join(cfg.LOCAL_VIDEO_DIR, rec.filename)];
+  } else if (backup.pathsFor) candidates = await backup.pathsFor(rec);
   else {
     const directories = area(rec) === 'videos' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : area(rec) === 'images' ? [cfg.IMAGES_DIR] : [cfg.FILES_DIR];
     candidates = [...directories.filter(Boolean).map(dir => path.join(dir, rec.filename)), backup.cloudPathFor?.(rec)].filter(Boolean);
@@ -138,7 +149,7 @@ function timesListed() {
   return listedTimes;
 }
 function item(rec, keep, extra = {}) {
-  return { id: rec.id, ts: rec.ts, kind: rec.kind, chat: rec.chat || '', source: rec.source || 'whatsapp', serve: rec.serve, filename: rec.filename, bytes: rec.size || 0,
+  return { id: rec.id, ts: rec.ts, kind: rec.kind, chat: rec.chat || '', source: rec.source || 'whatsapp', serve: rec.serve, filename: rec.filename, originalFilename: rec.originalFilename || rec.docName, bytes: rec.size || 0,
     keep: keep ? { id: keep.id, serve: keep.serve, filename: keep.filename } : null, ...extra };
 }
 function publicGroups(groups) {
@@ -423,8 +434,14 @@ const REASONS = {
   burst: { label: 'Near-identical shots', detail: 'Described the same way by the sorting, from the same chat, minutes apart. One is kept.', sure: 'likely' },
   sticker: { label: 'Stickers', detail: 'WhatsApp stickers. Entirely your call.', sure: 'optional' },
 };
-async function suggest({ countImportsOnly = false } = {}) {
-  const all = visible(), claimed = new Set(), groups = {};
+function groupedSuggestions(groups, library) {
+  const out = Object.keys(REASONS).filter(reason => groups[reason]?.length).map(reason => {
+    const items = groups[reason].sort((a, b) => b.ts - a.ts); return { reason, ...REASONS[reason], items, count: items.length, bytes: items.reduce((sum, rec) => sum + rec.bytes, 0) };
+  });
+  return { groups: out, totalBytes: out.reduce((sum, group) => sum + group.bytes, 0), totalCount: out.reduce((sum, group) => sum + group.count, 0), library };
+}
+async function suggest({ countImportsOnly = false, heldOnly = false } = {}) {
+  const claimed = new Set(), groups = {};
   let reviewCount = 0;
   const put = (reason, rec, keep, extra) => {
     if (rec.importKept === true || claimed.has(rec.id)) return;
@@ -435,7 +452,16 @@ async function suggest({ countImportsOnly = false } = {}) {
     }
     (groups[reason] ||= []).push(item(rec, keep, extra));
   };
-  const keepers = new Set();
+  const held = store.heldImports?.() || [];
+  if (heldOnly) {
+    // No label, duplicate or on-disk scan is needed to review staged imports.
+    for (const rec of held) {
+      const tip = importReview.classifyImport(rec, null, true);
+      if (tip.reason) put(tip.reason, rec, null, tip.extra);
+    }
+    return groupedSuggestions(groups, store.counts().total);
+  }
+  const all = visible(), keepers = new Set();
   for (const group of publicGroups(scannedGroups)) {
     keepers.add(group.keeper.id);
     for (const rec of group.items) {
@@ -448,7 +474,6 @@ async function suggest({ countImportsOnly = false } = {}) {
   let protectedItem;
   try { protectedItem = protectedRecords(); }
   catch (_) { protectedItem = () => true; } // No speculative suggestions without the personal keep list.
-  const held = store.heldImports?.() || [];
   const protectedIds = await importReview.suggestImports({
     all, held, claimed, labelOf, breathe, put,
     isProtected: rec => !rec.filename || keepers.has(rec.id) || times.get(rec.id) > 1 || names.get(nameKey(rec)) > 1 || protectedItem(rec),
@@ -467,10 +492,7 @@ async function suggest({ countImportsOnly = false } = {}) {
   for (const list of descriptions.values()) { list.sort((a, b) => a.ts - b.ts); let keep = list[0]; for (const rec of list.slice(1)) { if (rec.ts - keep.ts <= BURST_WINDOW_MS) put('burst', rec, keep); else keep = rec; } }
   for (const rec of all) if (rec.kind === 'sticker') put('sticker', rec);
   await breathe();
-  const out = Object.keys(REASONS).filter(reason => groups[reason]?.length).map(reason => {
-    const items = groups[reason].sort((a, b) => b.ts - a.ts); return { reason, ...REASONS[reason], items, count: items.length, bytes: items.reduce((sum, rec) => sum + rec.bytes, 0) };
-  });
-  return { groups: out, totalBytes: out.reduce((sum, group) => sum + group.bytes, 0), totalCount: out.reduce((sum, group) => sum + group.count, 0), library: all.length, exactScan: exactStatus() };
+  return { ...groupedSuggestions(groups, all.length), exactScan: exactStatus() };
 }
 
 const CLOUD_OFFLINE = 'The cloud folder is offline. Reconnect it so the cloud copy can be set aside too.';
@@ -578,9 +600,20 @@ async function activeCopy(hash, excluded = new Set(), expectedSize) {
   }
   return false;
 }
-async function reviewedImports() {
-  const suggestions = await suggest();
-  return new Set(suggestions.groups.filter(g => g.review).flatMap(g => g.items.map(item => item.id)));
+async function reviewedImports(ids) {
+  const eligible = new Set();
+  for (const id of ids) {
+    const rec = store.get(id);
+    if (!rec || rec.purged || store.isHidden(id)) continue;
+    if (!store.isImportHeld(rec)) {
+      // Existing Library suggestions also depend on duplicates, favourites,
+      // album membership and labels. Revalidate those before acting.
+      const suggestions = await suggest();
+      return new Set(suggestions.groups.filter(g => g.review).flatMap(g => g.items.map(item => item.id)));
+    }
+    if (importReview.classifyImport(rec, null, true).reason) eligible.add(id);
+  }
+  return eligible;
 }
 function releaseImports(records) {
   if (!records.length) return;
@@ -597,7 +630,7 @@ async function keepImports(ids) {
   if (mutationBusy) return {ok:false, error:'Wait for the current cleanup action.'};
   mutationBusy = true;
   try {
-    const eligible = await reviewedImports();
+    const eligible = await reviewedImports(ids);
     const chosen = [...new Set(ids || [])].map(id => store.get(id));
     if (!chosen.length || chosen.some(rec => !rec || rec.purged || !eligible.has(rec.id) || store.isHidden(rec.id))) {
       return {ok:false, error:'The selection changed. Check again and choose the imports to keep.'};
@@ -613,17 +646,33 @@ async function quarantine(ids, reason, pairs = null) {
   // Build the alias index once. Checking every archived name for every
   // selected record makes even small batches slow in a large Library.
   const filenameKey = rec => area(rec) + '\0' + canonical(rec.filename || '');
-  const names = new Map(), times = timesListed();
+  const names = new Map(), times = new Map();
   let expectedRevision = store.catalogRevision?.();
   // With the cloud drive away its copies cannot be found, so only the local
   // file would be set aside and the cloud copy would outlive "Delete forever".
   try {
-    const review = reason === 'import-review' ? await reviewedImports() : null;
-    for (const rec of visible().concat(store.heldImports?.() || [])) {
+    const staged = reason === 'import-staged';
+    const review = staged || reason === 'import-review' ? await reviewedImports(selected) : null;
+    const skipped = reason === 'import-skipped';
+    const strict = !!review || skipped || reason === 'chosen';
+    // One id can exist under two saved names. Count staged and listed rows
+    // together, without sorting the whole Library to check a selection.
+    const hidden = store.hiddenIds(), cloudOwners = new Map();
+    for (const rec of store.everyRecord?.() || visible()) {
+      if (rec.purged || hidden.has(rec.id)) continue;
+      if (selected.has(rec.id)) times.set(rec.id, (times.get(rec.id) || 0) + 1);
       const key = filenameKey(rec);
       names.set(key, (names.get(key) || 0) + 1);
+      if (strict && cfg.CLOUD_ROOT && typeof rec.cloudFile === 'string') {
+        const cloud = canonical(path.join(cfg.CLOUD_ROOT, ...rec.cloudFile.split(/[\\/]/)));
+        cloudOwners.set(cloud, cloudOwners.has(cloud) ? null : rec.id);
+      }
     }
-    const cloudAway = !!cfg.CLOUD_ROOT && !(await cloudReachable());
+    const needsCloud = [...selected].some(id => {
+      const rec = store.get(id);
+      return rec && !store.isImportHeld?.(rec) && rec.source !== 'pcloud';
+    });
+    const cloudAway = needsCloud && !!cfg.CLOUD_ROOT && !(await cloudReachable());
     for (const group of pairs ? [] : scannedGroups) {
       if (!group.units.some(unit => unit.records.some(rec => selected.has(rec.id)))) continue;
       if (!await activeCopy(group.hash, selected)) {
@@ -643,8 +692,13 @@ async function quarantine(ids, reason, pairs = null) {
       const rec = store.get(id); let manifest = null, logged = false, moved = [];
       try {
         if (!rec || rec.purged || (store.isHidden ? store.isHidden(id) : store.hiddenIds().has(id))) throw new Error('This item is missing or already set aside.');
+        const wasHeld = !!store.isImportHeld?.(rec);
         const checkImport = () => {
-          if (review && (!review.has(id) || rec.importKept || Object.keys(rec.alsoFrom || {}).length || protectedRecords()(rec))) {
+          if (!review && !skipped && !wasHeld) return;
+          const stillHeld = !!store.isImportHeld?.(rec);
+          const localSkip = stillHeld && rec.importScreen?.action === 'skip';
+          if (store.get(id) !== rec || wasHeld !== stillHeld || (staged && !stillHeld) || skipped !== localSkip ||
+              (!skipped && !review?.has(id)) || rec.sample || rec.localPreview || rec.hidden || protectedRecords()(rec)) {
             throw new Error('This import changed or is protected. Review it again.');
           }
         };
@@ -652,11 +706,11 @@ async function quarantine(ids, reason, pairs = null) {
         // Setting aside goes by id: it would hide both files and move only one of them.
         if (times.get(id) > 1) throw new Error('Two files were saved for this item under different names. Setting it aside would leave one of them behind without an entry, so both were kept.');
         if (protectedIds.has(id)) throw new Error('This is the last verified active copy. Keep it, or restore another copy first.');
-        if (cloudAway) throw new Error(CLOUD_OFFLINE);
+        if (cloudAway && !wasHeld && rec.source !== 'pcloud') throw new Error(CLOUD_OFFLINE);
         if (names.get(filenameKey(rec)) > 1) throw new Error('This physical file is shared by several archive entries and is protected.');
         const pair = pairs?.get(id);
-        if (pair && store.catalogRevision() !== expectedRevision) throw Error('The Library changed. Review again.');
-        const files = pair ? await verifyUnit(pair.unit, pair.key, pair.hash, verified) : await filePaths(rec);
+        if ((pair || strict) && store.catalogRevision?.() !== expectedRevision) throw Error('The Library changed. Review again.');
+        const files = pair ? await verifyUnit(pair.unit, pair.key, pair.hash, verified) : await filePaths(rec, null, strict, wasHeld);
         if (!files.length) throw new Error('The original file is missing or its drive is offline.');
         const group = pair || scannedGroups.find(group => group.units.some(unit => unit.records.some(record => record.id === id)));
         if (group?.units?.some(unit => unit.records.length > 1 && unit.records.some(record => record.id === id))) throw new Error('This physical file is shared by several archive entries and is protected.');
@@ -664,6 +718,26 @@ async function quarantine(ids, reason, pairs = null) {
         const planned = [];
         for (let index = 0; index < files.length; index++) {
           const hash = await hashAt(files[index], { allowCache: !!pair });
+          if (strict) {
+            const digest = rec.contentHash || rec.hash;
+            const hasDigest = /^[a-f0-9]{64}$/i.test(digest);
+            if ((hasDigest && hash !== digest.toLowerCase()) || (rec.size > 0 && files[index].stat.size !== rec.size) ||
+                (index && hash !== planned[0].hash)) {
+              throw new Error('The saved file changed. Check its contents before moving it to Trash.');
+            }
+            if (!wasHeld && cfg.CLOUD_ROOT && inside(cfg.CLOUD_ROOT, files[index].file)) {
+              const relative = path.relative(cfg.CLOUD_ROOT, files[index].file);
+              const owner = cloudOwners.get(canonical(files[index].file));
+              const catalog = require('../cloud-catalog');
+              if ((owner !== undefined && owner !== id) || catalog.shared(relative, id)) {
+                throw new Error('A cloud copy is shared by several archive entries.');
+              }
+              // A guessed backup path alone is not proof this is our copy.
+              if (!index && !hasDigest && rec.kind !== 'video' && canonical(catalog.pathFor(rec) || '') !== canonical(relative)) {
+                throw new Error('The saved file is missing and its cloud copy cannot be verified.');
+              }
+            }
+          }
           if (group && hash !== group.hash) throw new Error('A copy changed since the scan. Rescan before setting it aside.');
           planned.push({ from: files[index].file, storedName: token + (index ? '-copy' + index : '') + '__' + rec.filename, bytes: files[index].stat.size, hash });
         }
@@ -673,11 +747,12 @@ async function quarantine(ids, reason, pairs = null) {
               store.catalogRevision() !== expectedRevision || protectedRecords()(rec)) throw Error('Review this item again.');
         }
         manifest = { op: 'in', id, filename: planned[0].storedName, originalFilename: rec.filename, from: planned[0].from, kind: rec.kind, bytes: rec.size || planned[0].bytes, physicalBytes: planned.reduce((sum, file) => sum + file.bytes, 0), reason: reason || '', duplicateHash: group?.hash || null, files: planned, at: Date.now() };
+        if (wasHeld) { manifest.wasHeld = true; manifest.wasSkipped = skipped; }
         // Persist recovery information before moving any copy. A crash can be
         // recovered whether a file remains at its original path or in quarantine.
         await appendManifest(manifest); logged = true;
         checkImport();
-        if (pair && store.catalogRevision() !== expectedRevision) throw Error('Review this item again.');
+        if ((pair || strict) && store.catalogRevision?.() !== expectedRevision) throw Error('Review this item again.');
         store.hide([id]);
         expectedRevision = store.catalogRevision?.();
         for (const file of planned) { await moveFile(file.from, payloadPath(file.storedName), file.hash); moved.push(file); }
@@ -692,7 +767,7 @@ async function quarantine(ids, reason, pairs = null) {
         failed.push({ id, error: rollbackFailed ? 'Some copies remain set aside after an interrupted move. Use Restore to recover them.' : error.message });
       }
     }
-    return { ok: true, moved: done.length, failed };
+    return { ok: true, moved: done.length, movedIds: done, failed };
   } finally { mutationBusy = false; }
 }
 async function restore(ids) {
@@ -709,28 +784,37 @@ async function restore(ids) {
           if (!await destinationAllowed(destination)) throw new Error('The original storage folder is no longer configured. Reconnect it before restoring.');
           const source = payloadPath(file.storedName);
           let src = null, dst = null;
-          try { src = await fsp.lstat(source); } catch (_) {}
-          try { dst = await fsp.stat(destination); } catch (_) {}
+          try { src = await fsp.lstat(source); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          try { dst = await fsp.lstat(destination); } catch (error) { if (error.code !== 'ENOENT') throw error; }
           if (src && (!src.isFile() || src.isSymbolicLink())) throw new Error('The set-aside file is not an ordinary file. Nothing was moved.');
           if (!src && !dst) throw new Error('The set-aside file is missing. Reconnect its drive before restoring.');
           let same = false;
           if (dst) {
-            if (!dst.isFile()) throw new Error('A folder occupies the original filename. Nothing was overwritten.');
-            const expected = file.hash || (src ? await hashAt({ file: source }) : null);
+            if (!dst.isFile()) throw new Error('The original destination is not an ordinary file. Nothing was overwritten.');
+            const payloadHash = src ? await hashAt({ file: source }) : null;
+            if (payloadHash && file.hash && payloadHash !== file.hash) throw new Error('The file in Trash changed. Both files were kept.');
+            const expected = file.hash || payloadHash;
             if (!expected || await hashAt({ file: destination }) !== expected) throw new Error('A different file uses the original name. Nothing was overwritten.');
             same = true;
           }
-          plans.push({ ...file, source, destination, hasSource: !!src, same });
+          plans.push({ ...file, source, destination, src, dst, same });
         }
         for (const plan of plans) {
-          if (plan.same) { if (plan.hasSource) await fsp.unlink(plan.source); }
-          else await moveFile(plan.source, plan.destination, plan.hash);
+          if (!plan.same) await moveFile(plan.source, plan.destination, plan.hash);
+          else if (plan.src) {
+            // A second copy can have changed while the other mirrors were verified.
+            const src = await fsp.lstat(plan.source), dst = await fsp.lstat(plan.destination);
+            if (!src.isFile() || !dst.isFile() || signature(src) !== signature(plan.src) || signature(dst) !== signature(plan.dst)) {
+              throw new Error('A file changed while restoring. Both files were kept.');
+            }
+            await fsp.unlink(plan.source);
+          }
         }
         // Keep a restored file visible when Gmail sees it again. Coalesce
         // these writes when a large group is restored in a single operation.
-        if (entry.reason === 'import-review' || store.isImportHeld?.(rec)) store.setField(id, 'importKept', true);
+        if (!entry.wasHeld && (entry.reason === 'import-review' || store.isImportHeld?.(rec))) store.setField(id, 'importKept', true);
         await appendManifest({ op: 'out', id, at: Date.now() }); store.unhide([id]); done.push(id);
-        if (entry.reason === 'import-review' || rec.gmailAsset?.held || rec.importScreen) {
+        if (!entry.wasHeld && (entry.reason === 'import-review' || rec.gmailAsset?.held || rec.importScreen)) {
           if (rec.source !== 'pcloud') { try { require('../backup').nudge(rec); } catch (_) {} }
         }
       } catch (error) { failed.push({ id, error: error.message }); }
@@ -740,7 +824,12 @@ async function restore(ids) {
 }
 function list() {
   const rows = [...readManifest().values()].sort((a, b) => b.at - a.at);
-  return { items: rows.map(entry => { const rec = store.get(entry.id); return { ...entry, chat: rec?.chat || '', serve: rec?.serve || null }; }), count: rows.length, bytes: rows.reduce((sum, entry) => sum + (entry.physicalBytes || entry.bytes || 0), 0) };
+  const items = rows.map(entry => {
+    const rec = store.get(entry.id);
+    const name = rec?.originalFilename || rec?.docName || entry.originalFilename || rec?.filename || entry.filename;
+    return { ...entry, name, source: rec?.source || 'whatsapp', chat: rec?.chat || '', serve: rec?.serve || null };
+  });
+  return { items, count: rows.length, bytes: rows.reduce((sum, entry) => sum + (entry.physicalBytes || entry.bytes || 0), 0) };
 }
 // A storage folder that Settings no longer names. It can only be told apart
 // from a drive that is away while every folder in use answers.
@@ -792,7 +881,7 @@ async function purge(ids) {
         for (const file of files) if (await stillThere(file, aside.has(file))) throw new Error('This file is still in its original folder. Restore this item and set it aside again.');
         if (entry.duplicateHash && !await activeCopy(entry.duplicateHash, new Set(), payloadFiles(entry)[0]?.bytes)) throw new Error('The kept copy is no longer available. Restore this copy instead of deleting it.');
         const rec = store.get(id);
-        if (await leftInCloud(rec)) throw new Error('A cloud copy still exists. Restore this item and set it aside again.');
+        if (!entry.wasHeld && await leftInCloud(rec)) throw new Error('A cloud copy still exists. Restore this item and set it aside again.');
         for (const file of files) {
           await fsp.unlink(payloadPath(file.storedName)).catch(error => { if (error.code !== 'ENOENT') throw error; });
           hashes.delete(canonical(payloadPath(file.storedName)));

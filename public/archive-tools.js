@@ -118,9 +118,9 @@ window.ArchiveTools=(()=>{
   }
 
   const exact=document.createElement('section');exact.className='archive-tool-card';exact.setAttribute('aria-label','Exact duplicate finder');
-  exact.innerHTML='<div><b>Identical files</b><p>One original stays. You can review extra copies and restore any you set aside.</p><p id="duplicates-progress" role="status" class="muted small"></p></div>'
+  exact.innerHTML='<div><b>Identical files</b><p>One original stays. You can review extra copies and restore any you move to Trash.</p><p id="duplicates-progress" role="status" class="muted small"></p></div>'
     +'<div class="row wrap"><button class="btn primary" id="duplicates-scan">Find exact duplicates</button><button class="btn hidden" id="duplicates-stop">Stop scan</button></div>';
-  document.querySelector('#view-cleanup .cl-head').after(exact);
+  $('cl-duplicates').appendChild(exact);
   let wasScanning=false, lastFinish=0, lookedAt=0;
   $('duplicates-scan').onclick=async()=>{try{const r=await post('/api/cleanup/exact/scan');if(r.error)throw Error(r.error);await refreshDuplicates();}catch(e){toast(e.message);}};
   $('duplicates-stop').onclick=async()=>{try{await post('/api/cleanup/exact/stop');await refreshDuplicates();}catch(e){toast(e.message);}};

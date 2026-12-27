@@ -76,7 +76,7 @@ test('the selection count includes files hidden by a filter and drops vanished r
   const selected = new Set(['photo', 'voice', 'removed']);
   const photo = { id: 'photo', kind: 'image' }, voice = { id: 'voice', kind: 'voice' };
   const context = {
-    node, selected, selecting: true, allItems: [photo, voice], filteredCache: [photo],
+    node, selected, selecting: true, allItems: [photo, voice], filteredCache: [photo, photo],
     document: { body: node('body'), querySelectorAll: () => [] }, window: {},
     currentView: 'media', favoriteIds: new Set(), F: {}, filtersActive: () => true,
     DashPure: { isKeyphonePreview: () => false }, onView() {},
@@ -93,4 +93,37 @@ test('the selection count includes files hidden by a filter and drops vanished r
   api.updateSelection();
   assert.equal(node('selection-reset').hidden, true);
   assert.equal(node('selection-export').disabled, true);
+  assert.equal(node('selection-trash').disabled, true);
+});
+
+test('Library Trash sends the full selection and preserves failed or unconfirmed files', async () => {
+  const nodes = {}, posts = [];
+  const node = id => nodes[id] ||= { scrollIntoView() {} };
+  const ids = Array.from({ length: 5002 }, (_, i) => String(i));
+  const selected = new Set(ids);
+  const context = {
+    node, selected, selecting: true, movingToTrash: false,
+    updateSelection() {}, onRender() {}, loadItems() {},
+    async requestJson(url, options) {
+      const body = JSON.parse(options.body);
+      posts.push([url, body.reason, body.ids.length]);
+      if (posts.length === 1) throw Error('Scan in progress');
+      if (posts.length === 2) return { moved: 5000, failed: [] };
+      return { moved: 5001, failed: [{ id: '30', error: 'Drive offline' }] };
+    },
+  };
+  const move = vm.runInNewContext(part('workspace.js', 'const trashDialog =', "document.querySelectorAll('[data-file-action]')")
+    + '\nmoveToTrash', context);
+  await move(ids);
+  assert.deepEqual(posts, [['/api/cleanup/quarantine', 'chosen', 5002]]);
+  assert.match(node('library-trash-result').textContent, /Scan in progress/);
+  assert.deepEqual([...selected], ids);
+  await move(ids);
+  assert.match(node('library-trash-result').textContent, /results are missing/);
+  assert.deepEqual([...selected], ids);
+  await move(ids);
+  assert.deepEqual([...selected], ['30']);
+  assert.match(node('library-trash-result').textContent, /1 failed.*Drive offline/);
+  assert.equal(context.selecting, true);
+  assert.equal(context.movingToTrash, false);
 });

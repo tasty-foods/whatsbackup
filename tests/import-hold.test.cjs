@@ -62,6 +62,10 @@ test('held imports stay local and deduplicate until kept, including restart and 
   assert.equal(store.heldImports().length,0);
   assert.equal(review.list().count,1);
   assert.equal((await review.restore([second.id])).restored,1);
+  assert.deepEqual(store.heldImports().map(rec=>rec.id),[second.id]);
+  assert.deepEqual(nudged,[first.id]);
+  assert.deepEqual(analysed,[first.id]);
+  assert.equal((await review.keepImports([second.id])).kept,1);
   assert.equal(store.counts().total,3);
   assert.equal((await review.suggest()).totalCount,0);
   const third=add('third');
@@ -102,7 +106,12 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Clean up shows reasons and allows
   await page.waitForSelector('#home-duplicates + .dup-offer button',{visible:true,timeout:10000});
   await page.click('#home-duplicates + .dup-offer button');
   await page.waitForSelector('#cl-import-list input[value="logo"]',{visible:true,timeout:10000});
+  assert.doesNotMatch(await page.$eval('#cl-import-list',el=>el.textContent),/Community flyer/);
+  await page.click('[data-stage="after"]');
+  await page.waitForSelector('#cl-import-list input[value="event"]',{visible:true});
   assert.match(await page.$eval('#cl-import-list',el=>el.textContent),/AI suggestion/);
+  await page.click('[data-stage="before"]');
+  await page.waitForSelector('#cl-import-list input[value="logo"]',{visible:true});
   for (const width of [1200,900]){
     await page.setViewport({width,height:width===1200?820:600});
     await page.$eval('#cl-imports',el=>el.scrollIntoView({block:'center'}));

@@ -1,12 +1,14 @@
 # WhatsBackUp
 
-**Version 2.18.0** · Name faces and find a person in your saved photos. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
+**Version 2.19.0** · Clean up files before and after import. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
 
 Open **Search → People in photos → Scan photos on this PC**. Name a face, then review **Possible matches**. Search for a name or try “Sam sitting”. The scanner estimates sitting or standing when the body is visible. Correct the pose or add searchable details in the photo. Only confirmed names count. To tag someone the scanner missed, open the picture and choose **Name people in this photo**. The local index stays out of archive backups. **Erase face data** removes it and stops the scan.
 
 Use **Settings → Sources & imports → Check connections now** to check saved sign-ins and folders without starting an import. The phone photo check covers the local backup folder. A change of account in Gmail, Google Drive or Dropbox requires reconnecting before imports continue.
 
-New media with identical bytes can share one Library file across sources, even when names differ. A source may need to download a file to compare it. Under **Clean up → Review imports**, the local filter skips common system files, Office lock files and unfinished downloads from Gmail and cloud drives. Use **Skipped imports** to request a copy from the source. AI screening is optional. After an import, Home shows files worth reviewing. The background review leaves originals in place.
+New media with identical bytes can share one Library file across sources, even when names differ. A source may need to download a file to compare it. Under **Clean up → Before import → Import settings**, the local filter skips common system files, Office lock files and unfinished downloads from Gmail and cloud drives. Use **Clean up → Skipped** to request a copy from the source. AI screening is optional. After an import, Home shows files worth reviewing. The background review leaves originals in place.
+
+In **Clean up**, filter the waiting list or review suggestions under **After import**. Choose **Move to Trash** on one file or select all matches. The Library also offers **Select files → Move to Trash**. This moves WhatsBackUp’s saved copies, including its managed backups. Use **Undo** or **Clean up → Trash → Restore** to bring them back. **Delete forever** permanently removes selected copies in Trash.
 
 Choose an archive folder, then link WhatsApp now or later. Search opens with recent files. In Library, use **Files & audio** for documents and recordings. **Show original message** opens a matching saved WhatsApp message. **Back** (Alt + Left) returns to your last view. The website lets visitors try these paths with fictional data.
 

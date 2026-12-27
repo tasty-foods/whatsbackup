@@ -1151,14 +1151,30 @@ function createApp() {
   app.get('/api/cleanup/exact',(_req,res)=>res.json(cleanup.exactStatus()));
   app.post('/api/cleanup/exact/scan',sameOrigin,(_req,res)=>res.json(cleanup.scanExact()));
   app.post('/api/cleanup/exact/stop',sameOrigin,(_req,res)=>res.json(cleanup.stopExact()));
-  app.get('/api/cleanup/suggest', async (req, res) => { try { res.json(await cleanup.suggest()); } catch (e) { res.status(500).json({ error: e.message }); } });
+  app.get('/api/cleanup/suggest', async (req, res) => { try { res.json(await cleanup.suggest({ heldOnly: req.query.held === '1' })); } catch (e) { res.status(500).json({ error: e.message }); } });
   app.get('/api/cleanup/list', (req, res) => res.json(cleanup.list()));
   // Quarantined files are still shown, so a choice can be checked before it is final.
   app.use('/quarantine', express.static(cleanup.QUARANTINE_DIR, { index: false, dotfiles: 'ignore', setHeaders: mediaHeaders }));
-  const ids = (req) => (req.body && Array.isArray(req.body.ids)) ? req.body.ids.filter((x) => typeof x === 'string').slice(0, 5000) : [];
-  app.post('/api/cleanup/quarantine', sameOrigin, async (req, res) => {try{res.json(await cleanup.quarantine(ids(req), req.body && req.body.reason));}catch(e){res.status(400).json({error:e.message});}});
+  // The JSON body limit bounds the request. Never silently act on part of a selection.
+  const ids = req => {
+    const selected = req.body?.ids;
+    if (!Array.isArray(selected) || !selected.length || selected.some(id => typeof id !== 'string' || !id)) {
+      throw Error('Choose one or more files and try again.');
+    }
+    return selected;
+  };
+  app.post('/api/cleanup/quarantine', sameOrigin, async (req, res) => {
+    try {
+      const reason = req.body?.reason;
+      if (reason !== undefined && !['chosen', 'Selected in ChatGPT', 'import-staged', 'import-review', 'import-skipped'].includes(reason)) {
+        return res.status(400).json({ error:'Unknown Trash action. Check the selection and try again.' });
+      }
+      const mode = reason?.startsWith('import-') ? reason : 'chosen';
+      res.json(await cleanup.quarantine(ids(req), mode));
+    } catch (e) { res.status(400).json({error:e.message}); }
+  });
   app.get('/api/cleanup/skipped-imports',(req,res)=>{
-    try { res.json(require('./import-screen').history(req.query.offset)); }
+    try { res.json(require('./import-screen').history(req.query.offset, { localOnly: req.query.local === '1' })); }
     catch (_) { res.status(503).json({error:'The skipped list could not be read. Please try again.'}); }
   });
   app.post('/api/cleanup/skip-imports',sameOrigin,(req,res)=>{

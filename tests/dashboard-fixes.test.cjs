@@ -978,17 +978,13 @@ test('a list of providers that did not load is not shown as a full chain', async
 
 /* ---------------- Clean up ---------------- */
 test('Clean up shows what is kept as a thumbnail, never the original file', () => {
-  const page = makePage();
-  const context = { document: page.document, requestJson: async () => ({}) };
-  const source = part('app.js', 'const Cleanup = (function () {', '  function pickedBytes()');
-  vm.runInNewContext(part('app.js', 'function escapeHtml(', '// Stickers sit with images') + source.replace('const Cleanup = (function () {', '').replace('if (!groupsEl) return { enter() {} };', '').replace('let data = null;', 'var data = null;'), context);
-  const item = (id, kind) => ({ id, kind, chat: 'x', bytes: 1, keep: { id: 'k ' + id, serve: '/media/full-' + id } });
-  context.data = { groups: [{ reason: 'near', label: 'Near', sure: 'likely', detail: '', count: 2, bytes: 2, items: [item('a', 'image'), item('b', 'video')] }], totalCount: 2, totalBytes: 2, library: 2 };
-  context.renderGroups();
-  const html = page.get('cl-groups').children[0].innerHTML;
+  const context = { escapeHtml: value => value };
+  vm.runInNewContext(part('cleanup.js', '  function keeperLabel(row)', '  const trashIcon'), context);
+  const item = (id, kind) => ({ id, kind, keep: { id: 'k ' + id, serve: '/media/full-' + id } });
+  const html = context.keeperLabel(item('a','image')) + context.keeperLabel(item('b','video'));
   assert.doesNotMatch(html, /\/media\/full-/);
-  assert.match(html, /keeping <img loading="lazy" decoding="async" src="\/api\/thumbnail\/k%20a" alt="">/);
-  assert.match(html, /keeping <span aria-hidden="true">&#9654;<\/span>/);
+  assert.match(html, /Keeping <img loading="lazy" decoding="async" src="\/api\/thumbnail\/k%20a" alt="">/);
+  assert.match(html, /Keeping <span>Original<\/span>/);
 });
 
 /* ---------------- Background polls ---------------- */

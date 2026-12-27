@@ -171,13 +171,17 @@ function createScreen({settings, store, dataDir, ai, labels, readDocument, nudge
     return true;
   }
 
-  function history(offset=0) {
+  function history(offset=0, {localOnly=false}={}) {
     const local = store.heldImports().filter(r=>r.importScreen?.action==='skip');
-    const count = hasHistory() ? db().prepare('SELECT count(*) AS n FROM skips').get().n : 0;
+    const count = !localOnly && hasHistory() ? db().prepare('SELECT count(*) AS n FROM skips').get().n : 0;
     // Stable time ordering across local decisions and skipped source files.
     const total=local.length+count, start=Math.min(Math.max(0,Math.trunc(Number(offset)||0)),total);
-    const remote=count ? db().prepare('SELECT id,source,name,size,reason,evidence,at,retry FROM skips ORDER BY at DESC,id LIMIT ? OFFSET ?')
-      .all(40+Math.min(start,local.length),Math.max(0,start-local.length)) : [];
+    if (!count) {
+      local.sort((a,b)=>b.importScreen.at-a.importScreen.at || a.id.localeCompare(b.id));
+      return {total, beforeDownload:0, local:local.length, items:local.slice(start,start+40).map(restorable), offset:start};
+    }
+    const remote=db().prepare('SELECT id,source,name,size,reason,evidence,at,retry FROM skips ORDER BY at DESC,id LIMIT ? OFFSET ?')
+      .all(40+Math.min(start,local.length),Math.max(0,start-local.length));
     const items = [...remote,...local.map(restorable)].sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id));
     const first = Math.min(start,local.length);
     return {total, beforeDownload:count, local:local.length, items:items.slice(first,first+40),offset:start};

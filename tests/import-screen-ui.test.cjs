@@ -91,7 +91,7 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
       for (const width of [1200, 900]) {
         await page.setViewport({ width, height: width === 1200 ? 820 : 600 });
         await page.$eval(focus, el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-        const overflow = await page.$$eval('#cl-imports, .cl-import-actions, #cl-import-list, #cl-skipped-list, .cl-import-row',
+        const overflow = await page.$$eval('#cl-imports, .cl-import-actions, #cl-import-list, #cl-import-list, .cl-import-row',
           nodes => nodes.filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 1).map(n => n.id || n.className));
         assert.deepEqual(overflow, [], stage + ' at ' + width + 'px');
         if (process.env.WB_HOME_SCREENSHOTS) await page.screenshot({
@@ -99,6 +99,7 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
       }
     };
     await enter();
+    await page.click('#cl-options');
     await visible('#cl-legacy-hold');
     assert.equal(await page.$eval('#cl-filter-extras', el => el.checked), true);
     for (const value of [false, true]) {
@@ -110,7 +111,8 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
     }
     assert.equal(await page.$eval('#cl-screen', el => el.checked), false);
     assert.equal(await page.$eval('#cl-skipped', el => el.hidden), true);
-    assert.equal(await text('#cl-import-aside'), 'Set aside');
+    assert.equal(await page.$eval('#cl-import-aside', el => el.hidden), true);
+    assert.equal(await text('#cl-trash'), 'Move to Trash');
     await layout('disabled');
     await toggle(true);
     add('event', 'Community flyer.png', { source: 'googledrive',
@@ -153,7 +155,7 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
     assert.deepEqual(nudged, indexed);
     await page.click('#cl-import-list input[value="bulletin"]');
     await page.click('#cl-import-aside');
-    await page.waitForFunction(() => document.querySelector('#cl-skipped-list').textContent.includes('Weekly bulletin.txt')
+    await page.waitForFunction(() => document.querySelector('#cl-history-count').textContent === '3'
       && !document.querySelector('#cl-import-list').inert);
     assert.match(await text('#cl-import-result'), /1 skipped/);
     assert.equal(store.get('bulletin').importScreen.evidence, 'user');
@@ -162,24 +164,23 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
     assert.deepEqual(indexed, ['event']);
     assert.deepEqual(nudged, indexed);
     await toggle(false);
-    await visible('#cl-skipped summary');
-    await page.click('#cl-skipped summary');
-    await visible('#cl-skipped-list button');
+    await page.click('[data-stage="skipped"]');
+    await visible('#cl-import-list button');
     assert.match(await text('#cl-skipped-count'), /3 total · 1 before download/);
     await layout('skipped', '#cl-skipped');
-    const skippedAction = (name, action) => page.$$eval('#cl-skipped-list .cl-import-row', (rows, name, action) => {
+    const skippedAction = (name, action) => page.$$eval('#cl-import-list .cl-import-row', (rows, name, action) => {
       const row = rows.find(r => r.querySelector('b').textContent === name);
       const button = [...row.querySelectorAll('button')].find(b => b.textContent === action);
       if (!button || button.disabled) throw Error('Missing action ' + action + ' for ' + name);
       button.click();
     }, name, action);
-    await skippedAction('Signature graphic.png', 'Preview');
+    await page.click('#cl-import-list input[value="small"] + .cl-import-preview');
     await visible('#cl-preview[open] #cl-preview-img');
     assert.equal(await text('#cl-preview-title'), 'Signature graphic.png');
     await page.click('#cl-preview button');
     for (const [name, key] of [['Signature graphic.png', 'small'], ['Weekly bulletin.txt', 'bulletin']]) {
       await skippedAction(name, 'Keep');
-      await page.waitForFunction(name => !document.querySelector('#cl-skipped-list').textContent.includes(name), {}, name);
+      await page.waitForFunction(name => !document.querySelector('#cl-import-list').inert && !document.querySelector('#cl-import-list').textContent.includes(name), {}, name);
       assert.equal(store.get(key).importKept, true);
       assert.equal(store.isImportHeld(store.get(key)), false);
     }
@@ -188,12 +189,12 @@ test('Clean up screens new imports, keeps or skips uncertain files and restores 
     assert.equal(store.counts().total, 3);
     assert.equal(store.isImportHeld(store.get('legacy')), true);
     await skippedAction('pixel.png', 'Import');
-    await page.waitForFunction(() => document.querySelector('#cl-skipped-list').textContent.includes('Cancel retry'));
-    assert.match(await text('#cl-skip-result'), /Queued/);
+    await page.waitForFunction(() => document.querySelector('#cl-import-list').textContent.includes('Cancel retry'));
+    assert.match(await text('#cl-import-result'), /Queued/);
     assert.equal(screen.retries('gmail', account)[0].id, id);
     await skippedAction('pixel.png', 'Cancel retry');
-    await page.waitForFunction(() => document.querySelector('#cl-skipped-list button')?.textContent === 'Import');
-    assert.match(await text('#cl-skip-result'), /cancelled/);
+    await page.waitForFunction(() => document.querySelector('#cl-import-list [data-action=recover]')?.textContent === 'Import');
+    assert.match(await text('#cl-import-result'), /cancelled/);
     assert.deepEqual(screen.retries('gmail', account), []);
     assert.equal(screen.history().beforeDownload, 1);
     assert.equal(gmail.mock.callCount(), 0);

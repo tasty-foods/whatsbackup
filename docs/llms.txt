@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.18.0
+- Version covered here: 2.19.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -18,7 +18,7 @@
 - Google Photos Picker imports selections. Extracted Google Takeout folders import original files. A separate experimental signed-in browser connection imports the main timeline on a schedule. It excludes the archive, Locked Folder, trash and media only in shared albums. Photo folder watches a folder populated by a separate sync process.
 - Gmail, Google Drive and Google Photos Picker use a user-supplied Google desktop OAuth client. Each service has a separate permission.
 - Import files from mounted pCloud Drive, Google Drive and Dropbox. The app skips its own backup folders. Identical imports share a Library entry. See https://whatsbackup.cc/faq.html#drive-import
-- Clean up → Review imports → Check before importing screens new Gmail, drive and bulk photo imports. Local file details can prevent a download. Other checks use a staged copy, local document text or an optional AI image preview under existing permissions and budget. Skipped items can be recovered while the source or local copy remains available. See https://whatsbackup.cc/faq.html#review-imports
+- Clean up → Before import → Check before importing screens new Gmail, drive and bulk photo imports. Local file details can prevent a download. Other checks use a staged copy, local document text or an optional AI image preview under existing permissions and budget. Skipped items can be recovered while the source or local copy remains available. See https://whatsbackup.cc/faq.html#review-imports
 - Connect ChatGPT to import uploaded and generated conversation images. Connect Gemini to import generated Library images.
 
 ## Phone, SMS and contacts
@@ -41,7 +41,7 @@
 - Emerald is the default dark theme. Use Change colours at the top right or Settings → Appearance to select Cobalt, Amethyst, Copper, Light or Match system. Choose Windows notifications in Settings → App. Grouped activity alerts omit names, filenames and message text.
 - The Library’s Documents & files filter includes file types such as PDF, spreadsheet and audio. Local text indexing reads supported documents. Users can browse conversations, export readable HTML transcripts, or export selected files as a ZIP.
 - Optional AI can add image descriptions, transcribe selected voice notes, group chat topics, suggest final versions and answer archive questions with links to sources. Users choose providers, review the data notice and set a budget. OpenAI Auto offers Light, Balanced and Strong settings.
-- Keep as final copies the chosen version. An automatic exact-file scan offers extras within the same chat or source on Home and Clean up. Favourites, marked finals and queued Status items are protected. Confirm Set aside to move extra PC and cloud copies together. Restore in Clean up.
+- Keep as final copies the chosen version. An automatic exact-file scan offers extras within the same chat or source on Home and Clean up. Favourites, marked finals and queued Status items are protected. Choose Move to Trash to move extra PC and backup copies together. Restore in Clean up → Trash or confirm Delete forever to permanently remove selected copies.
 - Status Studio is an optional WhatsApp status scheduler. It starts in dry run and requires the user to enable live posting.
 
 ## Private ChatGPT connection

@@ -1,0 +1,86 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { once } = require('node:events');
+
+if (process.env.WB_TEST_CITATION_CHROME) test('Library Trash confirms hidden selections, moves only saved copies and keeps failed files selected', async () => {
+  const home = process.env.WB_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-library-trash-'));
+  process.env.WB_NO_WHATSAPP = '1';
+  process.env.WA_CLOUD_DIR = path.join(home, 'backup');
+  let server, browser;
+  const errors = [], posts = [];
+  try {
+    fs.mkdirSync(process.env.WA_CLOUD_DIR);
+    const store = require('../src/store');
+    store.ensureDirs();
+    require('../src/settings').write({ setupComplete: true, uiStartView: 'media' });
+    const original = path.join(home, 'source.jpg'), copy = path.join(home, 'media', 'images', 'saved.jpg');
+    fs.writeFileSync(original, 'fixture');
+    fs.copyFileSync(original, copy);
+    store.addRecord({ id: 'saved', filename: 'saved.jpg', cloudFile: 'Photos/saved.jpg', kind: 'image', source: 'gmail', ts: Date.now(), size: 7 });
+    const backup = require('../src/backup').cloudPathFor(store.get('saved'));
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    fs.copyFileSync(copy, backup);
+    store.addRecord({ id: 'missing', filename: 'gone.pdf', kind: 'document', source: 'gmail', ts: Date.now() - 100 });
+    server = require('../src/web')().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = 'http://127.0.0.1:' + server.address().port;
+    browser = await require('puppeteer').launch({ executablePath: process.env.WB_TEST_CITATION_CHROME, headless: true });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (!['blob:', 'data:'].includes(url.protocol) && url.origin !== base) return request.abort();
+      if (url.pathname.startsWith('/api/cleanup/') && request.method() === 'POST') posts.push(url.pathname);
+      return request.continue();
+    });
+    const click = async selector => {
+      await page.waitForSelector(selector, { visible: true });
+      await page.click(selector);
+    };
+    await page.setViewport({ width: 390, height: 800 });
+    await page.goto(base);
+    await page.waitForSelector('#gallery .tile[data-id="saved"]');
+    await click('#select-mode');
+    await click('.tile[data-id="saved"] .tile-open');
+    await click('#kind [data-kind="files"]');
+    await click('#select-all');
+    await click('#selection-trash');
+    assert.match(await page.$eval('#library-trash-title', el => el.textContent), /2 files/);
+    assert.match(await page.$eval('#library-trash-scope', el => el.textContent), /1 outside/);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'library-trash-cancel');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(posts, []);
+    await click('#selection-trash');
+    await click('#library-trash-confirm');
+    await page.waitForSelector('#library-trash-open', { visible: true });
+    await page.waitForFunction(() => document.getElementById('selection-count').textContent === '1 selected');
+    assert.match(await page.$eval('#library-trash-result', el => el.textContent), /1 of 2 moved.*1 failed.*missing/i);
+    assert.ok(await page.$('#gallery [data-id="missing"] input:checked'));
+    assert.deepEqual(posts, ['/api/cleanup/quarantine']);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'fixture');
+    assert.equal(fs.existsSync(copy), false);
+    assert.equal(fs.existsSync(backup), false);
+    await click('#library-trash-open');
+    await page.waitForSelector('#cl-tabs [data-stage="trash"][aria-pressed="true"]', { visible: true });
+    await page.waitForSelector('#cl-import-list input[value="saved"]');
+    await click('#cl-import-list [data-action="restore"]');
+    await page.waitForFunction(() => document.getElementById('cl-summary').textContent === 'Trash is empty');
+    assert.deepEqual(posts, ['/api/cleanup/quarantine', '/api/cleanup/restore']);
+    assert.equal(fs.readFileSync(copy, 'utf8'), 'fixture');
+    assert.equal(fs.readFileSync(backup, 'utf8'), 'fixture');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    server?.close();
+    server?.closeAllConnections();
+    require('../src/cleanup').shutdown();
+    require('../src/messages').close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -52,6 +52,10 @@
 #view-media .library-query-feedback:empty { display: none; }
 #selection-bar { gap: 6px; padding: 10px; margin-top: 4px; }
 #selection-bar .btn.small { font-size: 13px; min-height: 32px; }
+#library-trash-scope:not(:empty) { color: var(--text); font-weight: 600; }
+#library-trash-scope:empty { display: none; }
+#library-trash-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px var(--ui-space); padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); }
+#library-trash-result { flex: 1 1 210px; font-size: 14px; overflow-wrap: anywhere; }
 .selecting #gallery .tile:has(.tile-select) { cursor: pointer; }
 #gallery .tile-info b { font-size: 14px; }
 #gallery .tile .badge, #gallery .tile-backup-state { font-size: 12px; }
