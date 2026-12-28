@@ -64,6 +64,16 @@ function fixture(t) {
       if (f.lost) throw new Error('secret network message');
       return json({ resourceName: 'people/new' });
     }
+    if (f.person && endpoint.pathname.startsWith('/v1/people/') && endpoint.pathname !== '/v1/people/me/connections') {
+      if (options.method === 'PATCH') {
+        const body = JSON.parse(options.body);
+        f.writes.push({ who, endpoint, body });
+        if (f.lost) throw new Error('secret network message');
+        return json(f.response ?? { ...f.person, ...body }, f.status);
+      }
+      f.lookups.push({ who, endpoint, method: options.method });
+      return json(f.person);
+    }
     const other = endpoint.pathname === '/v1/otherContacts';
     if (!other) assert.equal(endpoint.pathname, '/v1/people/me/connections');
     assert.equal(endpoint.searchParams.get(other ? 'readMask' : 'personFields'), 'names,phoneNumbers,emailAddresses');
@@ -260,6 +270,122 @@ test('token refresh rejects a mismatched identity and never attempts to create i
   assert.equal(f.writes.length, 0);
   f.sub = 'one';
   assert.deepEqual((await f.request('list')).errors, []);
+});
+
+async function existingContact(t, { create = false } = {}) {
+  const f = fixture(t);
+  const accountId = (await f.request('connect')).accounts[0].id;
+  if (create) {
+    assert.deepEqual(await f.request('add', { accountId, name: 'Mia', numbers: ['+3225551234'], emails: ['mia@example.org'] }),
+      { added: true });
+    f.writes.length = 0;
+  }
+  const source = { type: 'CONTACT', id: '42', etag: 'current-version' };
+  const saved = contact('c42', 'Mia', '+32 2 555 1234', 'Mia@Example.org');
+  f.pages.one = [[], [saved]];
+  f.person = { ...structuredClone(saved), metadata: { sources: [source] }, etag: 'person-version' };
+  Object.assign(f.person.phoneNumbers[0], { type: 'Reception', metadata: { source, sourcePrimary: true } });
+  Object.assign(f.person.emailAddresses[0], { type: 'work', metadata: { source, sourcePrimary: true } });
+  const expected = (await f.request('list')).cards[0];
+  f.lookups = [];
+  f.enrich = (input = {}) => f.request('enrich', { accountId, expected, numbers: ['+3225551235'], ...input });
+  return { f, expected, saved };
+}
+
+test('enrichment appends to raw Google fields with the latest contact etag and leaves all other fields out of the mask', async t => {
+  const { f, expected, saved } = await existingContact(t, { create: true });
+  assert.doesNotMatch(expected.id, /people/);
+  assert.deepEqual(await f.enrich({ emails: ['MORE@EXAMPLE.ORG'] }), { updated: true });
+  assert.equal(f.lookups.length, 1);
+  assert.equal(f.lookups[0].method, 'GET');
+  assert.equal(f.lookups[0].endpoint.pathname, '/v1/people/c42');
+  assert.equal(f.writes.length, 1);
+  const { who, endpoint, body } = f.writes[0];
+  assert.equal(who, 'one');
+  for (const url of [f.lookups[0].endpoint, endpoint]) {
+    assert.equal(url.searchParams.get('sources'), 'READ_SOURCE_TYPE_CONTACT');
+    assert.equal(url.searchParams.get('personFields'), 'metadata,names,phoneNumbers,emailAddresses');
+  }
+  assert.equal(endpoint.pathname, '/v1/people/c42:updateContact');
+  assert.equal(endpoint.searchParams.get('updatePersonFields'), 'phoneNumbers,emailAddresses');
+  assert.deepEqual(body, { resourceName: 'people/c42', metadata: f.person.metadata,
+    phoneNumbers: [...f.person.phoneNumbers, { value: '+3225551235' }],
+    emailAddresses: [...f.person.emailAddresses, { value: 'more@example.org' }] });
+  saved.phoneNumbers = body.phoneNumbers;
+  saved.emailAddresses = body.emailAddresses;
+  const refreshed = (await f.request('list')).cards[0];
+  assert.deepEqual(refreshed.numbers, ['+3225551234', '+3225551235']);
+  assert.deepEqual(refreshed.emails, ['mia@example.org', 'more@example.org']);
+  assert.deepEqual(await f.enrich({ expected: refreshed, numbers: [], emails: ['new@example.org'] }), { error:
+    'The Google contact changed or needs review. Refresh and compare again.' });
+  f.person = { ...f.person, ...body };
+  assert.deepEqual(await f.enrich({ expected: refreshed, numbers: [], emails: ['new@example.org'] }), { updated: true });
+  assert.equal(f.writes[1].endpoint.searchParams.get('updatePersonFields'), 'emailAddresses');
+  assert.ok(!('phoneNumbers' in f.writes[1].body));
+});
+
+test('enrichment refuses stale, unsafe, cross-account or ambiguous targets before writing anything', async t => {
+  const { f, expected, saved } = await existingContact(t);
+  for (const invalid of [
+    { expected: undefined }, { expected: { ...expected, id: 'people/c42' } }, { expected: { ...expected, other: true } },
+    { expected: { ...expected, accountId: 'different' } }, { expected: { ...expected, name: 'Other' } },
+    { expected: { ...expected, emails: [] } }, { numbers: ['not a number'] }, { numbers: ['+3225551234'] },
+    { numbers: [], emails: ['bad'] }, { numbers: [] },
+  ]) assert.ok((await f.enrich(invalid)).error);
+  f.old = 'old@example.org';
+  assert.match((await f.enrich({ accountId: 'legacy' })).error, /verified/);
+  f.old = null;
+  f.user = 'two';
+  const second = (await f.request('connect')).accounts[1].id;
+  f.pages.two = f.pages.one;
+  assert.ok((await f.enrich({ accountId: second, expected: { ...expected, accountId: second } })).error);
+  for (const next of [
+    contact('c43', 'Other', '+32 2 555 1235'), contact('c44', 'Other', null, 'More@example.org'),
+    contact('c45', 'MIA', '+3225551236'), contact('c46', 'Other', null, 'mia@example.org'),
+  ]) {
+    f.pages.one.push([next]);
+    assert.match((await f.enrich({ emails: ['more@example.org'] })).error, /Another saved/);
+    f.pages.one.pop();
+  }
+  f.pages.one = [[], [{ ...saved, emailAddresses: [] }]];
+  assert.match((await f.enrich()).error, /changed/);
+  f.pages.one = [[saved, { ...contact('c44', 'Large contact'), emailAddresses: Array(100).fill({ value: 'long@example.org' }) }]];
+  assert.match((await f.enrich()).error, /full comparison/);
+  f.pages.one = [[], [saved]];
+  assert.equal(f.lookups.length, 0);
+  const original = f.person;
+  const [source] = original.metadata.sources;
+  for (const invalid of [
+    { resourceName: 'people/c43' }, { names: [{ displayName: 'Other' }] }, { phoneNumbers: [] },
+    { metadata: { deleted: true, sources: [source] } }, { metadata: {} },
+    { metadata: { sources: [source, source] } }, { metadata: { sources: [{ ...source, type: 'PROFILE' }] } },
+    { metadata: { sources: [{ ...source, etag: '' }] } },
+    { phoneNumbers: [{ ...original.phoneNumbers[0], metadata: { source: { type: 'PROFILE', id: '42' } } }] },
+    { emailAddresses: [...original.emailAddresses, { value: 'bad' }] },
+  ]) {
+    f.person = { ...original, ...invalid };
+    assert.ok((await f.enrich({ emails: ['more@example.org'] })).error);
+  }
+  assert.equal(f.writes.length, 0);
+});
+
+test('Google etag refusal allows a new review, uncertain PATCH replies keep a durable duplicate guard', async t => {
+  const { f, expected } = await existingContact(t);
+  f.status = 400;
+  assert.match((await f.enrich()).error, /changed/);
+  f.status = 200;
+  f.lost = true;
+  assert.match((await f.enrich()).error, /verify/);
+  f.lost = false;
+  f.restart();
+  assert.match((await f.enrich()).error, /submitted/);
+  assert.match((await f.request('add', { accountId: expected.accountId, name: 'Another', numbers: ['+3225551235'] })).error, /submitted/);
+  f.response = f.person; // HTTP success but no promised new number.
+  assert.match((await f.enrich({ numbers: ['+3225551236'] })).error, /verify/);
+  assert.match((await f.enrich({ numbers: ['+3225551236'] })).error, /submitted/);
+  f.response = { ...f.person, phoneNumbers: [{ value: '+32 2 555 1234' }, { value: '+3225551237' }] };
+  assert.match((await f.enrich({ numbers: ['+3225551237'] })).error, /verify/); // Missing the original custom label.
+  assert.equal(f.writes.length, 4);
 });
 
 test('unavailable storage, malformed input and cancelled authorizations cannot start a write', async t => {

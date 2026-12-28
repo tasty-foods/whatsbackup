@@ -113,7 +113,7 @@ if (process.env.WB_TEST_CITATION_CHROME) test('comparison restores filters and f
     assert.match(await text('#book-help'), /Different people/);
     await page.evaluate(() => window.panel.close());
     assert.doesNotMatch(await text('#kp-book'), /Chris|example\.test|\+1202555/i);
-    assert.deepEqual(await page.evaluate(() => window.calls), ['list']);
+    assert.deepEqual(await page.evaluate(() => window.calls), ['state','list']);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

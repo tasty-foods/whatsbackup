@@ -28,13 +28,15 @@ if (typeof window !== 'undefined') {
   for (const type of ['mousedown', 'mouseup', 'dragend', 'blur']) {
     window.addEventListener(type, () => { dragIntent = null; }, type !== 'blur');
   }
+  window.addEventListener('blur', () => { contactIntent = null; });
   window.addEventListener('click', captureSms, true);
   window.addEventListener('click', event => {
     shareIntent = null;
     spaceIntent = null;
     contactIntent = null;
     const save = event.target?.closest?.('#contact-approve:not(:disabled)');
-    if (event.isTrusted && !document.hidden && save?.getClientRects().length && save.closest('dialog[open]'))
+    if (event.isTrusted && !event.defaultPrevented && !document.hidden &&
+        save?.getClientRects().length && save.closest('dialog#book-confirm[open]'))
       contactIntent = { action:'apply', token:save.dataset.token, keys:save.dataset.keys, at:performance.now() };
     const auto = event.target?.closest?.('#book-auto:not(:disabled)');
     if (event.isTrusted && !document.hidden && auto?.getClientRects().length && auto.checked)
@@ -59,7 +61,7 @@ contextBridge.exposeInMainWorld('desktop', {
     if (action === 'apply' || (action === 'auto' && input.enabled)) {
       const click = contactIntent;
       contactIntent = null;
-      if (!click || click.action !== action || performance.now() - click.at > 1000 ||
+      if (!click || !input || document.hidden || click.action !== action || performance.now() - click.at > 1000 ||
           (action === 'apply' ? !click.token || click.token !== input.token || click.keys !== JSON.stringify(input.keys)
             : !click.account || click.account !== input.accountId))
         return Promise.resolve({ error: 'Confirm the selected contacts and account on this PC.' });

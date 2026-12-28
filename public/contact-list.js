@@ -178,7 +178,57 @@ const ContactList = (() => {
     return { ready, review, present };
   }
 
-  return { combine, plan, email };
+  // A manual comparison can append details to ONE existing Google card.
+  // An exact name, a chain of overlaps, or a subset of a shared household
+  // cannot establish a safe destination. Local links never authorize writes.
+  function mergeDetails(people, accountId, keys) {
+    if (typeof accountId !== 'string' || !accountId || ['phone', 'whatsapp', 'legacy'].includes(accountId) ||
+        !Array.isArray(keys) || keys.length < 2 || keys.length > 10 || new Set(keys).size !== keys.length) return;
+    const selected = new Set(keys), rows = people.filter(p => selected.has(p.key));
+    if (rows.length !== keys.length || rows.some(p => p.other || p.duplicate || !p.names.length || p.linked)) return;
+    const cards = rows.flatMap(p => p.cards.filter(c => !c.other));
+    const prepared = cards.map(c => prepare(c));
+    if (!prepared.length || prepared.some(r => r.invalid || !r.label)) return;
+    const targets = cards.filter(c => c.accountId === accountId);
+    if (targets.length !== 1 || !targets[0].id) return;
+    const [target] = targets;
+    const ids = new Set(prepared.flatMap(r => r.ids));
+    if (!prepared[0].ids.some(id => prepared.every(r => r.ids.includes(id))) ||
+        people.some(p => !selected.has(p.key) && !p.other &&
+          (p.numbers.some(n => ids.has(n)) || p.emails.some(e => ids.has(e))))) return;
+    const person = canonical(prepared, false, accountId);
+    return addition(person, target);
+  }
+
+  function addition(person, target) {
+    const old = prepare(target);
+    if (old.invalid || !old.name || person.numbers.length > 50 || person.emails.length > 50) return;
+    const numbers = person.numbers.filter(n => !old.numbers.includes(n));
+    const emails = person.emails.filter(e => !old.emails.includes(e));
+    if (numbers.length || emails.length) return { ...person, name:old.name, operation:'update',
+      expected:target, extra:{ numbers, emails } };
+  }
+
+  // Keep the unattended Keyphone path on plan(), which is create-only.
+  // Interactive previews show the precise additions alongside the old card.
+  function changes(people, accountId) {
+    const { ready, review, present } = plan(people, accountId);
+    const unchanged = [], updates = [];
+    for (const person of present) {
+      const saved = person.cards.filter(c => !c.other && c.accountId === accountId);
+      if (person.linked || person.conflict || person.duplicate || saved.length !== 1 || !saved[0].id ||
+          !person.names.length || !prepare(saved[0]).name) {
+        review.push(person);
+        continue;
+      }
+      const row = addition(person, saved[0]);
+      if (row) updates.push(row);
+      else unchanged.push(person);
+    }
+    return { ready:updates.concat(ready.map(p => ({ ...p, operation:'add' }))), review, present:unchanged };
+  }
+
+  return { combine, plan, changes, mergeDetails, email };
 })();
 if (typeof window !== 'undefined') window.ContactList = ContactList;
 if (typeof module !== 'undefined') module.exports = ContactList;

@@ -15,6 +15,19 @@ const distinct = values => [...new Set(values.filter(Boolean))];
 const folded = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
 const headers = token => ({ Authorization: 'Bearer ' + token });
 const timeout = signal => signal ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : AbortSignal.timeout(25000);
+const cardId = (accountId, card) =>
+  crypto.createHash('sha256').update(JSON.stringify([accountId, !!card.other, card.id])).digest('hex');
+const phoneValue = n => directory.normalize(n.canonicalForm, false) || directory.normalize(n.value) || directory.safeName(n.value);
+function googleCard(person, other = false) {
+  return { id: person.resourceName, name: directory.safeName(person.names?.[0]?.displayName),
+    numbers: distinct((person.phoneNumbers ?? []).map(phoneValue)),
+    emails: distinct((person.emailAddresses ?? []).map(e => email(e.value))), other };
+}
+function sameDetails(a, b) {
+  // The People API can reorder numbers and emails between reads.
+  const same = (x, y) => x.length === y.length && x.every(value => y.includes(value));
+  return a.name === b.name && same(a.numbers, b.numbers) && same(a.emails, b.emails);
+}
 
 function checkedCard({ name, numbers = [], emails = [] }) {
   const valid = (values, check) => Array.isArray(values) && values.length <= 50 &&
@@ -47,7 +60,7 @@ async function postCard({ accessToken, fetchImpl = fetch, signal, onRefused, ...
   } catch (e) { return { error: e.display || 'Check Google Contacts to verify whether the contact was saved.' }; }
 }
 
-async function readPeople(token, other = false, fetchImpl = fetch) {
+async function readPeople(token, other = false, fetchImpl = fetch, { forUpdate = false } = {}) {
   const endpoint = new URL(PEOPLE + (other ? 'otherContacts' : 'people/me/connections'));
   endpoint.searchParams.set(other ? 'readMask' : 'personFields', CONTACT_FIELDS);
   endpoint.searchParams.set('sources', 'READ_SOURCE_TYPE_CONTACT');
@@ -73,11 +86,11 @@ async function readPeople(token, other = false, fetchImpl = fetch) {
     }
     for (const row of rows) {
       if (typeof row.resourceName !== 'string' || !row.resourceName) throw new Error();
-      const numbers = distinct((row.phoneNumbers ?? []).map(n => directory.normalize(n.canonicalForm, false) ||
-        directory.normalize(n.value) || directory.safeName(n.value)));
-      const emails = distinct((row.emailAddresses ?? []).map(e => email(e.value)));
-      const name = directory.safeName(row.names?.[0]?.displayName);
-      const card = { id: row.resourceName, name, numbers, emails, other };
+      // connections.list caps each array at 100. A truncated card could hide
+      // a collision during the final duplicate check.
+      if (forUpdate && (row.phoneNumbers?.length >= 100 || row.emailAddresses?.length >= 100))
+        throw fail('A large Google contact prevents a full comparison. Review the change in Google Contacts.');
+      const card = googleCard(row, other);
       if (cards.has(card.id) && JSON.stringify(cards.get(card.id)) !== JSON.stringify(card)) throw incomplete();
       cards.set(card.id, card);
     }
@@ -293,7 +306,7 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
       const accountId = account.id;
       const append = items => {
         for (const c of items) {
-          const id = crypto.createHash('sha256').update(JSON.stringify([accountId, !!c.other, c.id])).digest('hex');
+          const id = cardId(accountId, c);
           cards.push({ id, accountId, name: c.name, numbers: c.numbers, emails: c.emails, other: !!c.other });
         }
       };
@@ -324,6 +337,13 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
     }
     return { accounts, cards, errors };
   }
+  // A lost reply must also prevent the automatic copy job from creating a
+  // second contact with a number that was just added to an existing card.
+  function reserve(book, keys) {
+    if (keys.some(k => book.attempted.includes(k))) throw fail('Already submitted. Check Google Contacts before adding again.');
+    update(book, { attempted: [...book.attempted, ...keys] });
+    return () => update(book, { attempted: book.attempted.filter(k => !keys.includes(k)) });
+  }
   async function add({ book, account }, input) {
     const card = checkedCard(input);
     if (book) cache.delete(book.id);
@@ -342,10 +362,86 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
       throw fail('A saved contact already uses these details. Review it in Google Contacts.');
     }
     if (saved.some(c => c.name && folded(c.name) === folded(card.name))) throw fail('A contact with this name exists. Review it in Google Contacts.');
-    if (keys.some(k => book.attempted.includes(k))) throw fail('Already submitted. Check Google Contacts before adding again.');
-    update(book, { attempted: [...book.attempted, ...keys] });
-    return postCard({ accessToken: token, fetchImpl, ...card,
-      onRefused: () => update(book, { attempted: book.attempted.filter(k => !keys.includes(k)) }) });
+    return postCard({ accessToken: token, fetchImpl, ...card, onRefused: reserve(book, keys) });
+  }
+  async function enrich({ book, account }, { expected, numbers = [], emails = [] }) {
+    if (!book || account.legacy || !email(account.email) || !book.sub) throw fail('Choose a verified Google account first.');
+    const changed = () => fail('The Google contact changed or needs review. Refresh and compare again.');
+    if (!expected?.id || expected.other || (expected.accountId != null && expected.accountId !== account.id) ||
+        !Array.isArray(expected.numbers) || !Array.isArray(expected.emails)) throw changed();
+    const before = checkedCard(expected);
+    const extra = checkedCard({ name: expected.name, numbers, emails });
+    const after = { name: before.name, numbers: before.numbers.concat(extra.numbers), emails: before.emails.concat(extra.emails) };
+    const keys = [...extra.numbers, ...extra.emails];
+    if (!sameDetails(before, expected) || after.numbers.length > 50 || after.emails.length > 50 ||
+        keys.some(k => before.numbers.includes(k) || before.emails.includes(k))) throw changed();
+
+    // Resolve only an opaque ID in this account's fresh saved book. Never use
+    // a caller-provided Google resource name or update an Other contact.
+    cache.delete(book.id);
+    const token = await access(book);
+    const saved = await readPeople(token, false, fetchImpl, { forUpdate: true });
+    const target = saved.find(c => cardId(account.id, c) === expected.id);
+    if (!target || !/^people\/[A-Za-z0-9_-]+$/.test(target.id) || target.id === 'people/me' ||
+        !sameDetails(target, before)) throw changed();
+    if (saved.some(c => c !== target && (folded(c.name) === folded(before.name) ||
+        c.numbers.some(n => after.numbers.includes(n)) || c.emails.some(e => after.emails.includes(e))))) {
+      throw fail('Another saved contact matches these details. Review it in Google Contacts.');
+    }
+    const endpoint = new URL(PEOPLE + target.id);
+    endpoint.searchParams.set('personFields', 'metadata,' + CONTACT_FIELDS);
+    endpoint.searchParams.set('sources', 'READ_SOURCE_TYPE_CONTACT');
+    const read = await fetchImpl(endpoint.href, { method: 'GET', headers: headers(token), signal: timeout(), redirect: 'error' });
+    const person = read.ok && await auth.readJson(read);
+    const sources = person?.metadata?.sources;
+    const source = sources?.[0];
+    if (person?.resourceName !== target.id || person.metadata?.deleted || person.error ||
+        !Array.isArray(sources) || sources.length !== 1 || source?.type !== 'CONTACT' ||
+        typeof source.id !== 'string' || !source.id.trim() || typeof source.etag !== 'string' || !source.etag.trim() ||
+        !Array.isArray(person.names) || person.names.length !== 1 || !sameDetails(googleCard(person), before)) throw changed();
+
+    // Google replaces each masked array. Start with the complete fresh fields
+    // (including custom labels and primary flags) and guard the PATCH with the
+    // CONTACT source etag. No names, notes or unrelated fields in the mask.
+    const fields = {};
+    for (const [field, values] of [['phoneNumbers', extra.numbers], ['emailAddresses', extra.emails]]) {
+      if (!values.length) continue;
+      const existing = person[field] ?? [];
+      if (person[field] === null) throw changed();
+      if (existing.length + values.length > 50 || existing.some(item => {
+        const origin = item.metadata?.source;
+        return typeof item.value !== 'string' || !item.value.trim() ||
+          !(field === 'phoneNumbers' ? phoneValue(item) : email(item.value)) ||
+          (origin && (origin.type !== 'CONTACT' || origin.id !== source.id));
+      })) throw changed();
+      fields[field] = existing.concat(values.map(value => ({ value })));
+    }
+    endpoint.pathname += ':updateContact';
+    endpoint.searchParams.set('updatePersonFields', Object.keys(fields).join(','));
+    const release = reserve(book, keys);
+    try {
+      const response = await fetchImpl(endpoint.href, {
+        method: 'PATCH', redirect: 'error', signal: timeout(),
+        headers: { ...headers(token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resourceName: target.id, metadata: { sources }, ...fields }),
+      });
+      if (refused(response.status)) {
+        release();
+        if (response.status === 401 || response.status === 403) throw fail('Allow contact editing by reconnecting Google Contacts.');
+        if (response.status === 429) throw fail('Google is busy. Review the changes again later.');
+        throw changed();
+      }
+      const result = response.ok && await auth.readJson(response);
+      if (result?.resourceName !== target.id || result.error || result.metadata?.deleted ||
+          !sameDetails(googleCard(result), after)) throw new Error();
+      for (const field of Object.keys(fields)) {
+        // Normalized values alone cannot confirm that a labelled copy survived.
+        if (result[field]?.length !== fields[field].length || (person[field] || []).some(old =>
+          !result[field].some(item => item.value === old.value && (!old.type || old.type === item.type) &&
+            (!old.metadata?.sourcePrimary || item.metadata?.sourcePrimary)))) throw new Error();
+      }
+      return { updated: true };
+    } catch (e) { return { error: e.display || 'Check Google Contacts to verify which details were saved.' }; }
   }
   async function request(action, input = {}) {
     if (action === 'cancel') { cancelled = true; session?.cancel(); return { cancelled: true }; }
@@ -358,10 +454,12 @@ function createBooks({ home, settings, safeStorage, shell, fetchImpl = fetch, le
       if (action === 'list') return await list(input.refresh === true);
       if (action === 'connect' || action === 'reconnect') await connect(input, action === 'reconnect');
       else {
-        const { rows } = await sources();
+        const { rows, errors } = await sources();
+        if (action === 'enrich' && errors.length) throw fail('Refresh your Google accounts before updating contacts.');
         const row = rows.find(r => r.account.id === input.accountId);
         if (!row) throw fail('Choose a connected Google account first.');
         if (action === 'add') return await add(row, input);
+        if (action === 'enrich') return await enrich(row, input);
         if (action !== 'disconnect') throw fail('Unknown contacts action.');
         if (row.account.legacy || row.parked) {
           const disconnected = await legacy.request('disconnect', row.parked ? { linkId: row.book.linkId } : {});

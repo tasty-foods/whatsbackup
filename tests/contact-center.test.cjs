@@ -34,6 +34,7 @@ function fixture(t) {
     legacy:{request:async()=>({auto:false})},
     books:{request:async (cmd,input)=>{
       if (cmd==='add') { x.written.push(input); return x.writeError ? {error:x.writeError} : {added:true}; }
+      if (cmd==='enrich') { x.written.push(input); return x.writeError ? {error:x.writeError} : {updated:true}; }
       if (cmd==='list') { x.reads++; return {accounts:x.accounts,cards:x.cards,errors:x.errors}; }
       if (cmd==='disconnect') x.accounts=x.accounts.filter(a=>a.id!==input.accountId);
       return {accounts:x.accounts,configured:true};
@@ -114,6 +115,85 @@ test('automatic copy has no default destination, cannot switch accounts implicit
   await x.call('auto',{enabled:false});
   assert.equal((await x.call('disconnect',{accountId:'work'})).primary,'');
 });
+test('review can target a second verified book without changing preferred names or automatic copying', async t => {
+  const x=fixture(t); await x.choose();
+  await x.call('auto',{enabled:true,accountId:'work'});
+  const p=await x.call('plan',{accountId:'me'});
+  assert.equal(p.email,'home@example.org');
+  assert.deepEqual(p.ready.map(r=>r.name),['Billy']);
+  const result=await x.call('apply',{token:p.token,keys:[p.ready[0].key],accountId:'work'});
+  assert.deepEqual(result,{added:1,skipped:0});
+  assert.equal(x.written[0].accountId,'me');
+  assert.equal((await x.call('state')).primary,'work');
+  await x.call('scheduled');
+  assert.equal(x.ran,'work');
+  for(const accountId of ['old','phone','whatsapp','unknown']){
+    assert.ok((await x.call('plan',{accountId})).error);
+    assert.ok((await x.call('merge',{accountId})).error);
+  }
+  await x.call('merge',{accountId:'me'});
+  assert.deepEqual(x.opened,['https://contacts.google.com/merge?authuser=home%40example.org']);
+});
+test('an existing card receives only approved additions and no rename, including after the list changes',async t=>{
+  const x=fixture(t); await x.choose();
+  const expected={id:'work-alex',accountId:'work',name:'ALEX',numbers:['+12025550104'],emails:[]};
+  x.cards.push(expected);
+  const p=await x.plan();
+  const update=p.ready.find(r=>r.operation==='update');
+  assert.deepEqual(update.extra,{numbers:[],emails:['alex@example.org']});
+  assert.equal(update.name,'ALEX');
+  assert.deepEqual(await x.call('apply',{token:p.token,keys:[update.key],emails:['unapproved@example.org']}),
+    {added:0,updated:1,skipped:0});
+  assert.deepEqual(x.written,[{accountId:'work',expected,...update.extra}]);
+  const stale=await x.plan();
+  expected.emails.push('alex@example.org');
+  assert.deepEqual(await x.call('apply',{token:stale.token,keys:[update.key]}),{added:0,skipped:1});
+  const next=await x.plan();
+  x.accounts.find(a=>a.id==='work').email='someone@example.org';
+  assert.ok((await x.call('apply',{token:next.token,keys:[next.ready[0].key]})).error);
+  assert.equal(x.written.length,1);
+});
+test('individual merge requires shared detail, exact group and the saved target, never a transitive or name-only match',async t=>{
+  const x=fixture(t); await x.choose();
+  const old={id:'older',accountId:'work',name:'Alexander',numbers:['+12025550104'],emails:[]};
+  x.cards.push(old);
+  const list=await x.call('list');
+  const keys=list.people.filter(p=>p.numbers.includes('+12025550104')).map(p=>p.key);
+  assert.ok(keys.length>=2);
+  const manual=()=>x.call('plan',{accountId:'work',keys});
+  assert.equal((await x.plan()).ready.some(p=>p.name==='Alexander'),false);
+  const preview=await manual();
+  assert.equal(preview.ready.length,1);
+  assert.equal(preview.ready[0].name,'Alexander');
+  const input={token:preview.token,keys:[preview.ready[0].key]};
+  assert.deepEqual(await x.call('apply',input),{added:0,updated:1,skipped:0});
+  const stale=await manual();
+  x.cards.push({id:'stranger',name:'Shared',accountId:'me',numbers:[],emails:['alex@example.org']});
+  assert.ok((await x.call('apply',{...input,token:stale.token})).error);
+  assert.ok((await manual()).error);
+  old.name='Alex'; old.numbers=['+12025550180'];
+  const sameName=(await x.call('list')).people.filter(p=>p.name==='Alex').map(p=>p.key);
+  assert.ok((await x.call('plan',{accountId:'work',keys:sameName})).error);
+  assert.equal(x.written.length,1);
+});
+test('local merge and undo use single-use approvals and leave SMS, originals and automatic rules alone',async t=>{
+  const x=fixture(t); await x.choose();
+  x.cards.push({id:'other',accountId:'work',name:'Alexander',numbers:['+12025550104'],emails:[]});
+  const list=await x.call('list'), sms=await x.call('sms');
+  const keys=list.people.filter(p=>p.numbers.includes('+12025550104')).map(p=>p.key);
+  const preview=await x.call('plan',{accountId:'local-link',keys});
+  assert.deepEqual(await x.call('list'),list);
+  const input={token:preview.token,keys:[preview.ready[0].key]};
+  assert.deepEqual(await x.call('apply',input),{linked:true});
+  assert.ok((await x.call('apply',input)).error);
+  const merged=(await x.open()('list')).people.find(p=>p.linked);
+  assert.equal(merged.name,'Alexander');
+  assert.deepEqual(await x.call('sms'),sms);
+  const undo=await x.call('plan',{accountId:'local-unlink',keys:merged.linkKeys});
+  assert.deepEqual(await x.call('apply',{token:undo.token,keys:[merged.key]}),{unlinked:true});
+  assert.deepEqual(await x.call('list'),list);
+  assert.deepEqual(x.written,[]);
+});
 test('Google desktop client import ignores embedded URLs and rejects web clients and oversized files',async t=>{
   const {home}=fixture(t);
   const file=path.join(home,'client.json');
@@ -125,4 +205,74 @@ test('Google desktop client import ignores embedded URLs and rejects web clients
   assert.throws(()=>readClient(file));
   fs.writeFileSync(file,' '.repeat(65537));
   assert.throws(()=>readClient(file));
+});
+
+if (process.env.WB_TEST_CITATION_CHROME) test('Contacts previews each Google destination, applies one update and undoes a local merge',async t=>{
+  const x=fixture(t); await x.choose();
+  x.cards.push({id:'alex-work',accountId:'work',name:'Alex',numbers:['+12025550104'],emails:[]},
+    {id:'ben',accountId:'work',name:'Ben Park',numbers:['+12025550182'],emails:[]},
+    {id:'benny',accountId:'me',name:'Benny',numbers:['+12025550182'],emails:['ben@example.org']});
+  const browser=await require('puppeteer').launch({executablePath:process.env.WB_TEST_CITATION_CHROME,headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  const read=file=>fs.readFileSync(path.join(__dirname,'../public',file),'utf8');
+  const html=read('index.html');
+  const book=html.slice(html.indexOf('<div id="kp-book"'),html.indexOf('<div id="kp-legacy-contacts"'));
+  await page.setContent('<!doctype html><main class="kp" id="kp-contacts">'+book+'<div id="kp-legacy-contacts"></div></main>');
+  for(const file of ['styles.css','workspace.css','keyphone.css']) await page.addStyleTag({content:read(file)});
+  for(const file of ['phone-directory.js','contact-list.js','unified-contacts.js']) await page.addScriptTag({content:read(file)});
+  await page.exposeFunction('bridge',x.call);
+  await page.evaluate(async()=>{
+    window.desktop={contactBooks:window.bridge};
+    window.panel=createUnifiedContacts(()=>{throw Error('Phone write');});
+    await window.panel.open();
+  });
+  const click=async selector=>{await page.waitForSelector(selector,{visible:true}); await page.click(selector);};
+  const text=sel=>page.$eval(sel,el=>el.textContent);
+  const idle=()=>page.waitForFunction(()=>!document.querySelector('#book-refresh').disabled);
+  const snap=async name=>{
+    assert.ok(await page.$eval('#kp-book',el=>el.scrollWidth<=el.clientWidth));
+    if(process.env.WB_CONVO_SCREENSHOTS)await page.screenshot({path:path.join(process.env.WB_CONVO_SCREENSHOTS,name+'.png')});
+  };
+  assert.match(await text('#book-destination'),/desk@example.org/);
+  await click('#book-plan'); await idle();
+  assert.match(await text('#book-list'),/Add alex@example.org/);
+  await click('#book-select');
+  await snap('compare-google');
+  await page.select('#book-target','me'); await idle();
+  assert.equal(await page.$eval('#book-check',el=>el.disabled),true);
+  await click('#book-select'); await click('#book-check');
+  assert.match(await text('#book-confirm-title'),/home@example.org/);
+  await click('#book-cancel');
+  await page.select('#book-target','work'); await idle();
+  await click('#book-list input'); await click('#book-check');
+  assert.match(await text('#book-selected'),/Saved.*12025550104.*Add.*alex@example.org/s);
+  await click('#contact-approve'); await idle();
+  assert.equal(x.written.length,1);
+  assert.deepEqual(x.written[0].emails,['alex@example.org']);
+  assert.match(await text('#book-status'),/1 contact updated/);
+  await click('#book-review'); await click('#book-list summary'); await click('[data-compare=number]');
+  assert.match(await text('#book-match'),/Merge details into desk@example.org/);
+  await click('#book-match .btn:not(.primary)'); await idle();
+  assert.match(await text('#book-confirm'),/Ben Park.*Add.*ben@example.org/s);
+  await click('#book-cancel');
+  await page.setViewport({width:390,height:844});
+  await snap('merge-comparison');
+  await click('#book-match .primary'); await idle();
+  assert.match(await text('#book-confirm'),/Merge on this PC.*Ben Park.*Benny/s);
+  await click('#contact-approve'); await idle();
+  assert.match(await text('#book-status'),/Merged on this PC/);
+  await page.select('#book-source','linked');
+  await click('#book-list summary');
+  assert.equal(await text('#book-list button'),'Separate on this PC');
+  await click('#book-list button'); await idle();
+  await click('#contact-approve'); await idle();
+  assert.match(await text('#book-status'),/separated/);
+  assert.equal(x.written.length,1);
+  await page.evaluate(()=>window.panel.close());
+  assert.doesNotMatch(await text('#kp-book'),/example\.org|Benny|Alex|120255/i);
+  assert.deepEqual(errors,[]);
 });

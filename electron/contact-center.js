@@ -6,11 +6,13 @@ const directory = require('../public/phone-directory');
 const threads = require('../public/phone-threads');
 const contacts = require('../public/contact-list');
 const { setAside } = require('./contact-books');
+const { createLinks } = require('./contact-links');
 
 // Keep account identities and copy previews inside the desktop app. A renderer
 // can select existing preview rows, never submit arbitrary values for upload.
 function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books, automatic, now = Date.now }) {
   const preference = path.join(home, 'contact-primary.bin');
+  const links = createLinks({home, safeStorage});
   const fail = display => Object.assign(new Error(display), { display });
   let pending, busy = false, timer, scanning;
   // null when the saved choice cannot be opened. That counts as no choice.
@@ -71,18 +73,33 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     const cards = [...google.cards, ...(device?.cards || []), ...(whatsapp || [])];
     return { ...result, phone: device?.phone || {}, people: contacts.combine(cards, { primary:result.primary }) };
   }
-  const signature = p => JSON.stringify([p.name, p.numbers, p.emails, p.cards.map(c => [c.accountId, c.id, c.other])]);
-  async function candidates(accountId) {
+  const signature = p => JSON.stringify([p.operation, p.name, p.numbers, p.emails, p.cards, p.extra, p.expected]);
+  const verified = (list, id) => list.accounts.find(a => a.id === id && a.email && !a.legacy);
+  const localAction = id => id === 'local-link' || id === 'local-unlink';
+  async function candidates(accountId, keys) {
     const list = await scan(true);
-    if (!accountId || list.primary !== accountId) throw fail('Choose a verified main Google account first.');
+    const { people, primary } = list;
+    if (localAction(accountId)) {
+      const row = links.preview(people, primary, keys, accountId === 'local-unlink');
+      return { ready:[{ ...row, operation:accountId }], review:[], present:[], primary };
+    }
+    const destination = verified(list, accountId);
+    if (!primary || !destination) throw fail('Choose a verified main Google account first.');
     if (list.errors.length) throw fail('Refresh all sources before reviewing contacts for Google.');
-    return contacts.plan(list.people, accountId);
+    const identity = { primary, accountId, email:destination.email };
+    if (keys !== undefined) {
+      const row = contacts.mergeDetails(people, accountId, keys);
+      if (!row) throw fail('No safe additions to one Google contact. Check the shared number or email and the destination.');
+      return { ...identity, ready:[row], review:[], present:[] };
+    }
+    return { ...identity, ...contacts.changes(people, accountId) };
   }
-  async function plan(accountId) {
+  async function plan({accountId, keys}) {
     pending = null;
-    const preview = await candidates(accountId);
+    const preview = await candidates(accountId, keys);
     const token = randomUUID();
-    pending = { token, accountId, until:now() + 5 * 60000, rows:new Map(preview.ready.map(p => [p.key, signature(p)])) };
+    pending = { token, accountId, keys:keys?.slice(), email:preview.email, primary:preview.primary,
+      until:now() + 5 * 60000, rows:new Map(preview.ready.map(p => [p.key, signature(p)])) };
     return { ...preview, token };
   }
   async function apply({token, keys}) {
@@ -91,17 +108,31 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     if (!batch || token !== batch.token || batch.until <= now() || !Array.isArray(keys) || !keys.length ||
         keys.length > 50 || new Set(keys).size !== keys.length || keys.some(k => !batch.rows.has(k)))
       throw fail('Review the selected contacts again before saving.');
-    const current = await candidates(batch.accountId);
+    if (localAction(batch.accountId)) {
+      const { people, primary } = await scan(false);
+      const unlink = batch.accountId === 'local-unlink';
+      const row = links.preview(people, primary, batch.keys, unlink);
+      if (primary !== batch.primary || row.key !== keys[0] ||
+          signature({ ...row, operation:batch.accountId }) !== batch.rows.get(row.key))
+        throw fail('These contacts changed. Compare them again.');
+      links.apply(people, primary, batch.keys, unlink);
+      return unlink ? { unlinked:true } : { linked:true };
+    }
+    const current = await candidates(batch.accountId, batch.keys);
+    if (current.primary !== batch.primary || current.email !== batch.email) throw fail('The Google account changed. Compare again.');
     const ready = new Map(current.ready.map(p => [p.key, p]));
-    let added = 0, error = '';
+    let added = 0, updated = 0, error = '';
     for (const key of keys) {
       const p = ready.get(key);
       if (!p || signature(p) !== batch.rows.get(key)) continue;
-      const result = await books.request('add', { accountId:batch.accountId, name:p.name, numbers:p.numbers, emails:p.emails });
+      const result = p.operation === 'update'
+        ? await books.request('enrich', {accountId:batch.accountId, expected:p.expected, ...p.extra})
+        : await books.request('add', { accountId:batch.accountId, name:p.name, numbers:p.numbers, emails:p.emails });
       if (result.error) { error = result.error; break; }
       if (result.added) added++;
+      if (result.updated) updated++;
     }
-    return { added, skipped:keys.length - added, ...(error && {error}) };
+    return { added, ...(updated && {updated}), skipped:keys.length - added - updated, ...(error && {error}) };
   }
   async function request(action, input = {}) {
     if (action === 'cancel') return books.request('cancel');
@@ -112,7 +143,8 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
         if (scanning && input.refresh === true) await scanning;
         scanning ||= scan(input.refresh === true).finally(() => { scanning = null; });
         const list = await scanning;
-        if (action === 'list') return list;
+        // Local presentation choices must not affect SMS routing or Google writes.
+        if (action === 'list') return { ...list, people:links.view(list.people, list.primary) };
         return { items: list.people.filter(p => !p.conflict && !p.other && p.names.length)
           .flatMap(p => p.numbers.map(number => ({ name:p.name, number }))) };
       } catch (e) { return { error:e.display || 'Could not read your contacts. Try Refresh.' }; }
@@ -122,10 +154,16 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     try {
       if (scanning) await scanning;
       if (action === 'state') return await state();
-      if (action === 'plan') return await plan(input.accountId);
+      if (action === 'plan') return await plan(input);
       if (action === 'apply') return await apply(input);
       if (action === 'merge') {
-        await shell.openExternal('https://contacts.google.com/merge');
+        const url = new URL('https://contacts.google.com/merge');
+        if (input.accountId !== undefined) {
+          const account = verified(await state(), input.accountId);
+          if (!account) throw fail('Choose a verified Google account first.');
+          url.searchParams.set('authuser', account.email);
+        }
+        await shell.openExternal(url.href);
         return { opened:true };
       }
       const s = await state();

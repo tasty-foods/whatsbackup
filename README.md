@@ -1,6 +1,6 @@
 # WhatsBackUp
 
-**Version 2.19.0** · Clean up files before and after import. See [account and folder setup](GOOGLE_SETUP.md) for read-only connections, automatic imports and Google Photos limits.
+**Version 2.20.0** · Compare contacts from Google accounts, WhatsApp and Keyphone. Review additions to either Google account or group matching contacts on this PC. See [contact setup and source ownership](GOOGLE_SETUP.md#google-contacts).
 
 Open **Search → People in photos → Scan photos on this PC**. Name a face, then review **Possible matches**. Search for a name or try “Sam sitting”. The scanner estimates sitting or standing when the body is visible. Correct the pose or add searchable details in the photo. Only confirmed names count. To tag someone the scanner missed, open the picture and choose **Name people in this photo**. The local index stays out of archive backups. **Erase face data** removes it and stops the scan.
 

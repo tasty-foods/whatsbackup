@@ -107,10 +107,11 @@
             <div class="kp-actions">
               <button class="btn" id="book-refresh">Refresh</button>
               <button class="btn" id="book-manage" aria-expanded="false" aria-controls="book-settings">Accounts</button>
-              <button class="btn primary" id="book-plan" hidden>Copy to Google…</button>
+              <button class="btn primary" id="book-plan" hidden>Compare &amp; sync</button>
             </div>
           </div>
           <section id="book-settings" aria-label="Contact sources" hidden>
+            <p class="book-policy">Your main Google account supplies preferred names and receives new Keyphone contacts if automatic copying is on. Each account keeps its own originals.</p>
             <div id="book-accounts"></div>
             <div class="book-line">
               <button class="btn" id="book-connect">Add Google account</button>
@@ -129,14 +130,23 @@
               </div>
             </details>
             <div class="book-line">
-              <div><strong>Bluetooth phone</strong><p id="book-phone"></p></div>
+              <div><strong>Keyphone</strong><p id="book-phone"></p></div>
               <button class="btn small" id="book-read">Read phonebook</button>
             </div>
+            <div class="book-line"><div><strong>WhatsApp</strong><p id="book-whatsapp"></p></div></div>
             <label id="book-auto-label" hidden><input type="checkbox" id="book-auto"><span></span></label>
             <p id="book-auto-help" hidden>Turn off automatic copies before changing or disconnecting the main account.</p>
           </section>
+          <div class="book-line" id="book-first-read" hidden>
+            <p>Keyphone is paired. Read its phonebook to include those contacts.</p>
+            <button class="btn small" id="book-read-now">Read phonebook</button>
+          </div>
           <div class="kp-heading" id="book-copy" hidden>
-            <div><h3 tabindex="-1" id="book-copy-title"></h3><p id="book-copy-help"></p></div>
+            <div>
+              <h3 tabindex="-1" id="book-copy-title"></h3>
+              <label id="book-target-label">Save to <select class="txt" id="book-target"></select></label>
+              <p id="book-copy-help"></p>
+            </div>
             <div class="kp-actions">
               <button class="btn" id="book-back">Cancel</button>
               <button class="btn primary" id="book-check" disabled>Review selection</button>
@@ -156,6 +166,12 @@
           <div class="book-line" id="book-tip" hidden>
             <p id="book-help"></p>
             <button class="btn small" id="book-merge" hidden>Google Merge &amp; fix</button>
+          </div>
+          <div id="book-match" class="book-line" hidden></div>
+          <div id="book-batch" class="book-line" hidden>
+            <button class="btn small" id="book-select">Select visible</button>
+            <button class="btn small" id="book-clear">Clear selection</button>
+            <span id="book-limit"></span>
           </div>
           <p id="book-count" role="status"></p>
           <div id="book-list"></div>
@@ -818,6 +834,18 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.20.0</p>
+      <div><h2>Compare contacts across accounts</h2>
+        <ul>
+          <li><b>Contacts → Accounts</b> shows your main Google account, saved contact counts and the last Keyphone read.</li>
+          <li>Choose <b>Compare &amp; sync</b> to preview new contacts and missing numbers or emails. Pick the Google account and confirm exactly what to save.</li>
+          <li>In <b>Review</b>, compare possible matches and merge them on this PC. Open a merged contact to separate it again.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.19.0</p>
       <div><h2>Clean up before or after import</h2>
         <ul>
@@ -828,8 +856,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.18.0</p>
       <div><h2>Find people in your photos</h2>

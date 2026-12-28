@@ -5,7 +5,7 @@
 - Website: https://whatsbackup.cc/
 - Source: https://github.com/tasty-foods/whatsbackup
 - Windows installer and release notes: https://github.com/tasty-foods/whatsbackup/releases/latest
-- Version covered here: 2.19.0
+- Version covered here: 2.20.0
 - Yiddish Tools is optional. After setup, voice notes identified as Yiddish during normal speech transcription go to the user's Yiddish Tools team and use its separate plan or credits.
 - Platform: Windows 10 and 11, 64-bit. Saving and browsing are free. Optional AI uses the user's own provider key and may incur provider fees.
 
@@ -27,9 +27,9 @@
 - Conversations groups saved SMS and WhatsApp history by matching phone number. Filter by All, WhatsApp or SMS. WhatsApp chat history is read-only. A supported phone with Bluetooth SMS sending capability can send texts through its SIM. Carrier charges may apply.
 - The clock means the handset accepted the text, one tick means it appears in Sent and two mean the phone reports delivery. Read status is unavailable. If disconnected, check the phone before retrying.
 - Contacts combines a Bluetooth phonebook, saved WhatsApp contacts and multiple Google accounts in one local list. Search by name, number or email. Open a person to compare sources. Optional Gmail suggestions from Google’s Other contacts stay separate.
-- In Contacts → Accounts, choose Make main on a verified Google address to prefer its names and direct new copies there. Connecting accounts leaves originals in place. Copy to Google shows eligible missing contacts. Select up to 50, review the destination and details, then confirm. Suggestions, conflicts, duplicates and unnamed contacts stay out of the selection.
+- In Contacts → Accounts, choose Make main to prefer that Google account’s names and use it as the default destination. Compare & sync shows new contacts and missing numbers or emails for the selected Google account. Select up to 50 and confirm the destination and additions. Changing destinations leaves the main account unchanged.
 - Automatic copying is off by default. When enabled, the app checks for new phone contacts every 15 minutes and copies eligible entries to the main Google account. Sending a card back to a compatible phone requires Bluetooth Object Push and acceptance on the handset. WhatsApp contacts remain read-only.
-- Contacts → Review flags possible duplicates and conflicts. Use Google Merge & fix for each Google account, then Refresh. WhatsBackUp never deletes contacts automatically.
+- Contacts → Review compares possible matches. Merge on this PC groups records locally and is reversible. Merge details into a single Google contact requires a shared number or email and confirmation. Use Merge & fix in Google for duplicate cards within one account, then Refresh.
 - Local photo previews stay on the PC. Optional photo import adds existing and new pictures to the Library with normal cloud and AI settings. SMS and other phone files stay outside the Library.
 
 ## Find and reuse files

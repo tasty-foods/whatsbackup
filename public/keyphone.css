@@ -116,6 +116,9 @@ html[data-density="compact"] .kp-line { padding-block:15px; }
 #kp-book :is(.book-line,.book-search,.book-sources) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 #book-settings, #book-list:not(:empty) { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-card); }
 #book-settings { margin-top:12px; padding:0 16px; }
+#book-settings .book-policy { padding:14px 0 6px; max-width:72ch; }
+#book-accounts .book-line + .book-line, #book-settings .book-line + #book-auto-label { border-top:1px solid var(--line); }
+#book-accounts .book-line > div { min-width:0; }
 #book-settings .book-line { padding:10px 0; }
 #book-settings .book-line > div { flex:1 1 190px; }
 #book-settings .book-line + .book-line, #book-accounts:not(:empty) + .book-line, #book-personal + .book-line { border-top:1px solid var(--line); }
@@ -149,6 +152,18 @@ html[data-density="compact"] .kp-line { padding-block:15px; }
 .book-sources .book-flag { color:var(--text); font-weight:600; }
 .book-details { display:flex; flex-wrap:wrap; align-items:center; gap:12px 22px; padding:6px 16px 16px 62px; font-size:13px; }
 .book-details div { flex:1 1 190px; }
+#kp-book .book-delta { color:var(--accent); font-weight:600; }
+#kp-book .book-quick, #book-match .btn, #book-merge { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+#book-match, #book-batch, #book-first-read { margin:12px 0; font-size:13px; }
+#book-first-read { justify-content:space-between; padding-block:10px; border-block:1px solid var(--line); }
+#book-limit { margin-inline-start:auto; color:var(--text-dim); }
+#book-target-label { margin:6px 0; max-width:100%; }
+#book-target { max-width:min(360px, 63cqi); }
+#book-copy > div:first-child { min-width:0; flex:1 1 300px; }
+#book-copy p { font-variant-numeric:tabular-nums; }
+#book-selected p { unicode-bidi:plaintext; }
+#book-selected li, .book-details > div { overflow-wrap:anywhere; }
+#book-list label .book-summary { grid-template-columns:20px minmax(0,1fr) minmax(150px,40%); }
 #book-copy { position:sticky; top:0; z-index:1; padding-block:8px; background:var(--bg); }
 #book-list input { scroll-margin-top:145px; }
 @media (min-width:941px) {
@@ -166,10 +181,13 @@ html[data-density="compact"] .kp-line { padding-block:15px; }
   #book-tabs button { flex:1 0 auto; }
   #book-source { flex:1 1 130px; }
   .book-summary { grid-template-columns:34px minmax(0,1fr) 16px; padding:12px; gap:4px 10px; }
+  #book-list label .book-summary { grid-template-columns:20px minmax(0,1fr); }
   .book-sources { grid-row:2; grid-column:2/-1; justify-content:flex-start; }
   .book-details { padding-inline:12px; }
   #book-copy .kp-actions { width:100%; justify-content:flex-end; }
   #book-copy h3 { font-size:16px; }
+  #book-target-label { flex-wrap:wrap; }
+  #book-target { max-width:100%; }
 }
 @media(max-width:900px) {
   #kp-directory article { grid-template-columns:1fr auto; }

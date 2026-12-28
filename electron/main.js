@@ -1154,6 +1154,19 @@ function requireDashboard(event) {
       !['/', '/index.html'].includes(new NodeURL(event.senderFrame.url).pathname))
     throw new Error('Only the WhatsBackUp dashboard can use this feature.');
 }
+// A preview can identify a destination and existing people. Only the desktop
+// process resolves the Google account and fields, and binds them to the token.
+function validContactReview(action, input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const id = value => typeof value === 'string' && value.length <= 128 && !!value.trim();
+  const only = (...fields) => Object.keys(input).every(key => fields.includes(key));
+  const selected = (min, max) => Array.isArray(input.keys) && input.keys.length >= min && input.keys.length <= max &&
+    new Set(input.keys).size === input.keys.length && Array.from(input.keys).every(id);
+  if (action === 'merge') return only('accountId') && (!Object.hasOwn(input, 'accountId') || id(input.accountId));
+  if (action === 'plan') return only('accountId', 'keys') && id(input.accountId) &&
+    (!Object.hasOwn(input, 'keys') || selected(2, 10));
+  return action === 'apply' && only('token', 'keys') && id(input.token) && selected(1, 50);
+}
 function registerIpc() {
   handle('wb:mcp', (event, action, input) => {
     requireDashboard(event);
@@ -1176,6 +1189,8 @@ function registerIpc() {
     if (!['state','list','sms','plan','apply','primary','connect','cancel','disconnect','merge','auto','setupPersonal'].includes(action) ||
         !trustedSender(event) || (!['state','list','sms','cancel'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting)))
       return { error:'Open Contacts on this PC.' };
+    if (['plan','merge','apply'].includes(action) && !validContactReview(action, input))
+      return { error:'Review the selected contacts and Google account again.' };
     if (action === 'setupPersonal') return shell.openExternal('https://console.cloud.google.com/auth/overview/personal').then(() => ({ opened:true }));
     return contactCenter.request(action, input);
   });
