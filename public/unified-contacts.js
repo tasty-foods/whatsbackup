@@ -10,7 +10,7 @@ function contactComparisons(people) {
     groups.get(id).people.push(person);
   };
   for (const person of people) {
-    if (person.other || !person.conflict) continue;
+    if (person.other || person.officeOnly || !person.conflict) continue;
     for (const number of person.numbers) add(person, 'number', number);
     for (const email of person.emails) add(person, 'email', email);
     if (person.names.length) add(person, 'name', person.name,
@@ -24,6 +24,26 @@ function contactComparisons(people) {
     }
   }
   return matches;
+}
+
+// Collapse only unambiguous groups. People with several competing matches
+// still need their own row so no shared number or mailbox is hidden.
+function reviewRows(rows, comparisons) {
+  const seen = new Set(), separate = new Set(), result = [];
+  for (const person of rows) {
+    const groups = comparisons.get(person);
+    if (groups?.length !== 1) { result.push(person); continue; }
+    const group = groups[0];
+    if (seen.has(group)) continue;
+    if (separate.has(group) || group.people.some(p => p.duplicate || comparisons.get(p).length !== 1)) {
+      separate.add(group);
+      result.push(person);
+      continue;
+    }
+    seen.add(group);
+    result.push({...person, reviewGroup:group});
+  }
+  return result;
 }
 
 // Contact data stays in this panel. Only the desktop bridge can read or
@@ -53,6 +73,7 @@ function createUnifiedContacts(call) {
       phone: 'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2ZM11 18h2',
       whatsapp: 'M4 17a9.5 9.5 0 1 1 3 3L2 22ZM8 10h8m-8 4h5',
       google: 'M8 20v-1a4 4 0 0 1 8 0v1M12 7a3 3 0 1 0 .01 0ZM5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5ZM3 8h3m-3 8h3',
+      controlgrid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
       expand: 'm8 5 7 7-7 7',
       refresh: 'M20 11a8 8 0 1 0-2 6M20 5v6h-6',
       check: 'M12 3 2 20h20ZM12 9v4m0 3v.1',
@@ -73,11 +94,13 @@ function createUnifiedContacts(call) {
   const verified = () => (data.accounts || []).filter(a => a.email && !a.legacy);
   const primary = () => data.accounts?.find(a => a.id === data.primary && a.email && !a.legacy);
   const account = id => data.accounts?.find(a => a.id === id)?.email || 'Google Contacts';
-  const label = id => id === 'phone' ? 'Keyphone' : id === 'whatsapp' ? 'WhatsApp' : account(id);
-  const review = person => person.conflict || person.duplicate || !person.names.length;
+  const label = id => id === 'phone' ? 'Keyphone' : id === 'whatsapp' ? 'WhatsApp' : id === 'controlgrid' ? 'ControlGrid OS' : account(id);
+  const sourceIcon = id => icon(['phone','whatsapp','controlgrid'].includes(id) ? id : 'google');
+  const review = person => !person.officeOnly && (person.conflict || person.duplicate || !person.names.length);
   const count = num => num.toLocaleString() + (num === 1 ? ' contact' : ' contacts');
   const values = item => [...(item.numbers || []), ...(item.emails || [])].join(' · ');
-  const sourcesOf = p => p.accounts.filter(id => p.other || p.cards.some(c => c.accountId === id && !c.other));
+  const sourcesOf = p => p.accounts.filter(id => p.other || p.cards.some(c => c.accountId === id && !c.other))
+    .concat(p.office?.length ? ['controlgrid'] : []);
   const reason = group => ({number:'Shared number', email:'Shared email', name:'Same name'})[group.type];
   const returnToList = button('', () => {
     const {query, scope, pageSize, position} = comparing;
@@ -87,8 +110,8 @@ function createUnifiedContacts(call) {
     limit = pageSize;
     render();
     const previous = list.children[position];
-    if (previous) previous.open = true;
-    previous?.querySelector('summary')?.focus();
+    if (previous?.matches('details')) previous.open = true;
+    previous?.querySelector('summary, [data-compare]')?.focus();
   });
   returnToList.id = 'book-compare-back';
   returnToList.hidden = true;
@@ -99,7 +122,7 @@ function createUnifiedContacts(call) {
     const previous = {query:search.value, scope:source.value, pageSize:limit,
       position:Array.from(list.children).indexOf(row)};
     resetFilter();
-    comparing = {group, ...previous, chosen:new Set(group.people.length === 2 ? group.people.map(p => p.key) : [])};
+    comparing = {group, ...previous, chosen:new Set(group.type !== 'name' && group.people.length === 2 ? group.people.map(p => p.key) : [])};
     render();
     returnToList.focus();
   }
@@ -174,8 +197,45 @@ function createUnifiedContacts(call) {
   }
   function sourceSummary() {
     const main = primary();
-    field('destination').textContent = main ? 'Main account · ' + main.email :
+    field('destination').textContent = main ? 'Main address book · ' + main.email :
       data.accounts?.length ? 'No main account yet. Choose one in Accounts.' : 'Connect Google or read your Keyphone in Accounts.';
+  }
+  function origins(saved) {
+    const strip = field('origins');
+    strip.replaceChildren();
+    const show = (id, name, detail, action) => {
+      const b = button('', action || (() => {
+        mode = 'all';
+        const reset = source.value === id;
+        resetFilter();
+        if (!reset) source.value = id;
+        render();
+      }));
+      if (!action) b.dataset.origin = id;
+      b.title = label(id) + ' · ' + detail;
+      const text = node('span');
+      text.append(node('bdi',name), node('small',detail));
+      if (name.includes('@')) text.firstChild.dataset.email = '';
+      b.append(sourceIcon(id), text);
+      strip.append(b);
+      return b;
+    };
+    for (const a of [...data.accounts].sort((a,b) => Number(b.id === data.primary) - Number(a.id === data.primary))) {
+      if (a.legacy && !a.email && !Array.from(source.options).some(o => o.value === a.id)) continue;
+      show(a.id, account(a.id), (a.id === data.primary ? 'Main · ' : '') + saved(a.id),
+        !a.email || a.legacy || !Array.from(source.options).some(o => o.value === a.id) ? () => showSettings(true) : null);
+    }
+    show('whatsapp','WhatsApp',saved('whatsapp') + ' · Read only');
+    const phone = data.phone;
+    show('phone','Keyphone',phone.contactsAt ? saved('phone') :
+      !phone.paired ? 'Pair in Phone' : phone.phonebook === false ? 'Unavailable' : 'Read phonebook',
+      phone.contactsAt ? null : () => !field('read').disabled ? field('read').click() : showSettings(true));
+    const office = data.office || {};
+    const ready = office.connected && !office.error;
+    const b = show('controlgrid','ControlGrid OS',ready ?
+      count(office.count) + (office.truncated ? ' · Partial' : ' · Team') : office.error ? 'Reconnect' : 'Connect team',
+      ready ? null : connectOffice);
+    if (!ready) b.id = 'book-office-quick';
   }
   function update() {
     const {accounts, people, phone, errors = []} = data;
@@ -187,11 +247,19 @@ function createUnifiedContacts(call) {
       field(tab).textContent = name + ' ' + n.toLocaleString();
       if (!n && mode === tab) mode = 'all';
     };
-    counts('review', people.filter(p => review(p) && !p.other).length, 'Review');
+    counts('review', reviewRows(people.filter(p => review(p) && !p.other), comparisons).length, 'Review');
     counts('suggestions', people.filter(p => p.other).length, 'Suggestions');
     field('title').textContent = count(people.filter(p => !p.other).length);
     sourceSummary();
     field('plan').hidden = !destination;
+    field('fix').hidden = !destination;
+    field('fix').removeAttribute('title');
+    if (destination) {
+      const eligible = window.ContactList?.changes(people.filter(p => !p.officeOnly && !p.linked), destination.id)
+        .ready.filter(window.ContactList.safeFix).length || 0;
+      field('fix').textContent = 'Auto-fix' + (eligible ? ' ' + eligible.toLocaleString() : '');
+      field('fix').title = 'Review missing details before adding them to ' + destination.email;
+    }
     field('setup').hidden = !!data.configured;
     field('auto-label').hidden = !destination && !data.auto;
     field('auto').checked = !!data.auto;
@@ -213,8 +281,9 @@ function createUnifiedContacts(call) {
     target.replaceChildren(...verified().map(a => new Option(a.email + (a === destination ? ' (main)' : ''), a.id)));
     if (destination) target.value = destination.id;
     source.replaceChildren(new Option('All sources', ''));
-    for (const id of ['phone', 'whatsapp']) {
-      if (available.has(id)) source.add(new Option(label(id), id));
+    for (const id of ['phone', 'whatsapp', 'controlgrid']) {
+      if (available.has(id) || id === 'whatsapp' || (id === 'phone' && phone.contactsAt) ||
+          (id === 'controlgrid' && data.office?.connected)) source.add(new Option(label(id), id));
     }
     field('accounts').replaceChildren();
     for (const a of accounts) {
@@ -247,15 +316,44 @@ function createUnifiedContacts(call) {
     }
     if (phone.contactsAt && !errors.some(e => e.accountId === 'phone')) source.add(new Option('Missing on Keyphone', 'missing'));
     if (people.some(p => p.linked)) source.add(new Option('Merged on this PC', 'linked'));
+    const office = data.office || {};
+    field('office-connect').textContent = office.connected ? 'Reconnect' : 'Connect';
+    field('office-disconnect').hidden = !office.connected;
+    field('office').textContent = office.error || (office.connected ?
+      office.email + ' · ' + count(office.count) + ' · Read ' + new Date(office.at).toLocaleString() + '. ' : '') +
+      'Compare team contacts only. No personal contacts are sent to the office.';
+    origins(saved);
     source.hidden = source.options.length <= 2;
     if (!source.hidden && Array.from(source.options).some(o => o.value === previous)) source.value = previous;
     if (!people.length && !destination) showSettings(true);
-    warnings.textContent = [...errors.map(e => label(e.accountId) + ' · ' + e.error),
+    warnings.textContent = [...errors.map(e => label(e.accountId) + ' · ' + e.error),office.error,
+      office.truncated && 'ControlGrid OS returned part of its directory. Open ControlGrid to see all contacts.',
       data.syncError || (data.needsReview && 'Some Keyphone contacts were left out. Check Review or Compare & sync.')].filter(Boolean).join('  ');
     render();
   }
 
+  function groupEntry(group) {
+    const row = node('article', '', 'book-entry book-group');
+    const top = node('div','','book-line');
+    const title = group.type === 'name' ? group.value : group.people.slice(0,2).map(p => p.name).join(' / ');
+    top.append(node('strong', title), node('span', reason(group) + ' · ' + group.people.length, 'book-flag'));
+    const open = button('Compare', () => compare(group,row));
+    open.dataset.compare = group.type;
+    open.setAttribute('aria-label','Compare ' + title);
+    top.append(open);
+    row.append(top);
+    for (const p of group.people.slice(0,3)) {
+      const line = node('div','','book-group-line');
+      const origins = node('span',sourcesOf(p).map(label).join(' · '));
+      origins.prepend(sourceIcon(sourcesOf(p)[0]));
+      line.append(origins, node('bdi', (group.type === 'name' ? '' : p.name + ' · ') + (values(p) || 'No phone or email')));
+      row.append(line);
+    }
+    if (group.people.length > 3) row.append(node('p','+' + (group.people.length - 3) + ' more'));
+    return row;
+  }
   function entry(p) {
+    if (p.reviewGroup) return groupEntry(p.reviewGroup);
     // Collapsed rows show the combined result. Opening a row shows each
     // source separately, especially when an identifier belongs to two names.
     const picking = plan || comparing;
@@ -287,10 +385,12 @@ function createUnifiedContacts(call) {
     if (plan) person.append(node('p', p.extra ? 'Add ' + values(p.extra) : 'New contact', 'book-delta'));
     if (p.linked) sources.append(node('span', 'Merged on this PC', 'book-delta'));
     for (const id of sourcesOf(p)) {
-      const badge = node('span', label(id));
-      badge.prepend(icon(id === 'phone' || id === 'whatsapp' ? id : 'google'));
+      const badge = node('span', label(id) + (id === data.primary ? ' · Main' : ''), id === data.primary ? 'book-delta' : '');
+      badge.prepend(sourceIcon(id));
       sources.append(badge);
     }
+    if (p.officeOnly) sources.append(node('span',p.ambiguous ? 'Shared details · Check in office' : 'Team · Read only'));
+    else if (p.office?.length) sources.append(node('span','Compare team details'));
     const groups = comparisons.get(p) || [];
     if (!comparing && review(p)) {
       const shared = comparing?.group || groups.find(g => g.type !== 'name') || groups[0];
@@ -306,14 +406,24 @@ function createUnifiedContacts(call) {
     if (plan) return row;
     summary.append(icon('expand'));
     const details = node('div', '', 'book-details');
-    for (const card of p.cards) {
-      const sourceLine = node('div');
-      sourceLine.append(node('strong', label(card.accountId) + (card.other ? ' · Suggestion' : card.accountId === data.primary ? ' · Main' : '') +
-        (card.copies > 1 ? ' · ' + card.copies + ' copies' : '')),
-      node('p', [card.name, values(card)].filter(Boolean).join(' · ')));
+    for (const card of [...p.cards, ...(p.office || [])]) {
+      const sourceLine = node('div','','book-original');
+      const office = card.accountId === 'controlgrid';
+      const heading = node('strong', label(card.accountId) + (card.other ? ' · Suggestion' : card.accountId === data.primary ? ' · Main' :
+        office ? ' · Team' : '') + (card.copies > 1 ? ' · ' + card.copies + ' copies' : ''));
+      heading.prepend(sourceIcon(card.accountId));
+      sourceLine.append(heading, node('bdi', card.name || 'No saved name'), node('p',values(card) || 'No phone or email'));
+      if (office) {
+        const shared = p.officeOnly ? [] : [
+          ...card.numbers.filter(n => p.numbers.includes(n)), ...card.emails.filter(e => p.emails.includes(e))];
+        if (shared.length) sourceLine.append(node('p','Matches on ' + shared.join(' · ')));
+        sourceLine.append(button('Open in ControlGrid OS', () =>
+          run('Opening ControlGrid OS…',async () => { await api('officeOpen',{id:card.id}); },false)));
+      }
       details.append(sourceLine);
     }
     const phone = data.phone;
+    if (p.officeOnly) { row.append(details); return row; }
     if (p.linked) {
       details.append(button('Separate on this PC', () => singlePreview('local-unlink', p.linkKeys)));
     } else if (groups.length) {
@@ -387,16 +497,23 @@ function createUnifiedContacts(call) {
   function render() {
     const q = search.value.toLocaleLowerCase().trim(), digits = q.replace(/\D/g, '');
     const scope = source.value;
-    const rows = (plan?.ready || comparing?.group.people || data.people || []).filter(p => {
+    let rows = (plan?.ready || comparing?.group.people || data.people || []).filter(p => {
       if (!plan && (p.other !== (mode === 'suggestions') || (mode === 'review' && !review(p)))) return false;
-      if (scope === 'missing' ? !missingNumbers(p).length :
+      if (scope === 'missing' ? p.officeOnly || !missingNumbers(p).length :
           scope === 'linked' ? !p.linked :
-          scope.startsWith('missing:') ? p.other || p.cards.some(c => c.accountId === scope.slice(8) && !c.other) :
+          scope === 'controlgrid' ? !p.officeOnly && !p.office?.length :
+          scope.startsWith('missing:') ? p.other || p.officeOnly || p.cards.some(c => c.accountId === scope.slice(8) && !c.other) :
           scope && !p.cards.some(c => c.accountId === scope && (p.other || !c.other))) return false;
       const numberMatch = n => typeof n === 'string' && n.replace(/\D/g, '').includes(digits);
       return !q || [...p.names, ...p.emails].some(v => v.toLocaleLowerCase().includes(q)) ||
+        p.office?.some(c => [c.name,...c.emails].some(v => v.toLocaleLowerCase().includes(q)) ||
+          (digits && c.numbers.some(numberMatch))) ||
         (digits && /^[\d+().\s-]+$/.test(q) && (p.numbers.some(numberMatch) || p.cards.some(c => c.numbers?.some(numberMatch))));
     });
+    if (!plan && !comparing && mode === 'review' && !scope && !q) rows = reviewRows(rows,comparisons);
+    field('origins').hidden = !!plan || !!comparing;
+    for (const b of field('origins').querySelectorAll('[data-origin]'))
+      b.setAttribute('aria-pressed',String(b.dataset.origin === scope));
     for (const id of ['all','review','suggestions']) {
       field(id).classList.toggle('active', mode === id);
       field(id).setAttribute('aria-pressed', String(mode === id));
@@ -416,7 +533,7 @@ function createUnifiedContacts(call) {
       const {type, value, people} = comparing.group;
       help.replaceChildren(count(people.length) + (type === 'name' ? ' named ' : ' share '), node('bdi', value),
         type === 'name' ? '. Different people can have the same name. Only group them if you’re sure.' : '. Select up to 10 cards for the same person.');
-    } else help.textContent = mode === 'review' ? 'Open a match to compare it. For duplicates within one Google account, use Merge & fix.' :
+    } else help.textContent = mode === 'review' ? 'Compare the original cards before merging. A shared name alone needs your decision.' :
       'Gmail’s Other contacts stay separate. Save a suggestion in Google Contacts to include it here.';
     field('count').textContent = rows.length ? (q || scope ? count(rows.length) : '') :
       q || scope ? 'No matches. ' :
@@ -426,7 +543,7 @@ function createUnifiedContacts(call) {
       search.oninput();
       search.focus();
     }));
-    const rank = p => mode === 'review' && !comparing ? (p.duplicate ? 0 : comparisons.has(p) ? 1 : 2) : 0;
+    const rank = p => mode === 'review' && !comparing ? (p.duplicate ? 0 : p.reviewGroup || comparisons.has(p) ? 1 : 2) : 0;
     rows.sort((a,b) => rank(a) - rank(b) || Number(!a.names.length) - Number(!b.names.length));
     visible = rows.slice(0, limit);
     field('batch').hidden = !plan || !plan.ready.length;
@@ -463,6 +580,47 @@ function createUnifiedContacts(call) {
     return 'Check that Google shows ' + account(accountId) + ' before merging. Refresh here when done.';
   }, false);
   field('merge').onclick = () => googleMerge(data.primary);
+  function connectOffice() {
+    return run('Sign in to ControlGrid OS to compare team contacts.', async () => {
+      field('stop').hidden = false;
+      showSettings(true);
+      const result = await api('officeConnect');
+      return result.cancelled ? 'Sign-in cancelled.' : 'ControlGrid OS connected. Team contacts are read only.';
+    });
+  }
+  field('office-connect').onclick = connectOffice;
+  field('office-disconnect').onclick = () => change('officeDisconnect',{},'ControlGrid OS disconnected on this PC.');
+  const log = field('log'), logQuery = field('log-query');
+  const clearLog = () => {
+    logQuery.value = '';
+    logQuery.oninput = null;
+    field('log-note').textContent = '';
+    field('log-rows').replaceChildren();
+  };
+  field('log-close').onclick = () => log.close();
+  log.onclose = clearLog;
+  log.addEventListener('keydown',event => event.stopPropagation());
+  field('history').onclick = () => run('Reading local history…',async () => {
+    const ticket = generation;
+    const result = await api('history');
+    if (ticket !== generation) return;
+    logQuery.oninput = () => {
+      const q = logQuery.value.toLocaleLowerCase().trim();
+      const rows = result.rows.filter(r => [r.name,r.action,r.method,r.from,r.to,values(r),new Date(r.at).toLocaleString()]
+        .join(' ').toLocaleLowerCase().includes(q));
+      field('log-note').textContent = result.incomplete ? 'Some activity could not be saved or opened on this PC.' :
+        rows.length ? '' : q ? 'No matching changes.' : 'No contact changes recorded yet.';
+      field('log-rows').replaceChildren(...rows.map(r => {
+        const item = node('article');
+        item.append(node('strong',r.name),node('time',new Date(r.at).toLocaleString()),
+          node('p',r.action + ' · ' + r.method), node('p',r.from + ' → ' + r.to));
+        if (values(r)) item.append(node('bdi',values(r)));
+        return item;
+      }));
+    };
+    logQuery.oninput();
+    log.showModal();
+  },false);
   field('stop').onclick = () => api('cancel').catch(() => {});
   function connect(input) {
     return run('Choose a Google account in your browser.', async () => {
@@ -497,6 +655,7 @@ function createUnifiedContacts(call) {
   }
   function clearPlan() {
     plan = null;
+    field('target-label').hidden = false;
     selected.clear();
     clearApproval();
     field('copy-title').textContent = field('copy-help').textContent = '';
@@ -523,6 +682,27 @@ function createUnifiedContacts(call) {
     field('copy-title').focus();
   }, false);
   field('plan').onclick = () => compareTo(source.value.startsWith('missing:') ? source.value.slice(8) : data.primary);
+  field('fix').onclick = () => run('Checking matches against the main address book…', async () => {
+    const ticket = generation;
+    const preview = await api('fixes');
+    if (ticket !== generation) return;
+    if (preview.accountId !== data.primary || preview.email !== primary()?.email) throw Error('Main account changed. Refresh and try again.');
+    clearPlan();
+    if (!preview.ready.length) {
+      render();
+      return 'No safe additions to the main account. Use Review for uncertain matches or Compare & sync for new contacts.';
+    }
+    mode = 'all';
+    plan = {...preview, fixes:true};
+    showSettings(false);
+    for (const p of plan.ready.slice(0,50)) selected.add(p.key);
+    field('target-label').hidden = true;
+    field('copy-title').textContent = 'Auto-fix · ' + preview.email;
+    field('copy-help').textContent = count(plan.ready.length) + (plan.ready.length === 1 ? ' matches' : ' match') +
+      ' by name and phone or email. Only missing details will be added. Uncheck anything you want to skip.';
+    render();
+    field('copy-title').focus();
+  },false);
   target.onchange = () => compareTo(target.value);
   field('select').onclick = () => {
     for (const p of visible) if (selected.size < 50) selected.add(p.key);
@@ -600,6 +780,8 @@ function createUnifiedContacts(call) {
     generation++;
     if (!field('stop').hidden) field('stop').click();
     if (confirm.open) confirm.close();
+    if (log.open) log.close();
+    clearLog();
     data = {};
     comparisons.clear();
     returnToList.hidden = true;
@@ -612,7 +794,12 @@ function createUnifiedContacts(call) {
     field('personal').open = false;
     field('other').checked = field('personal-other').checked = field('auto').checked = false;
     delete field('auto').dataset.account;
-    field('stop').hidden = field('plan').hidden = true;
+    field('stop').hidden = field('plan').hidden = field('fix').hidden = true;
+    field('fix').removeAttribute('title');
+    field('fix').textContent = 'Auto-fix';
+    field('origins').replaceChildren();
+    field('office').textContent = '';
+    field('office-disconnect').hidden = true;
     field('copy').hidden = true;
     field('heading').hidden = false;
     source.replaceChildren();

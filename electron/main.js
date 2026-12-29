@@ -43,9 +43,13 @@ const books = require(path.join(__dirname, 'contact-books.js')).createBooks({
   home:HOME, settings, safeStorage, shell, legacy:phoneContacts, fetchImpl:desktopFetch,
   pickClient:() => require(path.join(__dirname, 'personal-client.js')).pickClient(dialog, win),
 });
-const automatic = require(path.join(__dirname, 'phone-auto-copy.js')).createAutoCopy({ home:HOME, safeStorage, keyphone, books });
+const contactHistory = require(path.join(__dirname, 'contact-history.js')).createHistory({home:HOME, safeStorage});
+const office = require(path.join(__dirname, 'controlgrid-contacts.js')).createOffice({
+  home:HOME, safeStorage, session, BrowserWindow, parent:() => win,
+});
+const automatic = require(path.join(__dirname, 'phone-auto-copy.js')).createAutoCopy({ home:HOME, safeStorage, keyphone, books, history:contactHistory });
 const contactCenter = require(path.join(__dirname, 'contact-center.js')).createCenter({
-  home:HOME, safeStorage, shell, legacy:phoneContacts, keyphone, post, books, automatic,
+  home:HOME, safeStorage, shell, legacy:phoneContacts, keyphone, post, books, automatic, office, history:contactHistory,
 });
 const pcloudLinks = require(path.join(__dirname, 'pcloud-links.js')).createLinks({ home: HOME, safeStorage, shell, settings, get, fetchImpl: desktopFetch });
 const spacePass = require(path.join(__dirname, 'space-pass.js')).createPass({
@@ -1176,6 +1180,11 @@ function registerIpc() {
     requireDashboard(event);
     if (['sendContact','syncContacts'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting))
       return { error: 'Open Phone to manage contacts.' };
+    if (action === 'sendContact') return keyphone.request(action, input).then(result => {
+      if (result?.offered) contactHistory.record({name:input.name,action:'Card offered',from:'Contacts',
+        to:'Keyphone',method:'Bluetooth',numbers:[input.number]});
+      return result;
+    });
     return keyphone.request(action, input);
   });
   handle('wb:phoneContacts', (event, action, input) => {
@@ -1186,11 +1195,15 @@ function registerIpc() {
   });
   handle('wb:contactBooks', (event, action, input) => {
     requireDashboard(event);
-    if (!['state','list','sms','plan','apply','primary','connect','cancel','disconnect','merge','auto','setupPersonal'].includes(action) ||
+    if (!['state','list','sms','plan','apply','primary','connect','cancel','disconnect','merge','auto','setupPersonal',
+        'officeConnect','officeDisconnect','officeOpen','history','fixes'].includes(action) ||
         !trustedSender(event) || (!['state','list','sms','cancel'].includes(action) && (!win.isVisible() || !win.isFocused() || quitting)))
       return { error:'Open Contacts on this PC.' };
     if (['plan','merge','apply'].includes(action) && !validContactReview(action, input))
       return { error:'Review the selected contacts and Google account again.' };
+    if (['officeConnect','officeDisconnect','history','fixes'].includes(action) &&
+        (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length))
+      return {error:'Open Contacts and try again.'};
     if (action === 'setupPersonal') return shell.openExternal('https://console.cloud.google.com/auth/overview/personal').then(() => ({ opened:true }));
     return contactCenter.request(action, input);
   });

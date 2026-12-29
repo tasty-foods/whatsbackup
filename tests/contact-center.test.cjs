@@ -42,12 +42,61 @@ function fixture(t) {
     automatic:{state:()=>({auto:x.automatic,autoAccount:x.automatic?'work':''}),
       set:async (id,on)=>{x.automatic=on;},run:async id=>{x.ran=id;}},
   };
-  x.open=()=>createCenter(opts).request;
+  x.open=(extra={})=>createCenter({...opts,...extra}).request;
   x.call=x.open();
   x.choose=async()=>assert.equal((await x.call('primary',{accountId:'work'})).primary,'work');
   x.plan=()=>x.call('plan',{accountId:'work'});
   return x;
 }
+
+test('Auto-fix adds only reviewed missing fields to existing main contacts and records the real destination',async t=>{
+  const x = fixture(t);
+  await x.choose();
+  const target = {id:'alex',accountId:'work',name:'Alex',numbers:['+12025550104'],emails:[]};
+  x.cards.push(target,
+    {id:'same',accountId:'me',name:'Billy',numbers:[],emails:['different@example.org']},
+    {id:'one',accountId:'me',name:'First',numbers:['+12025550166'],emails:['shared@example.org']},
+    {id:'two',accountId:'work',name:'Second',numbers:['+12025550166'],emails:[]});
+  const events = [];
+  const request = x.open({history:{record:r=>events.push(r),list:()=>({rows:events})}});
+  const preview = await request('fixes');
+  assert.equal(preview.email,'desk@example.org');
+  assert.deepEqual(preview.ready.map(p=>p.name),['Alex']);
+  assert.deepEqual(x.written,[]);
+  const keys = [preview.ready[0].key];
+  assert.deepEqual(await request('apply',{token:preview.token,keys}),{added:0,updated:1,skipped:0});
+  assert.deepEqual(x.written,[{accountId:'work',expected:target,numbers:[],emails:['alex@example.org']}]);
+  assert.equal(events[0].to,'desk@example.org');
+  assert.equal(events[0].from,'home@example.org');
+  assert.match(events[0].method,/Auto-fix/);
+  assert.deepEqual(events[0].emails,['alex@example.org']);
+  assert.ok((await request('apply',{token:preview.token,keys})).error);
+  const next = await request('fixes');
+  x.cards[0].emails = ['changed@example.org'];
+  assert.deepEqual(await request('apply',{token:next.token,keys}),{added:0,skipped:1});
+  assert.equal(events.length,1);
+});
+
+test('ControlGrid team comparison never supplies SMS or Google data and office outages are isolated',async t=>{
+  const x=fixture(t); await x.choose();
+  const office = {read:async()=>({ connected:true, cards:[
+    {accountId:'controlgrid',id:'1',name:'Office Alex',numbers:['+12025550104'],emails:['private@example.org']},
+    {accountId:'controlgrid',id:'2',name:'Office only',numbers:['+12025550191'],emails:[]},
+  ] })};
+  const request = x.open({office});
+  const list = await request('list');
+  assert.equal(list.office.count,2);
+  assert.equal(list.people.filter(p=>p.officeOnly).length,1);
+  assert.equal(list.people.find(p=>p.name==='Alex').office[0].name,'Office Alex');
+  assert.doesNotMatch(JSON.stringify(await request('sms')),/Office Alex|Office only|private@example/);
+  const plan = await request('plan',{accountId:'work'});
+  assert.doesNotMatch(JSON.stringify(plan),/Office Alex|Office only|private@example/);
+  assert.ok((await request('officeOpen',{id:'arbitrary'})).error);
+  assert.equal(x.opened.length,0);
+  office.read=async()=>({connected:true,error:'offline'});
+  assert.equal((await request('list')).people.length,4);
+  assert.equal((await request('plan',{accountId:'work'})).ready.length,2);
+});
 
 test('multiple saved sources join locally without copying suggestions or arbitrary WhatsApp senders',async t=>{
   const x=fixture(t);
@@ -209,6 +258,12 @@ test('Google desktop client import ignores embedded URLs and rejects web clients
 
 if (process.env.WB_TEST_CITATION_CHROME) test('Contacts previews each Google destination, applies one update and undoes a local merge',async t=>{
   const x=fixture(t); await x.choose();
+  const records = [];
+  x.call=x.open({history:{record:r=>records.unshift({...r,at:1700000000000}),list:()=>({rows:records})},
+    office:{ read:async()=>({connected:true,at:1700000000000,email:'desk@example.org',cards:[
+      {accountId:'controlgrid',id:'office1',name:'Team Alex',numbers:['+12025550104'],emails:['team@example.org']},
+      {accountId:'controlgrid',id:'office2',name:'Team supplier',numbers:['+12025550999'],emails:[]},
+    ]}) }});
   x.cards.push({id:'alex-work',accountId:'work',name:'Alex',numbers:['+12025550104'],emails:[]},
     {id:'ben',accountId:'work',name:'Ben Park',numbers:['+12025550182'],emails:[]},
     {id:'benny',accountId:'me',name:'Benny',numbers:['+12025550182'],emails:['ben@example.org']});
@@ -238,6 +293,21 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Contacts previews each Google des
     if(process.env.WB_CONVO_SCREENSHOTS)await page.screenshot({path:path.join(process.env.WB_CONVO_SCREENSHOTS,name+'.png')});
   };
   assert.match(await text('#book-destination'),/desk@example.org/);
+  await page.setViewport({width:1236,height:810});
+  await click('#book-origins [data-origin=controlgrid]');
+  assert.equal(await page.$$eval('#book-list > *',rows=>rows.length),2);
+  await click('#book-list summary');
+  assert.match(await text('#book-list'),/Team Alex/);
+  await snap('controlgrid-compare');
+  await click('#book-origins [data-origin=controlgrid]');
+  await click('#book-fix'); await idle();
+  assert.equal(await page.$$eval('#book-list input:checked',rows=>rows.length),1);
+  assert.match(await text('#book-copy-title'),/Auto-fix.*desk@example.org/);
+  assert.doesNotMatch(await text('#book-list'),/team@example.org|Team supplier/);
+  await snap('auto-fix');
+  await click('#book-check'); await click('#book-cancel');
+  assert.equal(x.written.length,0);
+  await click('#book-back');
   await click('#book-plan'); await idle();
   assert.match(await text('#book-list'),/Add alex@example.org/);
   await click('#book-select');
@@ -254,7 +324,11 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Contacts previews each Google des
   assert.equal(x.written.length,1);
   assert.deepEqual(x.written[0].emails,['alex@example.org']);
   assert.match(await text('#book-status'),/1 contact updated/);
-  await click('#book-review'); await click('#book-list summary'); await click('[data-compare=number]');
+  await click('#book-history'); await idle();
+  assert.match(await text('#book-log-rows'),/Alex.*home@example.org.*desk@example.org.*alex@example.org/s);
+  await snap('contact-history');
+  await click('#book-log-close');
+  await click('#book-review'); await click('.book-group [data-compare=number]');
   assert.match(await text('#book-match'),/Merge details into desk@example.org/);
   await click('#book-match .btn:not(.primary)'); await idle();
   assert.match(await text('#book-confirm'),/Ben Park.*Add.*ben@example.org/s);

@@ -1,5 +1,9 @@
 # WhatsBackUp
 
+**Version 2.22.0** · In **Contacts**, use the source filters to compare original cards. Your main Google account supplies preferred names and is the default destination. **Auto-fix** selects up to 50 existing cards at a time for review. The name and at least one phone number or email must agree. Saving only appends missing details. Choose **Compare & sync** for new cards or another destination.
+
+Choose **ControlGrid OS → Connect team** and sign in to compare office contacts. The team directory is read only in WhatsBackUp and never supplies fields to automatic copies, SMS or Google updates. An exact number or email can show a possible office match. Review it in the original record. **Contacts → History** shows up to 500 local changes and contact offers starting with this release.
+
 **Version 2.21.0** · Choose **Share** on a Search result, in the Library or in a file preview. For several originals, select them and choose **Share** above the results. Choose **Keyphone via Bluetooth**, check the phone and file names, then choose **Send**. Accept on your phone if prompted. The phone must support Bluetooth file reception and the selected file type. Each file is sent separately and a failed or stopped transfer ends the batch.
 
 **Windows Share** opens the Windows picker. **WhatsApp Web** and **Email** copy the originals and open the destination for you to choose a recipient and paste with **Ctrl+V**. Use **Copy for attachment** for another chat or email app. For pCloud copies, review access and expiry before creating a link.

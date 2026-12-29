@@ -280,6 +280,15 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Unified contacts preserve sources
         },
         contactBooks:async (action,input) => {
           if (action === 'list' || action === 'state') return state;
+          if (action === 'officeConnect' || action === 'officeDisconnect') {
+            window.officeCalls=(window.officeCalls || []).concat(action);
+            state.office=action === 'officeConnect' ?
+              {connected:true, email:'desk@example.test',at:1700000000000,count:1} : {connected:false};
+            const match=people.find(p=>p.numbers.includes('+32470000001'));
+            if (state.office.connected) match.office=[{accountId:'controlgrid',name:'Team card',emails:['team@example.test'],numbers:['+32470000001']}];
+            else delete match.office;
+            return state.office;
+          }
           if (action === 'primary') { state.primary = input.accountId; return state; }
           if (action === 'auto' && input.accountId === 'office') {
             state.auto = input.enabled;
@@ -336,6 +345,26 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Unified contacts preserve sources
     await click('#book-list summary');
     await fits();
     await snap('desktop');
+    assert.ok((await page.evaluate(() => window.desktop.contactBooks('officeConnect'))).error);
+    await click('#book-office-quick');
+    await page.waitForSelector('#book-office-disconnect:not([hidden])');
+    await click('#book-manage');
+    await click('#book-origins [data-origin=controlgrid]');
+    assert.equal(await size(),1);
+    await click('#book-list summary');
+    assert.match(await page.$eval('#book-list', e=>e.textContent), /Team card/);
+    assert.match(await page.$eval('#book-list', e=>e.textContent), /Matches on \+32470000001/);
+    await snap('team');
+    await click('#book-manage');
+    await click('#book-office-disconnect');
+    await page.waitForSelector('#book-office-quick');
+    assert.doesNotMatch(await page.$eval('#kp-book', e=>e.innerHTML), /Team card|team@example\.test/);
+    assert.deepEqual(await page.evaluate(()=>window.officeCalls),['officeConnect','officeDisconnect']);
+    await click('#book-manage');
+    await click('#book-review');
+    await snap('desktop-review');
+    await click('#book-all');
+    await click('#book-list summary');
     await page.setViewport({width:390,height:844});
     await fits();
     await snap('mobile');
@@ -355,16 +384,17 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Unified contacts preserve sources
     assert.equal(await size(),2);
     assert.equal(await page.$('#book-list img, #book-list button'),null);
     await click('#book-review');
-    assert.equal(await size(),3);
+    assert.equal(await size(),2);
     assert.equal(await page.$('#book-list button:not([data-compare])'),null);
-    await click('#book-list summary');
-    await click('#book-list details[open] [data-compare="number"]');
+    assert.equal(await page.$$eval('.book-group-line', lines => lines.length),2);
+    await snap('review');
+    await click('#book-list .book-group [data-compare="number"]');
     assert.equal(await size(),2);
     assert.deepEqual(await page.$$eval('#book-list summary bdi',all=>all.map(e=>e.textContent).sort()),['Cara','Dan']);
     await fits();
     await snap('compare');
     await click('#book-compare-back');
-    assert.equal(await size(),3);
+    assert.equal(await size(),2);
     await click('#book-all');
     await page.type('#book-find','BO@example');
     assert.equal(await size(),1);

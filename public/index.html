@@ -107,9 +107,12 @@
             <div class="kp-actions">
               <button class="btn" id="book-refresh">Refresh</button>
               <button class="btn" id="book-manage" aria-expanded="false" aria-controls="book-settings">Accounts</button>
-              <button class="btn primary" id="book-plan" hidden>Compare &amp; sync</button>
+              <button class="btn" id="book-history" aria-haspopup="dialog">History</button>
+              <button class="btn" id="book-plan" hidden>Compare &amp; sync</button>
+              <button class="btn primary" id="book-fix" hidden>Auto-fix</button>
             </div>
           </div>
+          <div id="book-origins" aria-label="Contact sources" role="group"></div>
           <section id="book-settings" aria-label="Contact sources" hidden>
             <p class="book-policy">Your main Google account supplies preferred names and receives new Keyphone contacts if automatic copying is on. Each account keeps its own originals.</p>
             <div id="book-accounts"></div>
@@ -134,6 +137,11 @@
               <button class="btn small" id="book-read">Read phonebook</button>
             </div>
             <div class="book-line"><div><strong>WhatsApp</strong><p id="book-whatsapp"></p></div></div>
+            <div class="book-line">
+              <div><strong>ControlGrid OS</strong><p id="book-office"></p></div>
+              <button class="btn small" id="book-office-connect">Connect</button>
+              <button class="btn small" id="book-office-disconnect" hidden>Disconnect</button>
+            </div>
             <label id="book-auto-label" hidden><input type="checkbox" id="book-auto"><span></span></label>
             <p id="book-auto-help" hidden>Turn off automatic copies before changing or disconnecting the main account.</p>
           </section>
@@ -176,6 +184,13 @@
           <p id="book-count" role="status"></p>
           <div id="book-list"></div>
           <button class="btn" id="book-more" hidden>Show more</button>
+          <dialog id="book-log" aria-labelledby="book-log-title" class="wb-action-dialog">
+            <header><h2 id="book-log-title">Contact history</h2><button class="btn small" id="book-log-close" autofocus>Close</button></header>
+            <p>Last 500 changes and Bluetooth offers made through WhatsBackUp on this PC, starting with this update.</p>
+            <input id="book-log-query" type="search" class="txt" placeholder="Name, number, account or method" aria-label="Search contact history">
+            <p id="book-log-note" role="status"></p>
+            <div id="book-log-rows"></div>
+          </dialog>
           <dialog id="book-confirm" aria-labelledby="book-confirm-title">
             <h3 id="book-confirm-title"></h3>
             <p id="book-confirm-note"></p>
@@ -836,6 +851,18 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.22.0</p>
+      <div><h2>See where each contact came from</h2>
+        <ul>
+          <li>Pick an address book at the top of <b>Contacts</b> to filter the list. In <b>Review</b>, compare related cards together.</li>
+          <li><b>Auto-fix</b> proposes missing numbers and emails for your main account. Check the additions before saving.</li>
+          <li>Connect <b>ControlGrid OS</b> to compare team contacts. Open <b>History</b> to check your recent changes and transfers.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.21.0</p>
       <div><h2>Share a file straight from Search</h2>
         <ul>
@@ -845,8 +872,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.20.0</p>
       <div><h2>Compare contacts across accounts</h2>

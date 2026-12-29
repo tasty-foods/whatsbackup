@@ -39,6 +39,9 @@ if (typeof window !== 'undefined') {
       fileIntent = { action: file.dataset.shareVia, ids: file.dataset.ids, at: performance.now() };
     spaceIntent = null;
     contactIntent = null;
+    const office = event.target?.closest?.('#book-office-connect, #book-office-disconnect, #book-office-quick');
+    if (event.isTrusted && !event.defaultPrevented && !document.hidden && office?.getClientRects().length && !office.disabled)
+      contactIntent = { action:office.id === 'book-office-disconnect' ? 'officeDisconnect' : 'officeConnect', at:performance.now() };
     const save = event.target?.closest?.('#contact-approve:not(:disabled)');
     if (event.isTrusted && !event.defaultPrevented && !document.hidden &&
         save?.getClientRects().length && save.closest('dialog#book-confirm[open]'))
@@ -63,6 +66,12 @@ contextBridge.exposeInMainWorld('desktop', {
   keyphone: (action, input = {}) => ipcRenderer.invoke('wb:keyphone', action, input),
   phoneContacts: (action, input = {}) => ipcRenderer.invoke('wb:phoneContacts', action, input),
   contactBooks: (action, input = {}) => {
+    if (action === 'officeConnect' || action === 'officeDisconnect') {
+      const click = contactIntent;
+      contactIntent = null;
+      if (!click || click.action !== action || document.hidden || performance.now() - click.at > 1000)
+        return Promise.resolve({error:'Use the ControlGrid OS button in Contacts.'});
+    }
     if (action === 'apply' || (action === 'auto' && input.enabled)) {
       const click = contactIntent;
       contactIntent = null;

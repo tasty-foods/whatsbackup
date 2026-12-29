@@ -30,7 +30,7 @@ function verifyAccount(result, id) {
   return email;
 }
 
-function createAutoCopy({ home, safeStorage, keyphone, books }) {
+function createAutoCopy({ home, safeStorage, keyphone, books, history }) {
   const file = path.join(home, 'phone-auto-copy.bin');
   let busy = false, syncError = '';
 
@@ -166,6 +166,8 @@ function createAutoCopy({ home, safeStorage, keyphone, books }) {
       if (reply?.error || !(reply?.added || reply?.existing)) {
         throw new CopyError('Check the new contact in Google Contacts. Automatic copying paused for this pass.');
       }
+      if (reply.added) history?.record({...allowed.get(key), action:'Contact added', from:'Keyphone',
+        to:saved.email, method:'Automatic copy'});
       review.delete(key);
     }
     save();

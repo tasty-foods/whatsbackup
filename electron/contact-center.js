@@ -7,10 +7,11 @@ const threads = require('../public/phone-threads');
 const contacts = require('../public/contact-list');
 const { setAside } = require('./contact-books');
 const { createLinks } = require('./contact-links');
+const { compareOffice } = require('./controlgrid-contacts');
 
 // Keep account identities and copy previews inside the desktop app. A renderer
 // can select existing preview rows, never submit arbitrary values for upload.
-function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books, automatic, now = Date.now }) {
+function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books, automatic, office, history, now = Date.now }) {
   const preference = path.join(home, 'contact-primary.bin');
   const links = createLinks({home, safeStorage});
   const fail = display => Object.assign(new Error(display), { display });
@@ -75,6 +76,9 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
   }
   const signature = p => JSON.stringify([p.operation, p.name, p.numbers, p.emails, p.cards, p.extra, p.expected]);
   const verified = (list, id) => list.accounts.find(a => a.id === id && a.email && !a.legacy);
+  const sourceNames = (cards, accounts) => [...new Set(cards.filter(c => !c.other).map(c =>
+    c.accountId === 'phone' ? 'Keyphone' : c.accountId === 'whatsapp' ? 'WhatsApp' :
+      accounts.find(a => a.id === c.accountId)?.email || 'Google Contacts'))].join(' · ');
   const localAction = id => id === 'local-link' || id === 'local-unlink';
   async function candidates(accountId, keys) {
     const list = await scan(true);
@@ -86,7 +90,7 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     const destination = verified(list, accountId);
     if (!primary || !destination) throw fail('Choose a verified main Google account first.');
     if (list.errors.length) throw fail('Refresh all sources before reviewing contacts for Google.');
-    const identity = { primary, accountId, email:destination.email };
+    const identity = { primary, accountId, email:destination.email, sources:list.accounts };
     if (keys !== undefined) {
       const row = contacts.mergeDetails(people, accountId, keys);
       if (!row) throw fail('No safe additions to one Google contact. Check the shared number or email and the destination.');
@@ -94,11 +98,16 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     }
     return { ...identity, ...contacts.changes(people, accountId) };
   }
-  async function plan({accountId, keys}) {
+  async function plan({accountId, keys}, fixes = false) {
     pending = null;
+    if (fixes) accountId = (await state()).primary;
     const preview = await candidates(accountId, keys);
+    if (fixes) {
+      if (preview.primary !== accountId) throw fail('Main account changed. Check Accounts.');
+      preview.ready = preview.ready.filter(contacts.safeFix);
+    }
     const token = randomUUID();
-    pending = { token, accountId, keys:keys?.slice(), email:preview.email, primary:preview.primary,
+    pending = { token, accountId, fixes, keys:keys?.slice(), email:preview.email, primary:preview.primary,
       until:now() + 5 * 60000, rows:new Map(preview.ready.map(p => [p.key, signature(p)])) };
     return { ...preview, token };
   }
@@ -109,13 +118,15 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
         keys.length > 50 || new Set(keys).size !== keys.length || keys.some(k => !batch.rows.has(k)))
       throw fail('Review the selected contacts again before saving.');
     if (localAction(batch.accountId)) {
-      const { people, primary } = await scan(false);
+      const { people, primary, accounts } = await scan(false);
       const unlink = batch.accountId === 'local-unlink';
       const row = links.preview(people, primary, batch.keys, unlink);
       if (primary !== batch.primary || row.key !== keys[0] ||
           signature({ ...row, operation:batch.accountId }) !== batch.rows.get(row.key))
         throw fail('These contacts changed. Compare them again.');
       links.apply(people, primary, batch.keys, unlink);
+      history?.record({name:row.names.join(' · '),action:unlink ? 'Separated' : 'Merged',from:sourceNames(row.cards,accounts),
+        to:'This PC',method:'Manual review'});
       return unlink ? { unlinked:true } : { linked:true };
     }
     const current = await candidates(batch.accountId, batch.keys);
@@ -124,18 +135,27 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     let added = 0, updated = 0, error = '';
     for (const key of keys) {
       const p = ready.get(key);
-      if (!p || signature(p) !== batch.rows.get(key)) continue;
+      if (!p || signature(p) !== batch.rows.get(key) || (batch.fixes && !contacts.safeFix(p))) continue;
       const result = p.operation === 'update'
         ? await books.request('enrich', {accountId:batch.accountId, expected:p.expected, ...p.extra})
         : await books.request('add', { accountId:batch.accountId, name:p.name, numbers:p.numbers, emails:p.emails });
       if (result.error) { error = result.error; break; }
       if (result.added) added++;
       if (result.updated) updated++;
+      if (result.added || result.updated) {
+        const from = p.cards.filter(c => c.accountId !== batch.accountId && (!p.extra ||
+          c.numbers?.some(n => p.extra.numbers.includes(directory.normalize(n))) ||
+          c.emails?.some(e => p.extra.emails.includes(contacts.email(e)))));
+        history?.record({ name:p.name, action:result.added ? 'Contact added' : 'Details added',
+          from:sourceNames(from,current.sources), to:batch.email, method:batch.fixes ? 'Auto-fix · approved' : 'Manual review',
+          numbers:(p.extra || p).numbers, emails:(p.extra || p).emails });
+      }
     }
     return { added, ...(updated && {updated}), skipped:keys.length - added - updated, ...(error && {error}) };
   }
   async function request(action, input = {}) {
-    if (action === 'cancel') return books.request('cancel');
+    if (action === 'cancel') { office?.cancel(); return books.request('cancel'); }
+    if (action === 'history') return history?.list() || {rows:[]};
     if (action === 'list' || action === 'sms') {
       if (busy) return { error:'Contacts are busy. Try again shortly.' };
       try {
@@ -144,7 +164,11 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
         scanning ||= scan(input.refresh === true).finally(() => { scanning = null; });
         const list = await scanning;
         // Local presentation choices must not affect SMS routing or Google writes.
-        if (action === 'list') return { ...list, people:links.view(list.people, list.primary) };
+        if (action === 'list') {
+          const { cards = [], ...info } = office ? await office.read(input.refresh === true) : {};
+          const view = links.view(list.people, list.primary);
+          return { ...list, office:{...info, count:cards.length}, people:cards.length ? compareOffice(view,cards) : view };
+        }
         return { items: list.people.filter(p => !p.conflict && !p.other && p.names.length)
           .flatMap(p => p.numbers.map(number => ({ name:p.name, number }))) };
       } catch (e) { return { error:e.display || 'Could not read your contacts. Try Refresh.' }; }
@@ -154,6 +178,16 @@ function createCenter({ home, safeStorage, shell, legacy, keyphone, post, books,
     try {
       if (scanning) await scanning;
       if (action === 'state') return await state();
+      if (action === 'officeConnect') return await office.connect();
+      if (action === 'officeDisconnect') return await office.disconnect();
+      if (action === 'officeOpen') {
+        const {cards} = await office.read();
+        const card = cards?.find(c => c.id === input.id);
+        if (!card) throw fail('Refresh the ControlGrid OS directory first.');
+        await shell.openExternal('https://app.controlgridos.com/master-data/contacts/' + encodeURIComponent(card.id));
+        return {opened:true};
+      }
+      if (action === 'fixes') return await plan({}, true);
       if (action === 'plan') return await plan(input);
       if (action === 'apply') return await apply(input);
       if (action === 'merge') {

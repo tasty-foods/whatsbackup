@@ -228,7 +228,19 @@ const ContactList = (() => {
     return { ready:updates.concat(ready.map(p => ({ ...p, operation:'add' }))), review, present:unchanged };
   }
 
-  return { combine, plan, changes, mergeDetails, email };
+  // Only complete an existing card. Each contributing source must actually
+  // agree on the full name and share a saved number or email with the target.
+  function safeFix(row) {
+    if (row.operation !== 'update' || !row.expected || !row.extra || row.conflict ||
+        row.linked || row.duplicate || row.other) return false;
+    const target = prepare(row.expected);
+    const sources = row.cards.filter(c => !c.other && c.accountId !== row.expected.accountId);
+    return !target.invalid && !!target.label && sources.length > 0 && sources.every(c => {
+      const source = prepare(c);
+      return !source.invalid && source.label === target.label && source.ids.some(id => target.ids.includes(id));
+    });
+  }
+  return { combine, plan, changes, mergeDetails, email, safeFix };
 })();
 if (typeof window !== 'undefined') window.ContactList = ContactList;
 if (typeof module !== 'undefined') module.exports = ContactList;
