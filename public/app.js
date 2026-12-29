@@ -767,7 +767,7 @@ els.lbPrev.addEventListener('click', () => step(-1));
 els.lbNext.addEventListener('click', () => step(1));
 els.lightbox.addEventListener('click', (e) => { if (e.target === els.lightbox) closeLightbox(); });
 document.addEventListener('keydown', (e) => {
-  if (els.lightbox.classList.contains('hidden')) return;
+  if (els.lightbox.classList.contains('hidden') || document.querySelector('dialog[open]')) return;
   if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); return; }
   if (e.key === 'Tab') {
     const items = [...els.lightbox.querySelectorAll('button,a[href],input,select,iframe,[tabindex="0"],video[controls],audio[controls]')].filter(el => !el.disabled && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
@@ -5368,6 +5368,9 @@ const homeIcon = (() => {
     whatsapp: 'M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5A9 9 0 1 1 21 11.5Z M8 9.5h8 M8 13.5h5',
     keyphone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z M11 18h2',
     bluetooth: 'm6 6 12 11-6 5V2l6 5L6 18',
+    share: 'M15 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M3 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M15 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M9 10.5l6-4 M9 13.5l6 4',
+    copy: 'M9 9h12v12H9z M5 15H3V3h12v2',
+    folder: 'M3 5h7l2 3h9v12H3z',
     pc: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M12 17v4m-5 0h10',
     cloud: 'M7 19a5 5 0 0 1-1-9.9 7 7 0 0 1 13 1.6A4.25 4.25 0 0 1 18 19H7Z',
     arrow: 'M3 12h18m-6-6 6 6-6 6', next: 'm9 5 7 7-7 7',

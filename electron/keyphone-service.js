@@ -82,7 +82,8 @@ function createService(options, spawnHost = spawn) {
   }
 
   function failPending(state) {
-    for (const [id, pending] of state.requests) complete(state, id, pending.sms ? unconfirmed() : unavailable());
+    for (const [id, pending] of state.requests) complete(state, id, pending.sms ? unconfirmed() :
+      pending.file ? { error: 'Transfer unconfirmed. Check your phone before trying again.' } : unavailable());
   }
 
   function finish(state) {
@@ -175,6 +176,39 @@ function createService(options, spawnHost = spawn) {
   }
 
   let composing = false;
+  // File paths only come from main's checked archive selection. There is no
+  // generic keyphone request for either of these private pipe commands.
+  let transfer;
+  async function sendFiles(files, confirm, progress) {
+    if (transfer) return { error: 'Finish the current file transfer first.' };
+    const job = transfer = { host: current, stopped: false, sending: false };
+    let count = 0;
+    try {
+      const info = await request('state');
+      if (info.error) return info;
+      if (info.paired !== true) return { setup: true, error: 'Connect your Keyphone in Phone, then try again.' };
+      if (info.working || info.sending || info.contactBusy) return { error: 'Wait for the current Bluetooth transfer to finish.' };
+      if (job.stopped || await confirm(info.deviceName || 'your paired Keyphone') !== true) return { cancelled: true };
+      for (const file of files) {
+        if (job.stopped) return { stopped: true, count };
+        if (current !== job.host) return { count, error: 'Phone disconnected. Check the phone before trying again.' };
+        progress(count, files.length);
+        job.sending = true;
+        const result = await dispatch({ action: 'sendFile', ...file });
+        job.sending = false;
+        if (result.offered === true) count++;
+        else if (job.stopped) return { stopped: true, count };
+        else return { count, error: result.error || 'Check your phone before trying again.' };
+      }
+      return { ok: true, count };
+    } finally { transfer = null; }
+  }
+  function stopFiles() {
+    if (!transfer) return { stopped: false };
+    transfer.stopped = true;
+    if (transfer.sending && transfer.host === current) return dispatch({ action: 'cancelFile' });
+    return { stopped: true };
+  }
   async function sendSms(input, confirm) {
     if (composing) return { error: 'Finish the current SMS first.' };
     const fields = smsFields(input);
@@ -201,16 +235,16 @@ function createService(options, spawnHost = spawn) {
     if (nextId > 2147483647) nextId = 1;
     return new Promise(resolve => {
       const sms = action === 'sendSms';
-      const timeout = action === 'syncContacts' ? 160000 : sms || action === 'sendContact' ? 120000 :
+      const timeout = action === 'sendFile' ? 660000 : action === 'syncContacts' ? 160000 : sms || action === 'sendContact' ? 120000 :
         ['devices','usbDevices','enroll','receive'].includes(action) ? 70000 : 20000;
       const timer = setTimeout(() => close(state), timeout);
-      state.requests.set(id, { resolve, timer, sms });
+      state.requests.set(id, { resolve, timer, sms, file: action === 'sendFile' });
       try { state.child.stdin.write(JSON.stringify({ id, ...fields }) + '\n'); }
       catch { close(state); }
     });
   }
 
-  return { start, stop, request, sendSms, active: () => active || !!current };
+  return { start, stop, request, sendSms, sendFiles, stopFiles, active: () => active || !!current };
 }
 
 module.exports = { createService, launchMode };

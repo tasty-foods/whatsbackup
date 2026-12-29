@@ -122,6 +122,13 @@ input[type=checkbox] { accent-color:var(--accent2); }
 .tile-favorite,.tile-select { position:absolute; top:8px; z-index:2; background:color-mix(in srgb,var(--panel) 94%,transparent); color:var(--muted); border:1px solid var(--line); border-radius:var(--r-control); height:28px; width:28px; box-shadow:var(--elev-card); display:grid; place-items:center; opacity:0; cursor:pointer; }
 .tile-favorite { right:8px; font-size:18px; line-height:1; }
 .tile-select { left:8px; }
+.tile-share { position:absolute; top:7px; z-index:2; display:inline-flex; align-items:center; justify-content:center; min-width:30px; height:30px; padding:0; border:1px solid var(--line); border-radius:var(--r-control); background:var(--panel); color:var(--text); box-shadow:var(--elev-card); cursor:pointer; }
+.tile-share:hover,.tile-share:focus-visible { border-color:var(--accent); color:var(--accent); }
+.tile-share svg,#share-choices svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.tile .tile-share { right:42px; }
+@media(hover:hover) and (min-width:701px) {
+  .tile:not(:hover,:focus-within) .tile-share { opacity:0; }
+}
 .tile-select input { width:16px; height:16px; margin:0; cursor:pointer; }
 .tile:hover .tile-favorite,.tile:focus-within .tile-favorite,.tile-favorite[aria-pressed=true],.selecting .tile .tile-select,.tile:hover .tile-select,.tile:focus-within .tile-select { opacity:1; }
 .tile-favorite[aria-pressed=true] { color:var(--warn); background:var(--warn-soft); border-color:var(--warn); }
@@ -155,7 +162,8 @@ html[data-layout="list"] .gallery { display:flex; flex-direction:column; gap:6px
 html[data-layout="list"] .tile { display:flex; width:100%; align-items:center; padding:8px 12px 8px 42px; border-radius:6px; }
 html[data-layout="list"] .tile-open { height:58px; width:78px; flex:none; border-radius:4px; }
 html[data-layout="list"] .tile .badge { display:none; }
-html[data-layout="list"] .tile-info { flex:1; min-width:0; padding:5px 50px 5px 17px; }
+html[data-layout="list"] .tile-info { flex:1; min-width:0; padding:5px 82px 5px 17px; }
+html[data-layout="list"] .tile .tile-share { right:50px; top:23px; }
 html[data-layout="list"] .tile-info b { font-size:13px; }
 html[data-layout="list"] .tile-info > span { font-size:12px; }
 html[data-layout="list"] .tile .tile-select { opacity:1; left:9px; top:24px; background:none; border:0; }
@@ -693,6 +701,19 @@ html[data-layout="list"] .tile-open { border-radius:4px; }
 /* Reusable desktop file actions. Native dialogs keep keyboard focus inside. */
 .wb-action-dialog { width:min(475px,calc(100vw - 32px)); max-height:calc(100dvh - 34px); padding:22px; overflow:auto; background:var(--panel); color:var(--text); border:1px solid var(--line); box-shadow:var(--elev-dialog); border-radius:var(--r-dialog); margin:auto; }
 .wb-action-dialog::backdrop { background:rgb(11 25 20 / .38); }
+#share-files { width:min(442px,calc(100vw - 24px)); padding:18px; }
+#share-summary { overflow-wrap:anywhere; color:var(--text-dim); font-size:13px; margin:5px 0 12px; }
+#share-summary details { max-height:130px; overflow:auto; margin:0; }
+#share-summary summary { margin:0 0 4px; }
+#share-choices { border-top:1px solid var(--line); padding-top:8px; }
+#share-choices button { display:grid; grid-template-columns:24px minmax(0,1fr) 16px; align-items:center; gap:10px; width:100%; background:transparent; color:var(--text); border:0; border-radius:var(--r-control); padding:9px 8px; text-align:left; font-size:14px; cursor:pointer; }
+#share-choices button:hover:not(:disabled),#share-choices button:focus-visible { background:var(--panel2); }
+#share-choices button:focus-visible { outline:2px solid var(--accent); }
+#share-choices button:disabled { opacity:.6; cursor:wait; }
+#share-choices button[data-share-via="bluetooth"] { background:var(--ok-soft); color:var(--accent); }
+#share-choices svg:first-child { width:21px; height:21px; color:var(--accent); }
+#share-choices svg:last-child { color:var(--muted); }
+#share-choices small { margin-top:2px; line-height:1.35; }
 .wb-action-dialog header,.wb-action-dialog footer,.dup-offer { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .wb-action-dialog h2 { font-size:21px; line-height:1.25; font-weight:650; margin:0; letter-spacing:-.35px; }
 .wb-action-dialog p,.wb-action-dialog summary,.wb-action-dialog details,.wb-action-dialog section { margin:12px 0; }

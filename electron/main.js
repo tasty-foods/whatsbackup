@@ -1259,6 +1259,35 @@ function registerIpc() {
   for (const action of ['copyPaths', 'copyFileLinks', 'copyFiles']) {
     handle('wb:' + action, (_event, targets) => fileActions[action](targets));
   }
+  const share = require(path.join(__dirname, 'share-files')).createSharing({
+    get, validate: fileActions.validate, keyphone, copyFiles: fileActions.copyFiles, openExternal: url => shell.openExternal(url),
+  });
+  handle('wb:shareFiles', (event, action, ids) => {
+    requireDashboard(event);
+    if (action === 'stop') return keyphone.stopFiles();
+    const focused = () => {
+      requireDashboard(event);
+      return !quitting && win.isVisible() && win.isFocused();
+    };
+    if (!focused()) return { cancelled: true };
+    return share(action, ids, {
+      focused,
+      confirm: async (device, names) => {
+        const safe = text => text.replace(/[\p{Cc}\p{Cf}]/gu, '');
+        const count = names.length === 1 ? '1 file' : names.length + ' files';
+        const list = names.slice(0, 6).map(safe).join('\n') + (names.length > 6 ? '\n… and ' + (names.length - 6) + ' more' : '');
+        const result = await dialog.showMessageBox(win, {
+          type: 'question', title: 'Share via Bluetooth', message: 'Send ' + count + ' to ' + safe(device) + '?',
+          detail: list + '\n\nAccept each file on the phone when prompted.',
+          buttons: ['Send', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
+        });
+        return result.response === 0 && !quitting && win && !win.isDestroyed() && win.webContents === event.sender;
+      },
+      progress: (done, total) => {
+        if (!event.sender.isDestroyed()) event.sender.send('wb:shareProgress', done, total);
+      },
+    });
+  });
   handle('wb:dragFiles', (event, targets) => {
     requireDashboard(event);
     return fileActions.dragFiles(targets, item => {

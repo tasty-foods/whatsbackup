@@ -14,6 +14,7 @@ namespace Keyphone
         {
             ConnectReply();
             SmsSending();
+            FileSending();
             PhonebookNumbers();
             PhonebookNames();
             PhonebookTransfer();
@@ -23,6 +24,48 @@ namespace Keyphone
             SplitMessage();
             MissingMessage();
             RejectMalformedReplies();
+        }
+
+        private static void FileSending()
+        {
+            var phone = new byte[] { 0xa0,0,7, 0x10,0,0,255 };
+            var bytes = Enumerable.Range(0, 600).Select(n => (byte)n).ToArray();
+            using (var wire = new Session(phone.Concat(new byte[] { 0x90,0,3, 0x90,0,3, 0xa0,0,3 }).ToArray()))
+            using (var stream = new MemoryStream(bytes))
+            {
+                var result = wire.Client.PushFileAsync(stream, "Test שלום.jpg", "image/jpeg", CancellationToken.None).GetAwaiter().GetResult();
+                Check(result == "offered", "Phone confirmed the last file packet");
+                var data = wire.Requests();
+                int start = 7, at = start + 3;
+                Check(data[0] == 0x80 && data[at] == 1 &&
+                    Encoding.BigEndianUnicode.GetString(data, at+3, Size(data, at+1)-3) == "Test שלום.jpg\0", "Original filename");
+                at += Size(data, at+1);
+                Check(data[at] == 0x42 && Encoding.ASCII.GetString(data, at+3, Size(data, at+1)-3) == "image/jpeg\0", "File type");
+                at += Size(data, at+1);
+                Check(data.Skip(at).Take(5).SequenceEqual(new byte[] { 0xc3,0,0,2,88 }), "File size");
+                at += 5;
+                using (var sent = new MemoryStream())
+                {
+                    while (start < data.Length)
+                    {
+                        int count = Size(data, start+1);
+                        bool final = start + count == data.Length;
+                        Check(count > 6 && count <= 255 && data[start] == (final ? 0x82 : 2) &&
+                            data[at] == (final ? 0x49 : 0x48), "File packet order and size");
+                        sent.Write(data, at+3, Size(data, at+1)-3);
+                        start += count;
+                        at = start + 3;
+                    }
+                    Check(sent.ToArray().SequenceEqual(bytes), "Original bytes across packets");
+                }
+            }
+            foreach (var code in new byte[] { 0xc3, 0xa0 })
+            using (var wire = new Session(phone.Concat(new byte[] { code,0,3 }).ToArray()))
+            using (var stream = new MemoryStream(bytes))
+            {
+                var result = wire.Client.PushFileAsync(stream, "Test.jpg", "image/jpeg", CancellationToken.None).GetAwaiter().GetResult();
+                Check(result == (code == 0xc3 ? "rejected" : "uncertain") && wire.Requests().Length == 262, "No retries or false completion");
+            }
         }
 
         private static void ConnectReply()

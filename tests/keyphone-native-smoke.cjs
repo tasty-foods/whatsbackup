@@ -77,6 +77,9 @@ if (!process.versions.electron) {
         'window.desktop.sendSms("+12025550123","שלום")')).cancelled, true);
       assert.equal((await service.request('sendSms', draft)).error, 'Invalid phone request.');
       assert.equal((await service.sendSms(draft, () => true)).submitted, true);
+      const file = { file: 'C:\\Example\\Sunny שלום.jpg', mime: 'image/jpeg', bytes: 1777 };
+      assert.ok((await service.request('sendFile', file)).error);
+      assert.equal((await service.sendFiles([file], name => name === 'Example phone', () => {})).count, 1);
     } finally {
       await service.stop();
       testWindow.destroy();

@@ -31,6 +31,7 @@ namespace Keyphone
         private bool automatic, working, scheduledJob, failed, receiving, disposed;
         private bool? smsUpload, phonebook, contactPush;
         private bool contactBusy;
+        private CancellationTokenSource fileTransfer;
         private string deviceName = "";
         private volatile Phonebook directory;
         private DateTime? lastAttempt, capabilitiesAt;
@@ -236,6 +237,35 @@ namespace Keyphone
             };
         }
 
+        private async Task<object> TransferFileAsync(Host.Input input)
+        {
+            CancellationTokenSource timeout;
+            lock (gate)
+            {
+                if (disposed || device == null) return new { error = "Connect your Keyphone in Phone first." };
+                if (working || submission.Sending || contactBusy)
+                    return new { error = "Wait for the current Bluetooth transfer to finish." };
+                contactBusy = true;
+                fileTransfer = timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            }
+            try
+            {
+                timeout.CancelAfter(TimeSpan.FromMinutes(10));
+                var status = await MapClient.OfferFileAsync(device, input, timeout.Token).ConfigureAwait(false);
+                if (status == "offered") return new { offered = true };
+                if (status == "rejected") return new { error = "Your phone declined the file. Check its file type and available space." };
+                if (status == "changed") return new { error = "The file changed. Select it again." };
+                if (status == "unavailable") return new { error = "Check Bluetooth and enable file receiving on your phone." };
+            }
+            catch (Exception) { /* No paths or phone details in errors. */ }
+            finally
+            {
+                lock (gate) { fileTransfer = null; contactBusy = false; }
+                timeout.Dispose();
+            }
+            return new { error = "Transfer unconfirmed. Check the phone before trying again." };
+        }
+
         private async Task<object> TransferContactAsync(Host.Input input)
         {
             bool offer = input.action == "sendContact";
@@ -303,6 +333,8 @@ namespace Keyphone
                             .Skip(input.offset).Take(51).ToArray();
                     case "syncContacts":
                     case "sendContact": return await TransferContactAsync(input);
+                    case "sendFile": return await TransferFileAsync(input);
+                    case "cancelFile": lock (gate) fileTransfer?.Cancel(); return new { stopped = true };
                     case "sendSms":
                         // Take the same lock as the backup timer through the synchronous
                         // reservation. Never queue or retry a confirmed carrier message.

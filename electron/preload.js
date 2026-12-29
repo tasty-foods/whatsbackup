@@ -7,7 +7,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // visible draft in this isolated world before dashboard handlers run. Neither
 // a scripted click nor a later IPC invocation can reuse a different draft.
 let intent = null, shareIntent = null, spaceIntent = null, contactIntent = null;
-let dragIntent = null;
+let dragIntent = null, fileIntent = null;
 function captureSms(event) {
   intent = null;
   if (!event.isTrusted || event.defaultPrevented || document.hidden) return;
@@ -28,10 +28,15 @@ if (typeof window !== 'undefined') {
   for (const type of ['mousedown', 'mouseup', 'dragend', 'blur']) {
     window.addEventListener(type, () => { dragIntent = null; }, type !== 'blur');
   }
-  window.addEventListener('blur', () => { contactIntent = null; });
+  window.addEventListener('blur', () => { contactIntent = null; fileIntent = null; });
   window.addEventListener('click', captureSms, true);
   window.addEventListener('click', event => {
     shareIntent = null;
+    fileIntent = null;
+    const file = event.target?.closest?.('button[data-share-via]:not(:disabled)');
+    if (event.isTrusted && !event.defaultPrevented && !document.hidden && file?.getClientRects().length &&
+        file.closest('dialog#share-files[open]'))
+      fileIntent = { action: file.dataset.shareVia, ids: file.dataset.ids, at: performance.now() };
     spaceIntent = null;
     contactIntent = null;
     const save = event.target?.closest?.('#contact-approve:not(:disabled)');
@@ -106,6 +111,14 @@ contextBridge.exposeInMainWorld('desktop', {
   copyPaths: (targets) => ipcRenderer.invoke('wb:copyPaths', targets),
   copyFileLinks: (targets) => ipcRenderer.invoke('wb:copyFileLinks', targets),
   copyFiles: (targets) => ipcRenderer.invoke('wb:copyFiles', targets),
+  onShareProgress: handler => { ipcRenderer.on('wb:shareProgress', (_event, done, total) => handler(done, total)); },
+  shareFiles: (action, ids) => {
+    const click = fileIntent;
+    fileIntent = null;
+    if (!click || click.action !== action || click.ids !== JSON.stringify(ids) || document.hidden ||
+        performance.now() - click.at > 1000) return Promise.resolve({ cancelled: true });
+    return ipcRenderer.invoke('wb:shareFiles', action, ids);
+  },
   dragFiles: targets => {
     const started = dragIntent;
     dragIntent = null;

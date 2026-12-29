@@ -417,6 +417,7 @@
     </dialog>
     <div id="selection-bar" class="selection-bar hidden" role="group" aria-label="Selected files">
       <b id="selection-count" role="status">0 selected</b>
+      <button class="btn small primary" data-file-action="share" aria-haspopup="dialog">Share</button>
       <button class="btn small" id="select-all">Select all in view</button>
       <button class="btn small" id="selection-reset" hidden>Deselect all</button>
       <button class="btn small" id="selection-favorite">Add to favourites</button>
@@ -521,7 +522,8 @@
     <div class="find-out hidden" id="find-out">
       <div class="selection-bar hidden" id="find-selection" role="group" aria-label="Selected search results">
         <b id="find-selection-count" role="status"></b>
-        <button type="button" class="btn small primary" id="find-copy" aria-keyshortcuts="Control+C" title="Copy with Ctrl+C, or drag a selected file to attach the selection">Copy for attachment</button>
+        <button type="button" class="btn small primary" id="find-share" aria-haspopup="dialog">Share</button>
+        <button type="button" class="btn small" id="find-copy" aria-keyshortcuts="Control+C" title="Copy with Ctrl+C, or drag a selected file to attach the selection">Copy for attachment</button>
         <button type="button" class="btn small" id="find-selection-done">Done</button>
       </div>
       <div class="find-understood" id="find-understood"></div>
@@ -834,6 +836,18 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.21.0</p>
+      <div><h2>Share a file straight from Search</h2>
+        <ul>
+          <li>Choose <b>Share</b> on a file, in its preview or above a selection in Search or Library.</li>
+          <li>Choose <b>Keyphone via Bluetooth</b>, confirm the files and accept them on your paired phone.</li>
+          <li>Pick another app through <b>Windows Share</b>, paste into WhatsApp Web or email, or create a pCloud link.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.20.0</p>
       <div><h2>Compare contacts across accounts</h2>
         <ul>
@@ -843,8 +857,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.19.0</p>
       <div><h2>Clean up before or after import</h2>
@@ -1807,6 +1819,7 @@
 <script src="/app.js"></script>
 <script src="/navigation.js"></script>
 <script src="/file-actions.js"></script>
+<script src="/share-files.js"></script>
 <script src="/workspace.js"></script>
 <script src="/unified-contacts.js"></script>
 <script src="/phone-contacts.js"></script>

@@ -95,7 +95,9 @@
   function selectable(it, title, button) {
     if (!bridge?.copyFiles || !canAttach(it)) return button;
     return '<div class="find-file">' + button + '<label class="tile-select"><input type="checkbox" data-pick="' + esc(it.key)
-      + '" aria-label="Select ' + esc(title) + '"' + (selected.has(it.record.id) ? ' checked' : '') + '></label></div>';
+      + '" aria-label="Select ' + esc(title) + '"' + (selected.has(it.record.id) ? ' checked' : '') + '></label>'
+      + '<button type="button" class="tile-share" aria-haspopup="dialog" data-find-share="' + esc(it.key)
+      + '" aria-label="Share ' + esc(title) + '" title="Share this file">' + homeIcon('share') + '<span>Share</span></button></div>';
   }
   function updateSelection() {
     selection.classList.toggle('hidden', !selected.size);
@@ -117,6 +119,7 @@
     if (canAttach(it)) toggleFile(it);
   });
   copy.addEventListener('click', () => window.FileActions.run('files', [...selected.values()], copy));
+  el('find-share').addEventListener('click', () => window.FileActions.run('share', [...selected.values()]));
   el('find-selection-done').addEventListener('click', () => {
     const first = resultsEl.querySelector('[data-pick]:checked') || box;
     selected.clear();
@@ -1033,6 +1036,11 @@
   view.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button || !view.contains(button) || button.disabled) return;
+    if (button.dataset.findShare) {
+      const it = items.get(button.dataset.findShare);
+      if (canAttach(it)) window.FileActions.run('share', [it.record]);
+      return;
+    }
     if (button.dataset.key) {
       const it = items.get(button.dataset.key);
       if (button.closest('.find-file') && canAttach(it) && (selected.size || event.ctrlKey || event.metaKey)) toggleFile(it);

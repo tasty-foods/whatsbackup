@@ -220,13 +220,17 @@ window.Workspace = (() => {
         return;
       }
       window.FileActions.enableDrag(el, item);
+      const share=document.createElement('button');share.type='button';share.className='tile-share';
+      share.title='Share this file';share.setAttribute('aria-label','Share ' + libraryTitle(item));
+      share.setAttribute('aria-haspopup','dialog');share.innerHTML=homeIcon('share');
+      share.addEventListener('click',event=>{event.stopPropagation();window.FileActions.run('share',[item]);});el.append(share);
       const star=document.createElement('button');star.type='button';star.className='tile-favorite';
       star.addEventListener('click',async(event)=>{event.stopPropagation();star.disabled=true;await favorite([item.id],!favoriteIds.has(item.id));star.disabled=false;});el.append(star);
       const label=document.createElement('label');label.className='tile-select';
       const check=document.createElement('input');check.type='checkbox';check.setAttribute('aria-label','Select ' + libraryTitle(item));
       label.append(check);label.addEventListener('click',event=>event.stopPropagation());
       el.addEventListener('click', event => {
-        if (!event.shiftKey || !lastChecked || event.target.closest('.tile-favorite')) return;
+        if (!event.shiftKey || !lastChecked || event.target.closest('.tile-favorite,.tile-share')) return;
         const a = filteredCache.findIndex(r => r.id === lastChecked);
         const b = filteredCache.findIndex(r => r.id === item.id);
         if (a < 0 || b < 0 || a === b) return;

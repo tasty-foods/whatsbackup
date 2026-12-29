@@ -95,6 +95,7 @@ function createFileActions({ getRoots, writeText, writeFiles = writeFileDropList
     catch (error) { return { ok: false, count: 0, error: error.message || 'Could not copy the selected files.' }; }
   }
   return {
+    validate,
     copyPaths: targets => perform(targets, files => writeText(files.join('\r\n'))),
     copyFileLinks: targets => perform(targets, files => writeText(files.map(file => pathToFileURL(file).href).join('\r\n'))),
     copyFiles: targets => perform(targets, files => {

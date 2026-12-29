@@ -210,6 +210,48 @@ function replyState(host, overrides = {}) {
   host.reply(last.id, { ...available, ...overrides });
 }
 
+test('file transfers require approval and stop a batch on the first refusal or cancellation', async t => {
+  const { service, processes } = harness(t);
+  service.start();
+  const host = processes[0], progress = [];
+  const batch = ['A','B','C'].map(name => ({ file: 'C:\\media\\' + name + '.jpg', mime: 'image/jpeg', bytes: 100 }));
+  const send = (confirm = () => true) => service.sendFiles(batch, confirm, (n, total) => progress.push([n,total]));
+  assert.match((await service.request('sendFile', batch[0])).error, /Invalid/);
+  assert.match((await service.request('cancelFile')).error, /Invalid/);
+  for (const info of [{ paired: false }, { working: true }, { sending: true }, { contactBusy: true }]) {
+    const attempt = send(() => assert.fail('not ready'));
+    replyState(host, info);
+    assert.ok((await attempt).error);
+  }
+  const declined = send(name => { assert.equal(name, 'KP1'); return false; });
+  replyState(host, { deviceName: 'KP1' });
+  assert.equal((await declined).cancelled, true);
+  assert.ok(host.requests.every(row => row.action === 'state'));
+  const attempt = send();
+  replyState(host);
+  await flush();
+  assert.equal(host.requests.at(-1).file, batch[0].file);
+  assert.ok((await send()).error);
+  host.reply(host.requests.at(-1).id, { offered: true });
+  await flush();
+  assert.equal(host.requests.at(-1).file, batch[1].file);
+  host.reply(host.requests.at(-1).id, { error: 'declined' });
+  assert.deepEqual(await attempt, { count: 1, error: 'declined' });
+  assert.deepEqual(progress, [[0,3],[1,3]]);
+  const cancelled = send();
+  replyState(host);
+  await flush();
+  const packet = host.requests.at(-1);
+  const stopping = service.stopFiles();
+  assert.equal(host.requests.at(-1).action, 'cancelFile');
+  host.reply(host.requests.at(-1).id, { stopped: true });
+  await stopping;
+  host.reply(packet.id, { error: 'unconfirmed' });
+  assert.deepEqual(await cancelled, { stopped: true, count: 0 });
+  assert.deepEqual(host.requests.filter(r => r.action === 'sendFile').map(r => r.file),
+    [batch[0].file,batch[1].file,batch[0].file]);
+});
+
 test('SMS has no generic command and rejects invalid recipients or text before querying the host', async t => {
   const { service, processes } = harness(t);
   service.start();

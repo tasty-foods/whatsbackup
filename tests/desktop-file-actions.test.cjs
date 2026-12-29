@@ -36,6 +36,46 @@ test('desktop clipboard copies unique paths, encoded file links, and file refere
   assert.deepEqual(f.fileWrites, [[realFirst, realSecond]]);
 });
 
+test('sharing resolves archive IDs, validates the whole selection and never sends files to external URLs', async t => {
+  const f = fixture(t), calls = [];
+  const share = require('../electron/share-files').createSharing({
+    validate: f.actions.validate, copyFiles: f.actions.copyFiles,
+    get: async route => ({ preferred: new Map([
+      ['/api/media/a%2Fb/where?preferred=1', f.first],
+      ['/api/media/second/where?preferred=1', f.second],
+      ['/api/media/other/where?preferred=1', f.outside],
+    ]).get(route) }),
+    picker: files => calls.push(files),
+    openExternal: url => calls.push(url),
+    keyphone: { sendFiles: async (files, confirm) => {
+      if (await confirm('KP1')) calls.push(files);
+    } },
+  });
+  const ui = { focused: () => true, confirm: (phone, names) => {
+    assert.equal(phone, 'KP1');
+    assert.deepEqual(names, [path.basename(f.first), path.basename(f.second)]);
+    return true;
+  } };
+  const ids = ['a/b','second','a/b'];
+  for (const action of ['windows','bluetooth','whatsapp','email']) {
+    for (const bad of [[f.first], [], ['a/b',null], ['a/b','other'], ['a/b','missing']])
+      assert.ok((await share(action, bad, ui)).error);
+    assert.ok((await share(action, ids, { focused: () => false })).cancelled);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(f.fileWrites, []);
+  const paths = [f.first,f.second].map(file => fs.realpathSync(file));
+  await share('windows', ids, ui);
+  assert.deepEqual(calls.pop(), paths);
+  await share('bluetooth', ids, ui);
+  assert.deepEqual(calls.pop(), paths.map((file,i) => ({file, mime:i ? 'video/mp4' : 'image/png', bytes:7})));
+  for (const [action, url] of [['whatsapp','https://web.whatsapp.com/'], ['email','mailto:']]) {
+    assert.equal((await share(action, ids, ui)).copied, true);
+    assert.deepEqual(f.fileWrites.pop(), paths);
+    assert.equal(calls.pop(), url);
+  }
+});
+
 test('clipboard validation rejects the entire selection before writing if any file is invalid or outside the archive', async t => {
   const f = fixture(t);
   for (const targets of [[], [null], ['relative.png'], [f.first + '\0bad'], [f.media], [f.first, f.outside], [f.first, path.join(f.cloud, 'missing.png')], Array(1001).fill(f.first)]) {
@@ -134,25 +174,36 @@ test('Windows PowerShell preserves each attachment and rejects a different file 
   assert.match(mismatch.stderr, /clipboard is unavailable/);
 });
 
-test('preload file actions require an active gesture for drag and reject out-of-scope paths', async t => {
+test('preload file actions require fresh drag and share gestures and reject out-of-scope paths', async t => {
   const f = fixture(t), handlers = new Map();
   const listeners = {}, drags = [];
   const frame = { url: 'http://127.0.0.1:8799/' };
-  const sender = { mainFrame: frame, startDrag: item => drags.push(item) };
+  const dialogs = [], progress = [];
+  const sender = { mainFrame: frame, startDrag: item => drags.push(item),
+    isDestroyed: () => false, send: (...args) => progress.push(args) };
   const event = { sender, senderFrame: frame };
   const clipboard = { writeText: text => f.writes.push(text) };
   const electron = {
+    dialog: { showMessageBox: async (_window, options) => { dialogs.push(options); return { response: dialogs.length === 1 ? 1 : 0 }; } },
     app: { isPackaged: true, getVersion: () => '2.1.1', setPath() {}, setAppUserModelId() {}, requestSingleInstanceLock: () => false, exit() {}, quit() {} },
     ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, clipboard,
     nativeImage: { createEmpty: () => ({ resize: () => 'icon' }), createFromPath: () => ({ resize: () => 'icon' }) },
     Notification: { isSupported: () => false },
   };
   const mainDirectory = path.resolve(__dirname, '../electron');
-  vm.runInNewContext(fs.readFileSync(path.join(mainDirectory, 'main.js'), 'utf8') + '\nwin = testWindow; dashboardOrigin = originOf(testWindow.webContents.mainFrame.url); registerIpc();', {
-    testWindow: { webContents: sender, isDestroyed: () => false },
+  vm.runInNewContext(fs.readFileSync(path.join(mainDirectory, 'main.js'), 'utf8') + '\nwin = testWindow; get = mockGet; dashboardOrigin = originOf(testWindow.webContents.mainFrame.url); registerIpc();', {
+    testWindow: { webContents: sender, isDestroyed: () => false, isVisible: () => true, isFocused: () => true },
+    mockGet: route => ({ preferred: route === '/api/media/photo/where?preferred=1' ? f.first : f.outside }),
     __dirname: mainDirectory, console, process: { env: { LOCALAPPDATA: f.root }, resourcesPath: f.root },
     setTimeout, clearTimeout, setInterval, setImmediate, Buffer,
     require: name => name === 'electron' ? electron
+      : name.endsWith('keyphone-service.js') ? { createService: () => ({
+        sendFiles: async (files, confirm, update) => {
+          if (!await confirm('Test KP1')) return { cancelled: true };
+          update(0, files.length);
+          return { ok: true, count: files.length };
+        },
+      }) }
       : name === './updates' ? require('../electron/updates')
       : name === './migrate' ? { findOldInstall: () => null }
       : name.endsWith('src' + path.sep + 'settings.js') ? { read: () => ({ mediaRoot: f.media, cloudRoot: f.cloud }) }
@@ -181,4 +232,23 @@ test('preload file actions require an active gesture for drag and reject out-of-
   assert.equal(drags.length, 1);
   assert.deepEqual(drags[0].files, [fs.realpathSync(f.first), fs.realpathSync(f.second)]);
   assert.throws(() => handlers.get('wb:dragFiles')({ ...event, senderFrame: { ...frame, parent: frame } }, [f.first]), /desktop bridge/);
+  assert.throws(() => handlers.get('wb:shareFiles')({ ...event, senderFrame: { ...frame, parent: frame } }, 'bluetooth', ['photo']), /desktop bridge/);
+  const option = { dataset: { shareVia: 'bluetooth', ids: '["photo"]' }, getClientRects: () => [1], closest: () => true };
+  const click = () => listeners.click({ isTrusted:true, target:{ closest: sel => sel.includes('data-share-via') ? option : null } });
+  const share = () => desktop.shareFiles('bluetooth', ['photo']);
+  assert.equal((await share()).cancelled, true);
+  click();
+  assert.equal((await desktop.shareFiles('bluetooth', ['other'])).cancelled, true);
+  assert.equal((await share()).cancelled, true);
+  assert.equal(dialogs.length, 0);
+  click();
+  assert.equal((await share()).cancelled, true);
+  assert.match(dialogs[0].message, /1 file to Test KP1/);
+  assert.ok(dialogs[0].detail.includes(path.basename(f.first)) && !dialogs[0].detail.includes(f.root));
+  assert.equal(dialogs[0].defaultId, dialogs[0].cancelId);
+  assert.deepEqual(progress, []);
+  click();
+  assert.equal((await share()).count, 1);
+  assert.deepEqual(progress, [['wb:shareProgress',0,1]]);
+  assert.equal((await share()).cancelled, true);
 });

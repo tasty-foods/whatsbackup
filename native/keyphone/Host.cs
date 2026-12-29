@@ -55,16 +55,28 @@ namespace Keyphone
             public string device { get; set; }
             public string name { get; set; }
             public string number { get; set; }
+            public string file { get; set; }
+            public long? bytes { get; set; }
+            public string mime { get; set; }
 
             internal bool Valid()
             {
                 if (id < 1 || offset < 0 || offset > 10000000 || (query?.Length ?? 0) > 256) return false;
                 if (action != "sendSms" && (recipient != null || text != null)) return false;
                 if (action != "sendContact" && (name != null || number != null)) return false;
+                if (action != "sendFile" && (file != null || bytes != null || mime != null)) return false;
                 if (device != null && ((action != "enroll" && !(action == "usb" && enabled == true)) ||
                     device.Length != 64 || !device.All(c => "0123456789abcdef".Contains(c)))) return false;
                 switch (action)
                 {
+                    case "sendFile":
+                        return offset == 0 && query == null && enabled == null && file != null && file.Length <= 1500 &&
+                            System.Text.RegularExpressions.Regex.IsMatch(file, @"\A[A-Za-z]:\\[^:\x00-\x1f]+\z") &&
+                            Path.GetFullPath(file) == file && bytes > 0 && bytes <= uint.MaxValue &&
+                            mime != null && mime.Length <= 64 &&
+                            System.Text.RegularExpressions.Regex.IsMatch(mime, @"\A[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+\z");
+                    case "cancelFile":
+                        return offset == 0 && query == null && enabled == null;
                     case "sendSms":
                         return offset == 0 && query == null && enabled == null && MapClient.ValidSms(recipient, text);
                     case "sendContact":
@@ -84,6 +96,8 @@ namespace Keyphone
 
         static int Main(string[] args)
         {
+            if (args.SequenceEqual(new[] { "--windows-share" }) && Console.IsInputRedirected && Console.IsOutputRedirected)
+                return WindowsShare.Run();
             bool test = args.SequenceEqual(new[] { "--test-profile" });
             if ((!test && args.Length != 0) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
             try
@@ -124,7 +138,7 @@ namespace Keyphone
                                 {
                                     if (desk == null) desk = new Desk();
                                     var action = desk.RouteAsync(command.action, command);
-                                    if (command.action == "sendSms" || command.action == "syncContacts" ||
+                                    if (command.action == "sendSms" || command.action == "syncContacts" || command.action == "sendFile" ||
                                         command.action == "sendContact" || command.action == "devices" || command.action == "usbDevices")
                                     {
                                         // Keep reading state requests and parent EOF while
@@ -177,6 +191,7 @@ namespace Keyphone
                     case "sync": lastSync = DateTime.UtcNow.ToString("o"); break;
                     case "sendSms": return new { submitted = true };
                     case "sendContact": return new { offered = true };
+                    case "sendFile": return new { offered = true };
                     case "devices": case "usbDevices": return new[] { new { id = new string('a', 64), name = "Example phone" } };
                     case "syncContacts": contactsAt = DateTime.UtcNow.ToString("o"); break;
                     case "contacts":

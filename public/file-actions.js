@@ -49,6 +49,7 @@ window.FileActions = (() => {
   }
   async function run(action, records, button) {
     if (button?.dataset.fileBusy === '1') return;
+    if (action === 'share') return window.ShareFiles.open(records);
     if (action === 'pcloud') return window.CloudSharing.open(records);
     const original = button?.textContent;
     if (button) { button.dataset.fileBusy = '1'; button.disabled = true; button.textContent = 'Working…'; }
@@ -135,6 +136,11 @@ window.FileActions = (() => {
       }
       const details = document.createElement('details');
       if (preferred(where)) {
+        const share = document.createElement('button');
+        share.type = 'button'; share.id = 'lb-share'; share.className = 'btn small primary';
+        share.textContent = 'Share'; share.setAttribute('aria-haspopup', 'dialog');
+        share.addEventListener('click', () => run('share', [record]));
+        host.append(share);
         const summary = document.createElement('summary');
         summary.textContent = 'File actions & location';
         details.append(summary);

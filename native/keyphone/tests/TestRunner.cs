@@ -6,6 +6,12 @@ namespace Keyphone
         static void Main()
         {
             MapTests.Run();
+            // Exercise the Windows picker binding on a hidden, empty owner.
+            // No share UI or destination, file access or live transfer.
+            var owner = new System.Threading.Thread(WindowsShare.CheckOwner);
+            owner.SetApartmentState(System.Threading.ApartmentState.STA);
+            owner.Start();
+            owner.Join();
             BluetoothCheckTests.Run();
             ArchiveTests.Run();
             HostSmsTests.Run();

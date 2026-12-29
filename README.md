@@ -1,6 +1,10 @@
 # WhatsBackUp
 
-**Version 2.20.0** · Compare contacts from Google accounts, WhatsApp and Keyphone. Review additions to either Google account or group matching contacts on this PC. See [contact setup and source ownership](GOOGLE_SETUP.md#google-contacts).
+**Version 2.21.0** · Choose **Share** on a Search result, in the Library or in a file preview. For several originals, select them and choose **Share** above the results. Choose **Keyphone via Bluetooth**, check the phone and file names, then choose **Send**. Accept on your phone if prompted. The phone must support Bluetooth file reception and the selected file type. Each file is sent separately and a failed or stopped transfer ends the batch.
+
+**Windows Share** opens the Windows picker. **WhatsApp Web** and **Email** copy the originals and open the destination for you to choose a recipient and paste with **Ctrl+V**. Use **Copy for attachment** for another chat or email app. For pCloud copies, review access and expiry before creating a link.
+
+**Contacts** · Compare contacts from Google accounts, WhatsApp and Keyphone. Review additions to either Google account or group matching contacts on this PC. See [contact setup and source ownership](GOOGLE_SETUP.md#google-contacts).
 
 Open **Search → People in photos → Scan photos on this PC**. Name a face, then review **Possible matches**. Search for a name or try “Sam sitting”. The scanner estimates sitting or standing when the body is visible. Correct the pose or add searchable details in the photo. Only confirmed names count. To tag someone the scanner missed, open the picture and choose **Name people in this photo**. The local index stays out of archive backups. **Erase face data** removes it and stops the scan.
 

@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -84,22 +85,36 @@ namespace Keyphone
         private async Task<string> PutAsync(byte[] envelope, byte[] type, byte[] name, byte[] options,
             bool sms, CancellationToken token)
         {
+            using (var stream = new MemoryStream(envelope, false))
+                return await PutStreamAsync(stream, type, name, options, sms, token).ConfigureAwait(false);
+        }
+
+        private async Task<string> PutStreamAsync(Stream stream, byte[] type, byte[] name, byte[] options,
+            bool sms, CancellationToken token)
+        {
             if (maxPacket < 255 || connection == null || putStarted || disposed != 0) return "unavailable";
             // Never flush a failed or partially buffered PUT during Dispose.
             busy = 1;
             try
             {
-                int offset = 0;
-                while (offset < envelope.Length)
+                long offset = 0, length = stream.Length;
+                while (offset < length)
                 {
                     token.ThrowIfCancellationRequested();
                     // Packet prefix and Body header each occupy three bytes.
                     int room = maxPacket - 6 - connection.Length;
                     if (offset == 0) room -= type.Length + name.Length + options.Length;
-                    int count = Math.Min(room, envelope.Length - offset);
+                    if (room <= 0) return "unavailable";
+                    int count = (int)Math.Min(room, length - offset);
                     var chunk = new byte[count];
-                    Buffer.BlockCopy(envelope, offset, chunk, 0, count);
-                    bool last = offset + count == envelope.Length;
+                    for (int read = 0; read < count;)
+                    {
+                        int got = await stream.ReadAsync(chunk, read, count - read, token).ConfigureAwait(false);
+                        if (got == 0) throw new EndOfStreamException();
+                        read += got;
+                    }
+                    token.ThrowIfCancellationRequested();
+                    bool last = offset + count == length;
                     byte opcode = last ? (byte)0x82 : (byte)0x02;
                     var payload = Header(last ? (byte)0x49 : (byte)0x48, chunk);
                     var request = offset == 0 ? Request(opcode, connection, type, name, options, payload)
