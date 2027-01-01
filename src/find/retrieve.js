@@ -17,6 +17,7 @@
 // A match by meaning is weighed against these, and a thing found both ways
 // rises above either.
 const contentSearch = require('../content/search');
+const { breather } = require('../content/label-data');
 const previewFormat = require('../../public/preview-format');
 
 const { normalize } = contentSearch;
@@ -72,8 +73,9 @@ const lexScore = (coverage, together, strength, field = 1) => coverage * coverag
 // How well a set of passages answers the plan. `free` is a group that is
 // already known to be satisfied (a document the AI filed as an invoice).
 function scorePassages(passages, m, free = -1) {
-  const strength = new Array(m.n).fill(0);
-  if (free >= 0) strength[free] = 1;
+  // Most archive items match nothing. Allocate scores only for actual hits.
+  let strength = null;
+  if (free >= 0) { strength = new Array(m.n).fill(0); strength[free] = 1; }
   let best = null, bestScore = 0, bestHits = 0, fields = 0;
   for (const p of passages) {
     const text = p.normalized;
@@ -83,6 +85,7 @@ function scorePassages(passages, m, free = -1) {
     for (let g = 0; g < m.n; g++) {
       const s = strengthOf(m.groups[g], text);
       if (!s) continue;
+      if (!strength) strength = new Array(m.n).fill(0);
       hits++; sum += s;
       if (s > strength[g]) strength[g] = s;
     }
@@ -92,8 +95,8 @@ function scorePassages(passages, m, free = -1) {
     const score = (sum / m.n) * field + (p.page != null || p.seconds != null ? 0.02 : 0);
     if (score > bestScore) { bestScore = score; best = p; bestHits = hits; }
   }
+  if (!strength) return null;
   const covered = strength.filter(Boolean).length;
-  if (!covered) return null;
   const field = best ? (best.generatedName ? 0.8 : best.metadata ? 0.9 : 1) : 0.9;
   const together = best ? Math.max(bestHits, free >= 0 ? 1 : 0) / m.n : 1 / m.n;
   return { coverage: covered / m.n, lex: lexScore(covered / m.n, together, strength.reduce((a, b) => a + b, 0) / covered, field), passage: best, fields };
@@ -237,7 +240,7 @@ function resolvePerson(plan) {
 }
 
 /* ---------------- the files ---------------- */
-async function mediaHits(plan, m, ctx) {
+async function mediaHits(plan, m, ctx, signal) {
   const store = require('../store');
   const tables = sideTables();
   const wantTypes = plan.kinds.length ? plan.kinds.filter((k) => MEDIA_TYPES.includes(k)) : MEDIA_TYPES;
@@ -253,7 +256,16 @@ async function mediaHits(plan, m, ctx) {
   };
   const out = [];
   const entries = await contentSearch.entries();
+  // Typing a new word cancels the previous request. A shared index build
+  // still finishes for the next one, but only live requests score it.
+  if (signal?.aborted) return [];
+  const breathe = signal && breather(12);
+  let scanned = 0;
   for (const entry of entries) {
+    if (breathe && ++scanned % 256 === 0) {
+      await breathe();
+      if (signal.aborted) return [];
+    }
     const type = typeOfKind(entry.kind);
     const rec = store.get(entry.id);
     if (!passes(rec)) continue;
@@ -550,7 +562,8 @@ function vectorHits(hits, plan, ctx) {
 const relevance = (lex, sem) => Math.max(lex, sem) + 0.2 * Math.min(lex, sem);
 
 // Runs the plan. `vectors` are the matches by meaning, when there are any.
-async function run(plan, { vectors = null, expand = '' } = {}) {
+async function run(plan, { vectors = null, expand = '', signal } = {}) {
+  if (signal?.aborted) return null;
   const person = resolvePerson(plan);
   // A name that is no chat is something to look for in the text instead.
   let effective = plan;
@@ -576,14 +589,24 @@ async function run(plan, { vectors = null, expand = '' } = {}) {
   const ctx = { person: ctxPerson, unread: [[], [], [], []], coverage: { indexed: 0, unindexed: 0, checked: 0, unindexedChecked: 0, skipped: 0 } };
   const logo = effective.visual === 'logo';
   if (logo) ctx.anchors = m.groups.filter(g => !g.words.includes('logo'));
-  const messages = messageHits(effective, m, ctx);
+  const store = require('../store');
+  const before = store.catalogRevision?.();
+  let messages = messageHits(effective, m, ctx);
   if (effective.visual) {
     const related = effective.kinds.length ? messageHits({ ...effective, kinds: ['message'] }, m, ctx) : messages;
     ctx.attachments = nearbyPictures(related);
   }
 
+  let media = await mediaHits(effective, m, ctx, signal);
+  if (signal?.aborted) return null;
+  // The owner may have moved an earlier result to Trash during a long scan.
+  if (before !== store.catalogRevision?.()) {
+    messages = messages.filter(h => visibleMessage(h.row, store));
+    media = media.filter(h => store.get(h.id) === h.rec && visibleMessage(h.rec, store) &&
+      (!h.context || (visibleMessage(h.context.source, store) && visibleMessage(h.context.row, store))));
+  }
   const lists = [
-    await mediaHits(effective, m, ctx),
+    media,
     messages,
     ...(logo ? [] : [topicHits(effective, m, ctx), chatHits(effective, m, ctx), albumHits(effective, m), contactHits(effective, m, ctx)]),
   ];

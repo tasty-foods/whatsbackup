@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const phone = require('./keyphone');
+const RETRY_MS = 20000, RECONCILE_MS = 180000, CHANGE_MS = 1500;
 
 // The temporary name can outlive a crash or a virus scan. It is a second name
 // of the same file, so removing it loses nothing.
@@ -56,9 +57,11 @@ function createImporter({
   cloudPathsFor = rec => require('./backup').cloudPathsFor(rec),
   notifyBackup = rec => require('./backup').nudge(rec),
   notifyAI = rec => require('./ai').noteNewMedia(rec),
+  watch = process.platform === 'win32' ? require('node:fs').watch : null,
 } = {}) {
   const catalog = require('./import-catalog').create({ cfg: { ...cfg, IMAGES_DIR: images }, store, cloudPathsFor });
   let timer, pending, stopped = false, generation = 0, cache = new Map();
+  let started = false, watcher, dirty = false;
   let enabled = !!root && settings.read().keyphoneImport === true;
   const stats = { saved: 0, skipped: 0, failed: 0, lastCheck: 0 };
   let countedAt, total = 0;
@@ -71,13 +74,50 @@ function createImporter({
     return { available: !!root, enabled, running: !!pending, total, ...stats };
   }
 
+  // On Windows, one native change subscription replaces repeated walks of
+  // the USB tree. Keep a periodic check for missed events, and the original
+  // retry interval when watching is unavailable or a transfer had trouble.
+  function schedule() {
+    clearTimeout(timer);
+    if (!started || !enabled || stopped || pending) return;
+    const delay = dirty ? CHANGE_MS : watcher && !stats.failed ? RECONCILE_MS : RETRY_MS;
+    timer = setTimeout(check, delay);
+    timer.unref?.();
+  }
+  function closeWatcher() {
+    const old = watcher;
+    watcher = null;
+    old?.close();
+  }
+  function listen() {
+    if (!started || watcher || !watch) return;
+    try {
+      const current = watcher = watch(root, { recursive: true, persistent: false }, (_, name) => {
+        // Treat a notification as a hint only. The normal scan validates
+        // paths and contents, including for files received during a scan.
+        if (current !== watcher || dirty || (name && !/^(USB|Received)(?:[\\/]|$)/i.test(name))) return;
+        dirty = true;
+        schedule();
+      });
+      const lost = () => {
+        if (current !== watcher) return;
+        closeWatcher();
+        schedule();
+      };
+      current.on('error', lost).on('close', lost);
+    } catch { closeWatcher(); }
+  }
+
   async function scan(ticket) {
     const cancelled = () => stopped || !enabled || ticket !== generation;
     const next = new Map();
     Object.assign(stats, { saved: 0, skipped: 0, failed: 0 });
     const failed = () => { stats.failed++; };
     try {
-      if (!await phone.plainDirectory(root)) return;
+      const plain = await phone.plainDirectory(root);
+      if (cancelled()) return;
+      if (!plain) { closeWatcher(); return; }
+      listen();
       if (store.health().loadFailed) throw new Error('Archive unavailable');
       for (const folder of ['USB', 'Received']) {
         for await (const file of phone.candidates(path.join(root, folder), folder === 'USB', 0, failed)) {
@@ -124,12 +164,13 @@ function createImporter({
       }
     } catch (error) {
       // Either device folder can be missing before the first phone backup.
+      if (!cancelled()) closeWatcher();
       if (error.code !== 'ENOENT') failed();
     } finally {
       if (!cancelled()) {
         cache = next;
         stats.lastCheck = Date.now();
-        // The phone folder is polled every 20s. Quiet checks stay silent.
+        // Quiet checks stay silent.
         if ((stats.saved || stats.failed) && typeof process !== 'undefined' && process.parentPort) {
           require('./desktop-events').report(stats.failed ? 'issueImport' : 'import');
         }
@@ -139,10 +180,13 @@ function createImporter({
   function check() {
     if (!enabled || stopped) return Promise.resolve();
     if (!pending) {
+      clearTimeout(timer);
+      dirty = false;
       const ticket = generation;
       pending = scan(ticket).finally(() => {
         pending = null;
         if (ticket !== generation && enabled && !stopped) check();
+        else schedule();
       });
     }
     return pending;
@@ -154,19 +198,20 @@ function createImporter({
       enabled = on;
       generation++;
       cache.clear();
+      if (!enabled) { clearTimeout(timer); closeWatcher(); }
     }
     if (enabled) check();
     return status();
   }
   function init() {
-    if (!root || timer || stopped) return;
-    timer = setInterval(check, 20000);
-    timer.unref?.();
+    if (!root || started || stopped) return;
+    started = true;
     check();
   }
   async function shutdown() {
     stopped = true;
-    clearInterval(timer);
+    clearTimeout(timer);
+    closeWatcher();
     await pending;
   }
   return { init, shutdown, check, configure, status };

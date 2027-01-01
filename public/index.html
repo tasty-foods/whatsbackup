@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/styles-2.css" />
   <link rel="stylesheet" href="/library-ease.css" />
   <link rel="stylesheet" href="/file-previews.css" />
+  <link rel="stylesheet" href="/quick-preview.css" />
   <link rel="stylesheet" href="/find.css" />
   <link rel="stylesheet" href="/people.css" />
   <link rel="stylesheet" href="/keyphone.css" />
@@ -851,6 +852,19 @@
 
   <section id="view-news" class="release-history hidden" aria-label="Recent releases">
     <article>
+      <p class="release-version">Version 2.23.0</p>
+      <div><h2>Faster browsing and quieter backups</h2>
+        <ul>
+          <li>Switch sources, filter a large Library and select photos with less waiting.</li>
+          <li>Hover over a file icon for a larger preview. Videos show a still first and play silently on hover when previews are on.</li>
+          <li>Search stops looking for the previous phrase when you start a new search.</li>
+          <li>Routine Windows notifications are silent. Quiet mode groups them during busy imports. Problem alerts still follow your settings.</li>
+        </ul>
+      </div>
+    </article>
+    <details>
+      <summary>Earlier versions</summary>
+    <article>
       <p class="release-version">Version 2.22.0</p>
       <div><h2>See where each contact came from</h2>
         <ul>
@@ -860,8 +874,6 @@
         </ul>
       </div>
     </article>
-    <details>
-      <summary>Earlier versions</summary>
     <article>
       <p class="release-version">Version 2.21.0</p>
       <div><h2>Share a file straight from Search</h2>
@@ -1720,7 +1732,7 @@
           <div class="sec">
             <h3 class="sec-title">Speed &amp; detail</h3>
             <label class="row toggle"><input type="checkbox" id="set-aiResumeOnLaunch"><span class="switch"></span><span>Resume unfinished indexing after restarting the app</span></label>
-            <label class="preference-row"><span><b>Background workload</b><small>Quiet keeps one item in flight and leaves more room for other apps.</small></span><select id="set-performanceMode" class="txt"><option value="quiet">Quiet · 1 at a time</option><option value="balanced">Balanced · 2 at a time</option><option value="fast">Faster · 3 at a time</option></select></label>
+            <label class="preference-row"><span><b>Background workload</b><small>Quiet indexes one item at a time and groups routine notifications during busy periods.</small></span><select id="set-performanceMode" class="txt"><option value="quiet">Quiet · 1 at a time</option><option value="balanced">Balanced · 2 at a time</option><option value="fast">Faster · 3 at a time</option></select></label>
             <label class="preference-row"><span><b>Frames per video</b><small>Evenly sampled across the clip. More frames find more scenes. Audio is not transcribed.</small></span><input id="set-aiVideoFrames" type="number" min="2" max="12" class="num"></label>
             <label class="preference-row"><span><b>Pages per document</b><small>Maximum pages read from each PDF. Longer files are marked partial.</small></span><input id="set-aiDocumentPages" type="number" min="1" max="200" class="num"></label>
             <label class="preference-row"><span><b>Scanned pages per document</b><small>How many scanned pages the AI service may read. Set 0 to send no pages. Document text has its own switch above.</small></span><input id="set-aiOcrPages" type="number" min="0" max="12" class="num"></label>
@@ -1768,7 +1780,7 @@
           </div>
           <div class="sec">
             <h3 class="sec-title">Windows notifications</h3>
-            <p class="muted small">While the app is in the tray, alerts group recent activity. Names, filenames and message text stay private.</p>
+              <p class="muted small">Routine activity alerts are silent. Problems and updates can still play a sound. Names, filenames and message text stay private.</p>
             <label class="row toggle"><input type="checkbox" id="set-notifyArrivals" /><span class="switch"></span><span>New photos, videos and files</span></label>
             <label class="row toggle"><input type="checkbox" id="set-notifyMessages" /><span class="switch"></span><span>Newly saved messages</span></label>
             <label class="row toggle"><input type="checkbox" id="set-notifyBackups" /><span class="switch"></span><span>Media copies and archive backups</span></label>
@@ -1841,6 +1853,7 @@
 <script src="/contact-list.js"></script>
 <script src="/phone-threads.js"></script>
 <script src="/phone-view.js"></script>
+<script src="/quick-preview.js"></script>
 <script src="/app.js"></script>
 <script src="/navigation.js"></script>
 <script src="/file-actions.js"></script>

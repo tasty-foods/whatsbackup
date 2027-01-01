@@ -75,15 +75,25 @@ const pathsFor = rec => require('../backup').pathsFor(rec);
 const thumbnailPath = (rec, suffix = '') => path.join(cfg.DATA_DIR, 'thumbnails', crypto.createHash('sha256').update(`${rec.id}:${rec.size}:${rec.filename}${suffix}`).digest('hex') + '.jpg');
 const extract = (rec, options = {}) => { const s = settings.read(); return indexing({ ...rec, paths: pathsFor(rec), frames: s.aiVideoFrames, pages: s.aiDocumentPages, ocrPages: s.aiOcrPages, poster: rec.kind === 'video' ? thumbnailPath(rec) : null, ...options }); };
 const pending = new Map();
-async function thumbnail(rec, large = false) {
+async function thumbnail(rec, large = false, priorPoster) {
   const format = rec.kind === 'document' ? PreviewFormat.of(rec) : null;
   const destination = thumbnailPath(rec, format ? ':' + format + (large ? ':large' : '') : '');
-  try { await fs.access(destination); return destination; } catch (_) {}
-  if (rec.kind === 'video') return poster(rec, destination);
-  const run = large ? documentReader : format ? documentCards : thumbs;
-  if (!pending.has(destination)) pending.set(destination, run({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format,
-    extension: format ? PreviewFormat.extension(rec) : null, edge: large ? 2000 : undefined }).finally(() => pending.delete(destination)));
+  // Share cache probes as well as decoding when the grid and viewer overlap.
+  if (!pending.has(destination)) {
+    pending.set(destination, readThumbnail(rec, large, format, destination, priorPoster).finally(() => pending.delete(destination)));
+  }
   return pending.get(destination);
+}
+async function readThumbnail(rec, large, format, destination, priorPoster) {
+  try { await fs.access(destination); return destination; } catch (_) {}
+  if (rec.kind === 'video' && priorPoster) {
+    const file = await priorPoster(rec.id);
+    if (file) return file;
+  }
+  if (rec.kind === 'video' || format === 'video') return poster(rec, destination);
+  const run = large ? documentReader : format ? documentCards : thumbs;
+  return run({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format,
+    extension: format ? PreviewFormat.extension(rec) : null, edge: large ? 2000 : undefined });
 }
 
 // A clip that could not be decoded is not tried again on every view for a
@@ -92,29 +102,30 @@ async function thumbnail(rec, large = false) {
 const POSTER_RETRY_MS = 24 * 3600 * 1000;
 const posterFailed = new Map();
 function poster(rec, destination) {
-  const key = rec.id + ':' + (rec.size || 0);
+  const key = destination;
   const at = posterFailed.get(key);
   if (at && Date.now() - at < POSTER_RETRY_MS) return Promise.resolve(null);
-  if (!pending.has(destination)) pending.set(destination, posters({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format: 'video' })
+  return posters({ action: 'thumbnail', filename: rec.filename, paths: pathsFor(rec), destination, format: 'video' })
     .then(file => { posterFailed.delete(key); return file; }, error => {
       if (!['MISSING', 'FILE_UNAVAILABLE'].includes(error && error.code)) {
         if (posterFailed.size >= 2000) posterFailed.delete(posterFailed.keys().next().value);
         posterFailed.set(key, Date.now());
       }
       return null;
-    })
-    .finally(() => pending.delete(destination)));
-  return pending.get(destination);
+    });
 }
 
 // Every cached picture of a record, in each size and preview kind, so a file
 // deleted for ever leaves no thumbnail behind.
 const FORMATS = ['pdf', 'sheet', 'text', 'image', 'video', 'audio', 'file'];
 async function dropThumbnails(rec) {
+  excerpts.delete(JSON.stringify([rec.id, rec.filename, rec.size, true]));
   const suffixes = ['', ...FORMATS.flatMap(f => [':' + f, ':' + f + ':large'])];
   let removed = 0;
   for (const suffix of suffixes) {
-    try { await fs.rm(thumbnailPath(rec, suffix)); removed++; } catch (_) {}
+    const file = thumbnailPath(rec, suffix);
+    posterFailed.delete(file);
+    try { await fs.rm(file); removed++; } catch (_) {}
   }
   return removed;
 }

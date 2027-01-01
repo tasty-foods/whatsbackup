@@ -122,6 +122,10 @@ function cachedThumbnail(id) {
   const out = thumbPath(id);
   try { return fs.existsSync(out) ? out : null; } catch (_) { return null; }
 }
+async function cachedThumbnailAsync(id) {
+  const out = thumbPath(id);
+  try { await fs.promises.access(out); return out; } catch (_) { return null; }
+}
 
 // The cached thumbnail's path, made on first request. Images are resized;
 // videos get their first usable frame. Null when it cannot be made, in which
@@ -165,4 +169,4 @@ async function thumbnail(rec, file) {
 
 function dropThumbnail(id) { failures.delete(id); try { fs.rmSync(thumbPath(id), { force: true }); } catch (_) {} }
 
-module.exports = { resize, videoFrames, fingerprint, dhashFromGray, hammingHex, thumbnail, cachedThumbnail, thumbnailFailed, dropThumbnail, hasShell, THUMB_DIR, hasSharp: () => !!sharp };
+module.exports = { resize, videoFrames, fingerprint, dhashFromGray, hammingHex, thumbnail, cachedThumbnail, cachedThumbnailAsync, thumbnailFailed, dropThumbnail, hasShell, THUMB_DIR, hasSharp: () => !!sharp };

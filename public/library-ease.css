@@ -46,7 +46,7 @@
 #filterbar .content-index { overflow-wrap: anywhere; }
 #filters-done { display: block; margin: 8px 0 0 auto; }
 #activebar .chip { max-width: 100%; }
-#view-media:has(#empty:not(.hidden) [data-library-action="clear"]) #activebar .clear { display: none; }
+#activebar.has-empty-clear .clear { display: none; }
 #activebar .chip > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #view-media .library-query-feedback { margin: 0 var(--ui-space) 10px; font-size: 14px; color: var(--text-dim); overflow-wrap: anywhere; }
 #view-media .library-query-feedback:empty { display: none; }
@@ -67,7 +67,7 @@ html:not([data-captions="false"]) #gallery .filetile .filename { display: none; 
    preview when available, and masonry retains each item's own proportions. */
 html[data-layout="grid"] #view-media { --file-height: 178px; }
 html[data-density="compact"][data-layout="grid"] #view-media { --file-height: 140px; }
-html[data-layout="grid"] #view-media:not(:has([data-kind="files"].active)) .has-file-preview .tile-open,
+html[data-layout="grid"] #gallery:not(.files-view) .has-file-preview .tile-open,
 html[data-layout="grid"] #gallery .tile-open:has(.fileicon) { height: var(--file-height); aspect-ratio: auto; }
 html[data-layout="list"] #gallery .filetile :is(.filename,.filekind,.filetitle) { display: none; }
 html[data-layout="list"] #gallery .fileicon svg { width: 25px; height: 25px; }

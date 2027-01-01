@@ -922,14 +922,14 @@ const notified = new Set();
 function notifyOnce(key, title, body) {
   if (notified.has(key) || !Notification.isSupported()) return;
   notified.add(key);
-  new Notification({ title, body, icon: icon('app.ico') }).show();
+  new Notification({ title, body, silent: true, icon: icon('app.ico') }).show();
 }
 
 const activity = require(path.join(__dirname, 'activity.js')).createActivity({
   read: () => settings.read(),
   schedule: setTimeout, cancel: clearTimeout,
   background: () => !quitting && (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()),
-  show: (title, body, target) => notify(title, body, true, target),
+  show: (title, body, target, { silent }) => notify(title, body, { force: true, target, silent }),
 });
 
 // Opening a notification from the tray may recreate a retired window. Wait
@@ -943,12 +943,12 @@ async function deliverNotification(w) {
   try { w.webContents.send('wb:notification', target); } catch (_) {}
 }
 
-function notify(title, body, force, target) {
+function notify(title, body, { force = false, target, silent = false } = {}) {
   // `force` bypasses the notifyOnProblem setting - an update being ready is
   // not a problem, and switching problem alerts off shouldn't hide it.
   if ((!force && !settings.read().notifyOnProblem) || !Notification.isSupported()) return;
   try {
-    const n = new Notification({ title, body, icon: icon('app.ico') });
+    const n = new Notification({ title, body, silent, icon: icon('app.ico') });
     n.on('click', () => {
       notificationTarget = target || null;
       openWindow();
@@ -996,7 +996,7 @@ function raiseAlert(key) {
   if (w && !w.isDestroyed() && w.isVisible() && typeof w.isFocused === 'function' && w.isFocused()) return false;
   alerts.set(key, { at: now, over: false });
   const target = key === 'storage' ? 'storage' : ['relink', 'link-down'].includes(key) ? 'connection' : null;
-  notify(`${APP_NAME}: ${text[0]}`, text[1], false, target);
+  notify(`${APP_NAME}: ${text[0]}`, text[1], { target });
   return true;
 }
 
@@ -1097,7 +1097,7 @@ const updates = require('./updates').createUpdates({
   current: app.getVersion(),
   logger: updateLogger,
   // Said again once a day while it waits: one toast is easily missed in the tray.
-  notify: version => { if (!updateBlocked() && settings.read().notifyUpdates !== false) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', true); },
+  notify: version => { if (!updateBlocked() && settings.read().notifyUpdates !== false) notify(`${APP_NAME} ${version} is ready`, 'Right-click the tray icon and choose Install update, or choose Install and restart in the app.', { force: true }); },
   // The health loop stops itself once quitting is set, so it is started again too.
   onInstallError: () => { quitting = false; suspended = false; keyphone.start(); startEngine(); watchHealth(); },
   // The tray shows a waiting update and offers to install it.

@@ -38,6 +38,17 @@ const state = {
 };
 let probe = { at: 0, available: false };
 const known = new Map();              // id -> { on: boolean, at: ms, file, size } - file and size of a verified copy
+let coverage, statusRun;
+function remember(id, answer) {
+  // A sweep can change coverage even when the Library itself did not change.
+  coverage = null;
+  if (answer) known.set(id, answer);
+  else known.delete(id);
+}
+function expiresAt(hit) {
+  if (!hit || (hit.on && hit.at < reconnectedAt)) return 0;
+  return hit.at + (hit.on ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
+}
 let reconnectedAt = 0;                // when the drive last came back; "yes" answers from before are checked again
 let nudgeTimer = null;
 let periodic = null;
@@ -151,7 +162,7 @@ async function refineContent(rec) {
   const newerName = !!path.relative(newCloudRelative(rec),row.relative_path);
   catalog.finish(rec.id, dirty);
   if (newerName) labelReady(rec.id);
-  known.delete(rec.id);
+  remember(rec.id, null);
 }
 function localPathsFor(rec) {
   const local = rec.kind === 'video' ? [cfg.LOCAL_VIDEO_DIR, cfg.VIDEO_DIR] : ['image','sticker'].includes(rec.kind) ? [cfg.IMAGES_DIR] : [cfg.FILES_DIR];
@@ -201,13 +212,12 @@ const notThere = (e) => !!e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
 async function onCloud(rec, { fresh = false } = {}) {
   const hit = known.get(rec.id);
   if (hit && !fresh) {
-    const age = Date.now() - hit.at;
-    if (hit.on ? age < POSITIVE_TTL_MS && hit.at >= reconnectedAt : age < NEGATIVE_TTL_MS) return hit.on;
+    if (Date.now() < expiresAt(hit)) return hit.on;
     // A copy verified before is looked at once more: same size, still there.
     if (hit.on && hit.file && hit.size) {
       try {
         const st = await fs.promises.stat(hit.file);
-        if (st.isFile() && st.size === hit.size) { known.set(rec.id, { ...hit, at: Date.now() }); return true; }
+        if (st.isFile() && st.size === hit.size) { remember(rec.id, { ...hit, at: Date.now() }); return true; }
       } catch (e) { if (!notThere(e)) return hit.on; }
     }
   }
@@ -231,37 +241,52 @@ async function onCloud(rec, { fresh = false } = {}) {
     probe.at = 0;
     if (!await available()) return true;            // the drive went away, the copy did not
   }
-  known.set(rec.id, { on, at: Date.now(), file, size });
+  remember(rec.id, { on, at: Date.now(), file, size });
   return on;
 }
 
 // The walk below stats files for every record whose answer has expired, so
 // two callers asking at once (the dashboard's poll and an open Settings pane)
 // share one walk instead of doing it twice over.
-const statusRuns = new Map();
 function status({ ids = true } = {}) {
-  const key = ids ? 'ids' : 'counts';
-  if (!statusRuns.has(key)) statusRuns.set(key, readStatus({ ids }).finally(() => statusRuns.delete(key)));
-  return statusRuns.get(key);
+  statusRun ||= readStatus().finally(() => { statusRun = null; });
+  return ids ? statusRun : statusRun.then(result => ({ ...result, onlyHereIds: undefined }));
 }
-const lastKnown = (rec) => { const hit = known.get(rec.id); return !!(hit && hit.on); };
 
-async function readStatus({ ids = true } = {}) {
+// The badge refreshes regularly, including when no files changed. Keep only
+// the totals and missing IDs until the first underlying answer expires.
+// Drive checks and live sweep progress are independent of those totals.
+function snapshot(totals) {
+  const byKind = {};
+  for (const k of Object.keys(totals.byKind)) byKind[k] = { ...totals.byKind[k] };
+  return { ...totals, byKind, onlyHereIds: totals.onlyHereIds.slice(), sweep: { ...state } };
+}
+
+async function readStatus() {
   const configured = !!cfg.CLOUD_ROOT;
   const avail = await available();
+  const revision = () => store.stableCatalogRevision ? store.stableCatalogRevision() : store.catalogRevision?.();
+  const token = revision(), now = Date.now();
+  if (coverage && coverage.token === token && coverage.totals.available === avail &&
+      coverage.totals.root === (cfg.CLOUD_ROOT || null) && coverage.connection === reconnectedAt &&
+      now < coverage.expires) return snapshot(coverage.totals);
   const hidden = store.hiddenIds();
   const recs = store.listRecords({}).filter((r) => !hidden.has(r.id) && !r.sample && r.source !== 'pcloud');
   // A few records at a time rather than one after another: each answer may
   // wait on the cloud drive.
-  const answers = new Array(recs.length);
   if (configured && avail) {
     let next = 0;
-    const lane = async () => { while (next < recs.length) { const i = next++; answers[i] = await onCloud(recs[i]); } };
+    const lane = async () => {
+      while (next < recs.length) {
+        const rec = recs[next++];
+        if (now >= expiresAt(known.get(rec.id))) await onCloud(rec);
+      }
+    };
     await Promise.all(Array.from({ length: Math.min(STATUS_LANES, recs.length) }, lane));
   }
   const byKind = {};
   const onlyHere = [];
-  let on = 0, unknown = 0;
+  let on = 0, unknown = 0, expires = Infinity;
   for (let i = 0; i < recs.length; i++) {
     const r = recs[i];
     const k = r.kind === 'sticker' ? 'image' : (r.kind === 'image' || r.kind === 'video') ? r.kind : 'file';
@@ -274,20 +299,20 @@ async function readStatus({ ids = true } = {}) {
     // up, and stayed so for a while after it came back. A record never
     // checked while the drive was there (after a restart, say) is "not
     // checked yet", not "only on this PC".
-    let here;
-    if (!configured) here = false;
-    else if (avail) here = answers[i];
-    else if (known.has(r.id)) here = lastKnown(r);
-    else { unknown++; byKind[k].unknown = (byKind[k].unknown || 0) + 1; continue; }
-    if (here) { on++; byKind[k].onCloud++; } else onlyHere.push(r.id);
+    const hit = configured && known.get(r.id);
+    if (avail) expires = Math.min(expires, expiresAt(hit));
+    if (configured && !avail && !hit) { unknown++; byKind[k].unknown = (byKind[k].unknown || 0) + 1; continue; }
+    if (hit && hit.on) { on++; byKind[k].onCloud++; } else onlyHere.push(r.id);
   }
-  return {
+  const totals = {
     configured, available: avail, root: cfg.CLOUD_ROOT || null,
     total: recs.length, onCloud: on, onlyHere: recs.length - on - unknown, unknown,
-    byKind,
-    onlyHereIds: ids ? onlyHere : undefined,
-    sweep: { ...state },
+    byKind, onlyHereIds: onlyHere,
   };
+  if (token != null && token === revision() && expires > Date.now()) {
+    coverage = { totals, token, expires, connection: reconnectedAt };
+  }
+  return snapshot(totals);
 }
 
 // Part files whose item was renamed before its copy could be tried again. Only
@@ -359,7 +384,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         if (cfg.CLOUD_LAYOUT === 'content') {
           const result = await copyContent(r, src);
           state.copied++; state.bytes += result.size;
-          known.set(r.id, { on: true, at: Date.now(), ...result });
+          remember(r.id, { on: true, at: Date.now(), ...result });
           continue;
         }
         const dst = path.join(cfg.CLOUD_ROOT, newCloudRelative(r));
@@ -373,7 +398,7 @@ async function sweep({ reason = 'manual', ids = null } = {}) {
         await fs.promises.rename(temporary, dst);
         state.copied++;
         try { state.bytes += (await fs.promises.stat(dst)).size; } catch (_) {}
-        known.set(r.id, { on: true, at: Date.now(), file: dst, size: want });
+        remember(r.id, { on: true, at: Date.now(), file: dst, size: want });
       } catch (e) {
         try { if (temporary) await fs.promises.rm(temporary, { force: true }); } catch (_) {}
         if (gone(r)) continue;

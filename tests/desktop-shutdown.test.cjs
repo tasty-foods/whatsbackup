@@ -110,6 +110,7 @@ test('clicking a Windows activity reopens a retired dashboard and navigates afte
   await h.timer.advance(9000);
   assert.equal(h.notes.length, 1);
   assert.equal(h.notes[0].options.body, '2 messages saved');
+  assert.equal(h.notes[0].options.silent, true);
   h.notes[0].emit('click');
   await h.timer.settle();
   assert.equal(h.windows[1].visible, true);
@@ -132,6 +133,7 @@ test('disabled and foreground alerts stay silent and delayed alerts respect chan
   h.preferences.notifyOnProblem = true;
   h.raiseAlert('storage');
   assert.equal(h.notes.length, 1);
+  assert.equal(h.notes[0].options.silent, false);
   h.notes[0].emit('click');
   await h.timer.settle();
   assert.equal(h.navigation[0][1], 'storage');

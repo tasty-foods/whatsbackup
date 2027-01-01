@@ -96,7 +96,7 @@ test('bursts, disabled preferences, foreground changes, malicious payloads and p
   assert.deepEqual([...f.timers.values()], [500]);
   f.settings.notifyBackups = false;
   f.flush();
-  assert.deepEqual(f.alerts, [['WhatsBackUp needs attention', 'Check AI settings and budget · 8 messages saved · 2 files saved', 'ai']]);
+  assert.deepEqual(f.alerts, [['WhatsBackUp needs attention', 'Check AI settings and budget · 8 messages saved · 2 files saved', 'ai', { silent: false }]]);
   f.enqueue({ issueAI: 2, copied: 1, unknown: 1, message: '1', file: 'filename' });
   assert.equal(f.timers.size, 0);
   f.now += 600000;
@@ -109,6 +109,37 @@ test('bursts, disabled preferences, foreground changes, malicious payloads and p
   f.enqueue({ issueCopy: 1 });
   assert.equal(f.timers.size, 0);
   assert.equal(f.alerts.length, 2);
+});
+
+test('Quiet mode groups repeated successes silently, while a problem bypasses the wait', () => {
+  const f = fixture();
+  f.settings.performanceMode = 'quiet';
+  f.enqueue({ file: 1 });
+  assert.deepEqual([...f.timers.values()], [8500]);
+  f.now += 8500;
+  f.flush();
+  assert.deepEqual(f.alerts[0], ['WhatsBackUp', '1 file saved', 'media', { silent: true }]);
+  f.now += 1000;
+  f.enqueue({ copied: 4 });
+  f.enqueue({ copied: 6 });
+  assert.deepEqual([...f.timers.values()], [59000]);
+  f.now += 59000;
+  f.flush();
+  assert.deepEqual(f.alerts[1], ['WhatsBackUp', '10 files copied', 'storage', { silent: true }]);
+  f.enqueue({ file: 3 });
+  f.enqueue({ issueCopy: 1 });
+  assert.deepEqual([...f.timers.values()], [500]);
+  f.flush();
+  assert.equal(f.alerts[2][3].silent, false);
+  assert.equal(f.alerts[2][2], 'storage');
+  f.enqueue({ statusSkipped: 2 });
+  assert.deepEqual([...f.timers.values()], [500]);
+  f.flush();
+  assert.equal(f.alerts[3][3].silent, false);
+  assert.equal(f.alerts[3][2], 'status');
+  f.settings.performanceMode = 'balanced';
+  f.enqueue({ copied: 1 });
+  assert.deepEqual([...f.timers.values()], [8500]);
 });
 
 test('each event can be turned off and opens only the matching workspace', () => {

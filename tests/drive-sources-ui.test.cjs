@@ -130,7 +130,8 @@ if (process.env.WB_TEST_CITATION_CHROME) test('Sources, connection health and fi
     assert.match(await text(provider('Gmail')), /Reconnect/);
     assert.match(await text(provider('Google Photos')), /Timeline scan failed/);
     for (const name of ['pCloud', 'Dropbox', 'Google Drive', 'Backup folder']) await visible(provider(name));
-    await page.click(provider('Google Photos'));
+    // The opening health refresh can replace the button between layout and click.
+    await page.locator(provider('Google Photos')).click();
     await visible('#gp-browser-details[open]');
     await page.click('#check-sources');
     await waitText('#source-check-status', 'Checked ');

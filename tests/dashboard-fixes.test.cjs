@@ -707,7 +707,10 @@ test('saved media in a conversation opens from the keyboard, media that was not 
   const draw = m => context.buildBubbles([{ id: 'x', ts: 1, type: m.mediaKind, ...m }]).children.at(-1);
   for (const [mediaKind, name] of [['image', 'Open photo'], ['video', 'Open video'], ['document', 'Open document'], ['sticker', 'Open sticker']]) {
     const saved = draw({ mediaKind, mediaServe: '/f' });
-    assert.match(saved.innerHTML, new RegExp('<button type="button" class="b-open b-media(tag)?" aria-label="' + name + '">'), mediaKind);
+    const buttonClass = mediaKind === 'video' ? 'b-media b-video' : mediaKind === 'image' ? 'b-media' : 'b-mediatag';
+    assert.match(saved.innerHTML, new RegExp('<button type="button" class="b-open ' + buttonClass + '" aria-label="' + name + '">'), mediaKind);
+    if (mediaKind === 'video') assert.match(saved.innerHTML, /<img loading="lazy" decoding="async" src="\/api\/thumbnail\/x"/);
+    assert.equal(saved.querySelector('.b-media, .b-mediatag').dataset.previewId, 'x');
     saved.querySelector('.b-media, .b-mediatag').click();
     assert.deepEqual([...opened.pop()], ['/f', mediaKind]);
     assert.doesNotMatch(draw({ mediaKind }).innerHTML, /<button/, mediaKind + ' not saved');
@@ -717,10 +720,12 @@ test('saved media in a conversation opens from the keyboard, media that was not 
 test('version thumbnails in Finals are buttons with a name', () => {
   const app = read('app.js');
   assert.doesNotMatch(app, /<(img|div)[^>]*data-open=/);
-  const context = { KIND_ICON: {}, KIND_LABEL: { document: 'Document' } };
+  const context = { KIND_ICON: {}, KIND_LABEL: { document: 'Document' }, PreviewFormat:require('../public/preview-format') };
+  vm.runInNewContext(part('quick-preview.js', '  const visual =', '  let owner') + 'this.QuickPreview = { visual };', context);
   vm.runInNewContext(part('app.js', 'function escapeHtml(', '// Stickers sit with images') + part('app.js', '  const thumb = (m) =>', '  function setCard(').replace('const thumb', 'thumb'), context);
   assert.match(context.thumb({ id: '1', kind: 'image', ts: 1 }), /^<button type="button" class="th-open" data-open="1" aria-label="Open photo from [^"]+"><img class="th" [^>]*alt=""><\/button>$/);
-  assert.match(context.thumb({ id: '2', kind: 'document', ts: 1, docName: 'a "b".pdf' }), /aria-label="Open a &quot;b&quot;\.pdf"><span class="th file">/);
+  assert.match(context.thumb({ id: '2', kind: 'document', ts: 1, docName: 'a "b".pdf' }), /aria-label="Open a &quot;b&quot;\.pdf"><img class="th" loading="lazy" src="\/api\/thumbnail\/2"/);
+  assert.match(context.thumb({ id: '3', kind: 'document', ts: 1, docName: 'archive.zip' }), /aria-label="Open archive\.zip"><span class="th file">/);
   assert.match(part('app.js', '  async function renderHistory()', '  /* ---- compose actions'), /<img loading="lazy" alt=""/);
 });
 

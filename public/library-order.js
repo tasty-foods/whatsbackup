@@ -40,6 +40,17 @@ const LibraryOrder = (() => {
       return byDate || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     };
   }
-  return { compare, filename, time };
+  // Catalog arrays are replaced when their records change. Never reorder the
+  // server's array: incremental refresh compares it in its original order.
+  const ordered = new WeakMap();
+  function newest(rows) {
+    let result = ordered.get(rows);
+    if (!result) {
+      result = rows.slice().sort(compare('new'));
+      ordered.set(rows, result);
+    }
+    return result;
+  }
+  return { compare, filename, time, newest };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = LibraryOrder;

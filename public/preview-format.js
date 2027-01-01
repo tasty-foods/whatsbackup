@@ -8,7 +8,7 @@ const PreviewFormat = (() => {
     sheet: ['xlsx', 'xls', 'xlsm', 'xlsb', 'xltx', 'ods', 'csv', 'tsv'],
     text: ['docx', 'docm', 'odt', 'pptx', 'pptm', 'odp', 'rtf', 'txt', 'md', 'json', 'xml', 'html', 'htm', 'log', 'yaml', 'yml', 'ics', 'vcf', 'srt', 'vtt'],
     image: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'tif', 'tiff', 'svg', 'heic', 'heif'],
-    video: ['mp4', 'm4v', 'mov', 'webm', 'ogv'],
+    video: ['mp4', 'm4v', 'mov', 'webm', 'ogv', '3gp', '3gpp', 'avi', 'mkv', 'wmv', 'mpeg', 'mpg'],
     audio: ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac', 'weba'],
   };
   const byExtension = new Map(Object.entries(formats).flatMap(([format, extensions]) => extensions.map(ext => [ext, format])));
@@ -25,6 +25,7 @@ const PreviewFormat = (() => {
     'application/xhtml+xml': 'html', 'application/xml': 'xml', 'text/xml': 'xml',
     'application/rtf': 'rtf', 'text/rtf': 'rtf', 'application/json': 'json',
     'image/svg+xml': 'svg', 'video/quicktime': 'mov', 'video/ogg': 'ogv', 'audio/webm': 'weba', 'audio/mp4': 'm4a', 'audio/mpeg': 'mp3',
+    'video/3gpp': '3gp', 'video/x-msvideo': 'avi', 'video/x-matroska': 'mkv', 'video/x-ms-wmv': 'wmv', 'video/mpeg': 'mpeg',
   };
   function extension(record) {
     for (const name of [record.docName, record.originalFilename, record.filename]) {

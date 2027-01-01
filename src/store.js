@@ -27,7 +27,24 @@ function importMatch(id) {
 const session = randomUUID();
 let revision = 0;
 let cachedCounts = null;
+let cachedList = null;                 // visible rows only, newest first
 let byName = null;                     // filename -> its records, built on first use
+
+// Most names have a single owner. Keep a list only for collisions, including
+// hidden and deleted rows, whose original names still cannot be reused.
+function indexName(record) {
+  const prior = byName.get(record.filename);
+  if (!prior) byName.set(record.filename, record);
+  else if (Array.isArray(prior)) prior.push(record);
+  else byName.set(record.filename, [prior, record]);
+}
+function filenameIndex() {
+  if (!byName) {
+    byName = new Map();
+    for (const r of records) indexName(r);
+  }
+  return byName;
+}
 
 // What was added since a revision, for a dashboard that only wants the new
 // items. Only plain additions are remembered. Anything else - a rename, a
@@ -37,14 +54,18 @@ const ADD_LOG_MAX = 2000;
 let addLog = [];                       // the records added since the floor, oldest first
 let floorRev = 0;
 function catalogChanged(added) {
-  revision++; cachedCounts = null;
+  revision++; cachedList = null;
   if (added) {
     addLog.push(added);
     if (addLog.length > ADD_LOG_MAX) addLog.splice(0, addLog.length - ADD_LOG_MAX);
-    if (byName) { const list = byName.get(added.filename); if (list) list.push(added); else byName.set(added.filename, [added]); }
-  } else { floorRev = revision; addLog = []; byName = null; }
+    if (byName) indexName(added);
+    if (cachedCounts && listed(added)) countRecord(cachedCounts, added);
+  } else { floorRev = revision; addLog = []; byName = cachedCounts = null; }
 }
 const catalogRevision = () => `${session}:${revision}`;
+// Learned fields change in memory before the next index rewrite. Until that
+// rewrite bumps the revision, a derived summary must not be reused.
+const stableCatalogRevision = () => fieldTimer || loadFailed ? null : catalogRevision();
 
 // { token, added } when everything since `token` was a plain addition, else
 // null (another session, a change that was not an addition, or too long ago).
@@ -298,17 +319,17 @@ function get(id) { return byId.get(id) || null; }
 // itself (this read survives a damaged line; a parse of its own did not).
 const everyRecord = () => records.slice();
 // Whether any record, set aside or not, is already saved under this name.
-const hasFilename = (name) => records.some((r) => r.filename === name);
+const hasFilename = (name) => filenameIndex().has(name);
 const listed = (r) => !hidden.has(r.id) && !r.purged && !isImportHeld(r);
 // The first listed record a test accepts, without copying or sorting the index.
 const findRecord = (test) => records.find((r) => listed(r) && test(r)) || null;
 // The same by file name, for the media routes, which ask once per request.
 function findByFilename(name, test) {
-  if (!byName) {
-    byName = new Map();
-    for (const r of records) { const list = byName.get(r.filename); if (list) list.push(r); else byName.set(r.filename, [r]); }
-  }
-  return (byName.get(name) || []).find((r) => listed(r) && (!test || test(r))) || null;
+  const hit = filenameIndex().get(name);
+  if (!hit) return null;
+  const accepts = (r) => listed(r) && (!test || test(r));
+  if (Array.isArray(hit)) return hit.find(accepts) || null;
+  return accepts(hit) ? hit : null;
 }
 
 /* ---------------- writing the index ---------------- */
@@ -360,7 +381,10 @@ function keepPreviousCopy() {
 // the flush a power cut shortly after could leave the new name pointing at
 // data that never reached the disk - an index of nothing.
 function rewriteIndex() {
-  if (loadFailed) throw new Error(UNREADABLE);
+  if (loadFailed) {
+    byName = cachedCounts = cachedList = null;
+    throw new Error(UNREADABLE);
+  }
   catalogChanged();
   const tmp = cfg.INDEX_FILE + '.tmp';
   const body = records.slice().sort((a, b) => a.ts - b.ts).map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -397,6 +421,12 @@ function addRecord(rec) {
 }
 
 function listRecords({ kind, since, direction, chat } = {}) {
+  if (!kind && !since && !direction && !chat) {
+    // Callers sort and splice their own copies. Only the private snapshot is
+    // reused, and it retains references to records already in the index.
+    cachedList ||= records.filter(listed).sort((a, b) => b.ts - a.ts);
+    return cachedList.slice();
+  }
   const q = chat ? chat.toLowerCase() : null;
   const out = records.filter((r) => {
     if (!listed(r)) return false;
@@ -411,16 +441,16 @@ function listRecords({ kind, since, direction, chat } = {}) {
   return out.sort((a, b) => b.ts - a.ts);
 }
 
+function countRecord(totals, r) {
+  totals.total++;
+  if (r.kind === 'image') totals.images++;
+  else if (r.kind === 'video') totals.videos++;
+}
 function counts() {
-  if (cachedCounts) return { ...cachedCounts };
-  let images = 0, videos = 0, total = 0;
-  for (const r of records) {
-    if (!listed(r)) continue;
-    total++;
-    if (r.kind === 'image') images++;
-    else if (r.kind === 'video') videos++;
+  if (!cachedCounts) {
+    cachedCounts = { images: 0, videos: 0, total: 0 };
+    for (const r of records) if (listed(r)) countRecord(cachedCounts, r);
   }
-  cachedCounts = { images, videos, total };
   return { ...cachedCounts };
 }
 
@@ -577,7 +607,12 @@ function setField(id, field, value) {
   const r = byId.get(id);
   if (!r || field === 'id' || r[field] === value) return false;
   r[field] = value;
-  if (field === 'alsoFrom' || field === 'gmailAsset') cachedCounts = null;
+  // Membership, ordering or kind may already differ before the delayed flush.
+  if (field === 'ts') cachedList = null;
+  if (['alsoFrom', 'gmailAsset', 'importScreen', 'importKept', 'purged', 'kind', 'source'].includes(field)) {
+    cachedList = cachedCounts = null;
+  }
+  if (field === 'filename') byName = null;
   if (!fieldTimer) {
     fieldTimer = setTimeout(flushFields, 3000);
     if (fieldTimer.unref) fieldTimer.unref();
@@ -588,4 +623,4 @@ function setField(id, field, value) {
 module.exports = { renameChat, retitleChat, renameChats, retitleChats, retitleMany: retitleChats,
   ensureDirs, loadAll, has, get, everyRecord, hasFilename, findRecord, findByFilename,
   addRecord, rememberImport, importMatch, removeRecords, clearCaptions, renameFile, markPurged, updateRecords, setField, flushFields,
-  listRecords, counts, catalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden, isImportHeld, heldImports };
+  listRecords, counts, catalogRevision, stableCatalogRevision, addedSince, health, hide, unhide, hiddenIds, isHidden, isImportHeld, heldImports };

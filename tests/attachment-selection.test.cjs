@@ -117,6 +117,8 @@ if (process.env.WB_TEST_CITATION_CHROME) test('attachment selection and mouse dr
   await click('#share-close');
   await click(result(1) + ' + label input');
   await click(result(2));
+  assert.equal(await page.$$eval('.find-file.picked input:checked', nodes => nodes.length), 2);
+  assert.equal(await page.$$eval('#gallery .tile.selected input:checked', nodes => nodes.length), 3);
   await page.setViewport({ width: 900, height: 650 });
   await snap('attachments-search');
   await click('#find-share');

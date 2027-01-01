@@ -95,14 +95,14 @@
 #find-selection { margin: 8px 0; padding: 9px 12px; }
 .find-file { position: relative; display: grid; min-width: 0; }
 .find-file > button { min-width: 0; }
-.find-file:has(input:checked) > button[data-key] { outline: 2px solid var(--accent); outline-offset: -2px; }
-.find-file:has(input:checked) > button:focus-visible { outline-offset: 2px; }
+.find-file.picked > button[data-key] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.find-file.picked > button:focus-visible { outline-offset: 2px; }
 .find-file:hover .tile-select, .find-file:focus-within .tile-select, .picking .tile-select { opacity: 1; }
 .find-rows .find-file .tile-select { left: 20px; top: 20px; }
 .find-file .tile-share { right: 7px; padding: 0 8px; gap: 5px; font-size: 12px; font-weight: 600; }
-.find-file:has(.find-row) { grid-template-columns: minmax(0,1fr) auto; gap: 6px; align-items: center; }
-.find-file:has(.find-row) .tile-share { position: static; }
-.find-file:has(.find-row) .tile-share span { display: none; }
+.find-rows .find-file { grid-template-columns: minmax(0,1fr) auto; gap: 6px; align-items: center; }
+.find-rows .find-file .tile-share { position: static; }
+.find-rows .find-file .tile-share span { display: none; }
 .find-file .find-tile .find-badge { top: 44px; }
 .find-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 20px 0 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .find-tabs:empty { display: none; }

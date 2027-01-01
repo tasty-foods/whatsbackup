@@ -5,10 +5,17 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
-const sharp = require('sharp');
 const PreviewFormat = require('../../public/preview-format');
-sharp.concurrency(1);
-sharp.cache({ memory: 24, files: 0, items: 30 });
+// Text, sheets and first-frame posters do not need an image decoder.
+let decoder;
+function sharp(...args) {
+  if (!decoder) {
+    decoder = require('sharp');
+    decoder.concurrency(1);
+    decoder.cache({ memory: 24, files: 0, items: 30 });
+  }
+  return decoder(...args);
+}
 const LIMIT = 200000;
 const { WORKBOOKS } = require('./formats');
 const officeFormats = new Set(['.docx', '.docm', '.xlsx', '.pptx', '.pptm', '.odt', '.ods', '.odp']);
@@ -42,7 +49,7 @@ async function duration(file) {
 async function resolveFile({paths, dirs, filename}) {
   if (!filename || path.basename(filename) !== filename) throw new Error('Invalid file name.');
   for (const file of new Set(paths || dirs.map(dir => path.join(dir, filename)))) {
-    try { if ((await fs.stat(file)).isFile()) return file; } catch (_) {}
+    try { const stat = await fs.stat(file); if (stat.isFile()) return {file, stat}; } catch (_) {}
   }
   // Coded so the AI queue can tell "not here now" from "cannot be read".
   throw coded('File is missing or its drive is disconnected.', 'MISSING');
@@ -68,17 +75,26 @@ async function renderPdfPage(pdf, page, edge) {
 }
 
 async function thumbnail(task) {
-  const file = await resolveFile(task);
+  const { file, stat } = await resolveFile(task);
   let source = file;
   if (task.format === 'pdf') {
-    if ((await fs.stat(file)).size > 200 * 1024 * 1024) throw new Error('PDF is too large for a thumbnail.');
+    if (stat.size > 200 * 1024 * 1024) throw new Error('PDF is too large for a thumbnail.');
     source = await withPdf(await fs.readFile(file), async pdf => renderPdfPage(pdf, await pdf.getPage(1), 640));
   } else if (task.extension === 'svg') {
-    if ((await fs.stat(file)).size > 16 * 1024 * 1024) throw new Error('SVG is too large for an image preview.');
+    if (stat.size > 16 * 1024 * 1024) throw new Error('SVG is too large for an image preview.');
     source = await fs.readFile(file);
   } else if (task.format === 'video') {
-    source = (await ffmpeg(['-threads', '1', '-i', file, '-frames:v', '1', '-an', '-vf',
-      'scale=440:440:force_original_aspect_ratio=decrease', '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'])).stdout;
+    // Decode a single frame from the start without probing for duration or
+    // seeking across a cloud file. FFmpeg already returns the finished JPEG.
+    const { stdout } = await ffmpeg(['-loglevel', 'error', '-filter_threads', '1', '-threads', '1',
+      '-protocol_whitelist', 'file', '-i', file, '-frames:v', '1', '-an', '-sn', '-dn', '-vf',
+      'scale=440:440:force_original_aspect_ratio=decrease:flags=fast_bilinear',
+      '-threads', '1', '-q:v', '5', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
+    if (stdout.length < 4 || stdout.readUInt16BE(0) !== 0xffd8 || stdout.readUInt16BE(stdout.length - 2) !== 0xffd9) {
+      throw new Error('This video did not produce a complete preview.');
+    }
+    await savePicture(task.destination, stdout);
+    return task.destination;
   }
   const edge = task.edge || (task.format === 'pdf' ? 640 : 440);
   const resized = sharp(source, { limitInputPixels: 80000000 }).rotate()
@@ -92,7 +108,7 @@ async function savePicture(destination, bytes) {
   await fs.mkdir(path.dirname(destination), { recursive: true });
   const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
   try { await fs.writeFile(temporary, bytes); await fs.rename(temporary, destination); }
-  finally { await fs.rm(temporary, { force: true }); }
+  catch (error) { await fs.rm(temporary, { force: true }).catch(() => {}); throw error; }
 }
 
 function officeParagraphs(xml) {
@@ -116,8 +132,7 @@ async function readPrefix(file, length) {
 }
 
 async function extract(task) {
-  const file = await resolveFile(task);
-  const stat = await fs.stat(file);
+  const { file, stat } = await resolveFile(task);
   if (task.kind === 'video') {
     const seconds = await duration(file);
     const count = Math.min(task.frames || 6, Math.max(1, Math.ceil(seconds / 2)));
@@ -151,8 +166,16 @@ async function extract(task) {
   const sizeLimitMB = isPdf ? 200 : 50;
   const plainPreview = preview && PreviewFormat.of(task) === 'text' && !officeFormats.has(ext);
   if (!plainPreview && stat.size > sizeLimitMB * 1024 * 1024) throw coded(`File exceeds the ${sizeLimitMB} MB reading limit.`, 'TOO_LARGE');
-  const bytes = plainPreview ? await readPrefix(file, Math.min(stat.size, task.compact ? 32768 : LIMIT * 4)) : await fs.readFile(file);
-  if (preview && PreviewFormat.of(task) === 'sheet') return require('./sheet-preview').sheetPreview(bytes, ext.slice(1), task.compact);
+  // A grid cell shows at most seven rows. Read only the beginning of a large
+  // delimited file. Opening the sheet still uses the complete bounded reader.
+  const shortSheet = preview && task.compact && (ext === '.csv' || ext === '.tsv');
+  const prefix = shortSheet ? 128 * 1024 : plainPreview ? (task.compact ? 32768 : LIMIT * 4) : 0;
+  const bytes = prefix ? await readPrefix(file, Math.min(stat.size, prefix)) : await fs.readFile(file);
+  if (preview && PreviewFormat.of(task) === 'sheet') {
+    const result = require('./sheet-preview').sheetPreview(bytes, ext.slice(1), task.compact);
+    if (bytes.length < stat.size) result.truncated = true;
+    return result;
+  }
   if (task.kind === 'image') return { hash: hash(bytes), image: await image(bytes) };
   const chunks = [], scans = [];
   let truncated = false, totalPages = null, cover;

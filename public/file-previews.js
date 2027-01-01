@@ -9,7 +9,22 @@ const FilePreviews = (() => {
   };
   const isRecording = record => record.kind === 'voice' || record.kind === 'audio';
   const previewUrl = record => '/api/media/' + encodeURIComponent(record.id) + '/document-preview';
-  const cardRecords = new WeakMap(), pending = new Map();
+  const cardRecords = new WeakMap(), pending = new Map(), waiting = new Set();
+  // Only compact text or cell previews can stay warm while filtering. Keep
+  // them bound to the current record. Never hold a cover or a full document.
+  const recent = new Map();
+  const CARD_LIMIT = 3;
+  function headingFor(record, label, format) {
+    const ext = format === 'file' ? LibraryOrder.filename(record).match(/\.([a-z0-9]{1,8})$/i)?.[1] : PreviewFormat.extension(record);
+    const type = ext?.toUpperCase() || (isRecording(record) ? 'Audio' : 'File');
+    const duration = label?.seconds ?? label?.duration;
+    let detail = '';
+    if (Number.isFinite(duration) && duration > 0) {
+      const seconds = Math.round(duration);
+      detail = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    } else if (Number.isFinite(record.size) && record.size > 0) detail = fmtBytes(record.size);
+    return [type, detail].filter(Boolean).join(' · ');
+  }
   const columnName = index => {
     let name = '';
     for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name;
@@ -46,13 +61,12 @@ const FilePreviews = (() => {
     body.append(content);
     surface.replaceChildren(title, body);
   }
-  async function readCard(surface) {
-    const record = cardRecords.get(surface);
+  async function readCard(surface, record) {
     const url = previewUrl(record) + '?compact=1';
-    if (!pending.has(url)) pending.set(url, requestJson(url).finally(() => pending.delete(url)));
     try {
+      if (!pending.has(url)) pending.set(url, requestJson(url).finally(() => pending.delete(url)));
       const data = await pending.get(url);
-      if (!surface.isConnected) return;
+      if (!surface.isConnected || cardRecords.get(surface) !== record) return;
       if (data.cover) {
         const img = element('img', 'file-thumbnail');
         img.alt = 'Saved cover of ' + LibraryOrder.filename(record);
@@ -62,41 +76,75 @@ const FilePreviews = (() => {
       }
       const chunk = data.chunks[0];
       if (chunk && (chunk.rows?.length || chunk.text?.trim())) {
+        if (recent.size >= 80) recent.delete(recent.keys().next().value);
+        recent.set(record, { chunk, at: Date.now() });
         cardContents(surface, chunk.section || 'Document', chunk);
       }
     } catch { /* Keep the filename or saved excerpt when the drive is offline. */ }
+    finally { pump(); }
+  }
+  // Scrolling past many documents must not queue a reader for every file.
+  // Leave the waiting ones observed until a reader is available.
+  function pump() {
+    for (const surface of waiting) {
+      const record = cardRecords.get(surface);
+      // A hover popover for a tile already loading can share its request
+      // immediately, even if all the reader slots are busy.
+      if (record && pending.size >= CARD_LIMIT && !pending.has(previewUrl(record) + '?compact=1')) continue;
+      waiting.delete(surface);
+      cards.unobserve(surface);
+      if (surface.isConnected && record) readCard(surface, record);
+    }
   }
   const cards = new IntersectionObserver(entries => {
-    for (const entry of entries) if (entry.isIntersecting) {
-      cards.unobserve(entry.target);
-      readCard(entry.target);
+    for (const entry of entries) {
+      if (entry.isIntersecting) waiting.add(entry.target);
+      else waiting.delete(entry.target);
     }
+    pump();
   }, { rootMargin: '180px' });
+  function removeCard(tile) {
+    const surface = tile.querySelector('.filetile');
+    if (!surface) return;
+    cards.unobserve(surface);
+    waiting.delete(surface);
+    cardRecords.delete(surface);
+  }
 
   function decorateCard(tile, record, label) {
     const surface = tile.querySelector('.filetile');
     if (!surface) return;
     tile.classList.add('has-file-preview');
-    if (isRecording(record)) {
-      if (label?.transcript?.trim()) cardContents(surface, 'Transcript', { text: label.transcript });
-      return;
-    }
-    if (record.kind !== 'document') return;
+    if (!isRecording(record) && record.kind !== 'document') return;
     const format = PreviewFormat.of(record);
-    if (label?.caption?.trim() && label.caption !== LibraryOrder.filename(record)) cardContents(surface, 'Document', { text: label.caption });
+    const heading = headingFor(record, label, format);
+    const recording = isRecording(record) || format === 'audio';
+    const first = [recording && label?.transcript, label?.caption, label?.summary, label?.title]
+      .find(text => typeof text === 'string' && text.trim() && text !== LibraryOrder.filename(record));
+    if (first) {
+      const title = recording && first === label?.transcript ? heading + ' · Transcript' : heading;
+      cardContents(surface, title, { text: first.slice(0, first === label?.summary ? 90 : 500) });
+    } else {
+      const kind = surface.querySelector('.filekind');
+      if (kind) kind.textContent = heading;
+      else surface.append(element('span', 'filekind', heading));
+      surface.classList.add('file-summary');
+    }
+    if (recording) return;
     if (['pdf', 'image', 'video'].includes(format)) {
       const img = element('img', 'file-thumbnail');
       img.alt = format === 'pdf' ? 'First page of ' + LibraryOrder.filename(record) : 'File preview';
       img.loading = 'lazy'; img.decoding = 'async';
       img.onload = () => { surface.className = 'filetile visual-preview'; surface.replaceChildren(img); };
-      img.onerror = () => {
-        if (format === 'image' && ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif'].includes(PreviewFormat.extension(record))
-          && record.size < 8 * 1024 * 1024 && img.getAttribute('src') !== record.serve) img.src = record.serve;
-        else img.remove();
-      };
+      img.onerror = () => img.remove();
       img.src = thumbUrl(record);
       surface.append(img);
     } else if (format === 'text' || format === 'sheet') {
+      const saved = recent.get(record);
+      if (saved && Date.now() - saved.at < 60000) {
+        cardContents(surface, saved.chunk.section || 'Document', saved.chunk);
+        return;
+      }
       cardRecords.set(surface, record);
       cards.observe(surface);
     }
@@ -193,9 +241,20 @@ const FilePreviews = (() => {
       const media = element(format === 'image' ? 'img' : format, 'document-media');
       const converted = thumbUrl(record) + '?size=large';
       if (format === 'image') media.alt = LibraryOrder.filename(record);
-      else { media.controls = true; media.preload = 'metadata'; }
+      else {
+        media.controls = true; media.preload = 'metadata';
+        if (format === 'video') media.poster = thumbUrl(record);
+      }
       media.onerror = () => {
         if (format === 'image' && media.getAttribute('src') !== converted) media.src = converted;
+        else if (format === 'video') {
+          unavailable(panel, record, 'This video cannot play here. Open the original in a video player.');
+          const still = element('img', 'document-cover');
+          still.alt = 'Video preview';
+          still.onerror = () => still.remove();
+          still.src = thumbUrl(record);
+          panel.prepend(still);
+        }
         else readDocument(panel, record, 'This file could not be displayed.');
       };
       media.src = ['tif', 'tiff', 'svg', 'heic', 'heif'].includes(PreviewFormat.extension(record)) ? converted : record.serve;
@@ -215,5 +274,5 @@ const FilePreviews = (() => {
       if (record) readDocument(frame.parentElement, record, 'This PDF could not be opened. Check that the file is available on this PC or its cloud drive.');
     }
   });
-  return { decorateCard, resetCards: () => cards.disconnect(), layout, recording, setTranscript, documentViewer, isRecording };
+  return { decorateCard, removeCard, resetCards: () => { cards.disconnect(); waiting.clear(); }, layout, recording, setTranscript, documentViewer, isRecording };
 })();

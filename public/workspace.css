@@ -658,7 +658,7 @@ html[data-layout="list"] .tile-open { border-radius:4px; }
 .thread-body { min-height:0; overscroll-behavior:contain; }
 .thread-placeholder.empty-state { margin:auto; }
 @media(min-width:701px) {
-  body:has(#view-convo:not(.hidden)) { overflow:hidden; }
+  body[data-view="convo"] { overflow:hidden; }
   .app-workspace:has(> #view-convo:not(.hidden)) > .banner { flex:none; }
 }
 

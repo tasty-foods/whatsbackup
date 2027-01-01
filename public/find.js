@@ -105,7 +105,9 @@
     const outside = new Set(selected.keys());
     for (const check of resultsEl.querySelectorAll('[data-pick]')) {
       const id = items.get(check.dataset.pick)?.record?.id;
-      check.checked = selected.has(id);
+      const picked = selected.has(id);
+      if (check.checked !== picked) check.checked = picked;
+      check.closest('.find-file').classList.toggle('picked', picked);
       outside.delete(id);
     }
     el('find-selection-count').textContent = num(selected.size) + ' selected' + (outside.size ? ' (' + num(outside.size) + ' outside this view)' : '');
@@ -432,7 +434,7 @@
     let icon, title, kind = '', line = '', meta = [];
     if (it.record) {
       const rec = it.record;
-      icon = it.type === 'image' || it.type === 'video' ? thumb(rec, it.type) : ICON[it.type] || ICON.document;
+      icon = QuickPreview.visual(rec) ? thumb(rec, it.type) : ICON[it.type] || ICON.document;
       title = titleOf(it);
       kind = it.type === 'document' ? fileKind(rec) : MEDIA_WORD[rec.kind] || '';
       line = lineOf(it);
@@ -1096,7 +1098,7 @@
   });
 
   window.addEventListener('resize',()=>{if (box.value && !view.classList.contains('hidden')) boxChanged();});
-  window.Find = { enter, leave, ask, run, focus, dragIds, refresh: () => loadInfo(true) };
+  window.Find = { enter, leave, ask, run, focus, dragIds, previewRecord: key => items.get(key)?.record, refresh: () => loadInfo(true) };
   syncAi();
   if (typeof currentView !== 'undefined' && currentView === 'search') enter();
   window.addEventListener('hashchange', openCitation);

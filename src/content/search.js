@@ -21,7 +21,13 @@ function sanitizePlan(plan, query) {
   const groups = clean(plan?.groups);
   return groups.length ? { groups, exclude: clean(plan.exclude) } : localPlan(query);
 }
-const has = (text, term) => (' ' + text + ' ').includes(' ' + term + ' ') || (term.length > 3 && (' ' + text + ' ').includes(' ' + term + 's '));
+// Compile the literal spellings once per query. Wrapping a full passage in
+// spaces for every synonym and plural was especially costly on large scans.
+function wordsIn(group) {
+  if (!group.length) return /(?!)/;
+  const variants = group.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (word.length > 3 ? 's?' : ''));
+  return new RegExp('(?:^| )(?:' + variants.join('|') + ')(?= |$)');
+}
 const flat = label => [label.caption, label.summary, label.scene, label.text_in_image, ...(Array.isArray(label.subjects) ? label.subjects : []), ...(Array.isArray(label.tags) ? label.tags : []), ...(Array.isArray(label.details) ? label.details : [])].filter(x => typeof x === 'string').join('. ');
 function passages(record, label) {
   const out = [];
@@ -40,26 +46,32 @@ function passages(record, label) {
 }
 function rank(entries, plan, { partial = false, scope = 'all' } = {}) {
   if (!plan.groups.length) return [];
+  const words = plan.groups.flat();
+  const groups = plan.groups.map(wordsIn);
+  const blocked = wordsIn([...plan.exclude.flat(), ...words.flatMap(word => ['no ' + word, 'not ' + word, 'without ' + word])]);
   const hits = [];
   for (const entry of entries) {
     let best;
     for (const p of entry.passages) {
       if (scope === 'content' && p.metadata) continue;
       if (scope === 'names' && !p.metadata) continue;
-      if (plan.exclude.some(group => group.some(word => has(p.normalized, word)))) continue;
       // Every group must be present (unless partial matches are asked for), so
       // the test stops at the first one that is not: this runs for every
       // passage of every file on each search.
-      const groupHit = group => group.some(word => has(p.normalized, word));
-      const matched = partial ? plan.groups.filter(groupHit).length : (plan.groups.every(groupHit) ? plan.groups.length : 0);
-      if (!matched || (!partial && matched < plan.groups.length)) continue;
+      let matched = 0;
+      for (const group of groups) {
+        if (group.test(p.normalized)) matched++;
+        else if (!partial) break;
+      }
+      if (!matched || (!partial && matched < groups.length)) continue;
       // A word explicitly negated in the evidence must not support a positive request.
-      if (plan.groups.some(group => group.some(word => ['no ', 'not ', 'without '].some(prefix => has(p.normalized, prefix + word))))) continue;
+      if (blocked.test(p.normalized)) continue;
       const score = matched / plan.groups.length * 100 + (p.generatedName ? -2 : p.metadata ? 0 : 15) + (p.seconds != null || p.page != null ? 5 : 0);
-      const firstWord = plan.groups.flat().find(word => p.text.toLowerCase().includes(word));
-      const offset = Math.max(0, firstWord ? p.text.toLowerCase().indexOf(firstWord) - 65 : 0);
-      const match = { id: entry.id, score, excerpt: p.text.slice(offset, offset + 300), evidence: p.evidence, seconds: p.seconds, page: p.page, section: p.section, verificationText: p.text.slice(0, 2200) };
-      if (!best || score > best.score) best = match;
+      if (best && score <= best.score) continue;
+      const lower = p.text.toLowerCase();
+      const firstWord = words.find(word => lower.includes(word));
+      const offset = Math.max(0, firstWord ? lower.indexOf(firstWord) - 65 : 0);
+      best = { id: entry.id, score, excerpt: p.text.slice(offset, offset + 300), evidence: p.evidence, seconds: p.seconds, page: p.page, section: p.section, verificationText: p.text.slice(0, 2200) };
     }
     if (best) hits.push(best);
   }
@@ -85,18 +97,36 @@ async function entries() {
   building = refresh().finally(() => { building = null; });
   return building;
 }
+// Search already reads each picture's label to index its words. Keep just
+// the kind alongside the index so sorting and filtering large photo results
+// don't need a second pass through the same label JSON. A new generation
+// starts on image label edits, a restored database or an external writer.
+function imageKinds(ai, old) {
+  try {
+    const db = ai.db();
+    const version = ai.kindRevision(['image']) + '/' + db.prepare('PRAGMA data_version').get().data_version;
+    if (old && old.db === db && old.version === version) return old;
+    return { db, version, values: new Map() };
+  } catch { return null; }
+}
+function imageKindCache() {
+  if (!cache) return null;
+  cache.images = imageKinds(require('../ai/store'), cache.images);
+  return cache.images?.values || null;
+}
 async function refresh() {
   const store = require('../store'), ai = require('../ai/store');
   const catalog = typeof store.catalogRevision === 'function' ? store.catalogRevision() : null;
-  const revision = ai.revision();
+  const kinds = ['image', 'video', 'document', 'audio'];
+  const revision = typeof ai.kindRevision === 'function' ? ai.kindRevision(kinds) : ai.revision();
   if (cache && catalog != null && cache.catalog === catalog && cache.revision === revision) return cache.rows;
   // A long first build lets capture and the dashboard in now and then.
   const readLabel = labelReader(ai), breathe = breather();
-  const old = cache || { byId: new Map(), stamps: new Map() };
+  const old = cache || { byId: new Map() };
+  const images = imageKinds(ai, old.images);
   const records = cache && catalog != null && cache.catalog === catalog ? cache.records : store.listRecords({}).filter(r => !r.sample);
   await breathe();
   // Which labels exist now, and when each was written, without their text.
-  const kinds = ['image', 'video', 'document', 'audio'];
   const stamps = new Map();
   let changed = null;
   if (typeof ai.labelStamps === 'function') {
@@ -119,14 +149,17 @@ async function refresh() {
     else {
       let label = null;
       if (s) label = changed ? changed.get(rec.id) : readLabel(s.kind, rec.id);
+      if (images && rec.kind === 'image' && (!s || s.kind === 'image')) {
+        images.values.set(rec.id, String(label?.kind || '').trim().toLowerCase());
+      }
       entry = { id: rec.id, kind: rec.kind, passages: passages(rec, label), stamp, meta };
-      await breathe();
     }
+    if (entry !== prev || rows.length % 512 === 0) await breathe();
     byId.set(rec.id, entry);
     rows.push(entry);
   }
   if (!cache || cache.revision !== revision) checked.clear();
-  cache = { catalog, revision, records, byId, rows };
+  cache = { catalog, revision, records, byId, rows, images };
   return rows;
 }
 // Answers of the AI check, so asking the same thing twice is paid once.
@@ -149,7 +182,8 @@ async function search({ query, understand = false, scope = 'all' }) {
       usedAI = true;
     } catch (e) { notice = e.message + ' Showing local index matches.'; }
   }
-  const indexed = await entries();
+  // A request made of only filler words cannot rank any passage.
+  const indexed = plan.groups.length ? await entries() : [];
   let matches = rank(indexed, plan, { scope });
   let verified = false;
   // Keep every part of a private document local, including generated titles
@@ -188,4 +222,4 @@ async function search({ query, understand = false, scope = 'all' }) {
   }
   return { query, matches: matches.map(({ verificationText, ...match }) => match), total: matches.length, understood: usedAI, verified, concepts: plan.groups.map(g => g[0]), notice };
 }
-module.exports = { normalize, localPlan, sanitizePlan, passages, rank, search, entries, invalidate };
+module.exports = { normalize, localPlan, sanitizePlan, passages, rank, search, entries, invalidate, imageKindCache };

@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -12,7 +13,7 @@ const { createImporter } = require('../src/keyphone-import');
 const png = background => sharp({ create: { width: 5, height: 4, channels: 3, background } }).png().toBuffer();
 const idFor = bytes => 'kp_' + createHash('sha256').update(bytes).digest('hex');
 
-function fixture(t, { enabled = true, available = true } = {}) {
+function fixture(t, { enabled = true, available = true, watch } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-keyphone-import-'));
   const root = path.join(home, 'KeyphoneDesk'), images = path.join(home, 'Library', 'images');
   const records = new Map(), backup = [], ai = [], writes = [];
@@ -33,7 +34,7 @@ function fixture(t, { enabled = true, available = true } = {}) {
     },
   };
   const service = createImporter({
-    root: available ? root : null, images, store, settings,
+    root: available ? root : null, images, store, settings, watch, cfg: {}, cloudPathsFor: () => [],
     notifyBackup: record => backup.push(record.id), notifyAI: record => ai.push(record.id),
   });
   t.after(async () => {
@@ -58,6 +59,83 @@ function fixture(t, { enabled = true, available = true } = {}) {
   }
   return { home, root, images, records, backup, ai, writes, store, service, put, previews };
 }
+
+function fakeWatcher() {
+  const current = new EventEmitter();
+  current.close = () => { current.closed = true; current.emit('close'); };
+  return current;
+}
+
+test('a quiet phone folder sleeps between safety scans and reacts promptly to batches of changes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const monitors = [];
+  const f = fixture(t, { watch(dir, options, changed) {
+    const monitor = Object.assign(fakeWatcher(), { dir, options, changed });
+    monitors.push(monitor);
+    return monitor;
+  } });
+  const scans = t.mock.method(f.store, 'health');
+  f.put('Received/note.txt', 'ignored');
+  f.service.init();
+  await f.service.check();
+  const [monitor] = monitors;
+  assert.equal(monitor.dir, f.root);
+  assert.deepEqual(monitor.options, { recursive: true, persistent: false });
+  monitor.changed('change', 'sms.dat');
+  t.mock.timers.tick(179999);
+  assert.equal(scans.mock.callCount(), 1);
+  t.mock.timers.tick(1);
+  assert.equal(f.service.status().running, true, 'periodic scan catches missed changes');
+  await f.service.check();
+  const photo = await png('gold');
+  f.put('USB/sub/image.png', photo);
+  monitor.changed('rename', 'USB');
+  monitor.changed('change', 'USB\\sub\\image.png');
+  t.mock.timers.tick(1499);
+  assert.equal(f.service.status().running, false);
+  t.mock.timers.tick(1);
+  assert.equal(f.service.status().running, true);
+  monitor.changed('change', 'Received/new.png');
+  await f.service.check();
+  assert.equal(f.records.size, 1);
+  assert.deepEqual(f.backup, [idFor(photo)]);
+  t.mock.timers.tick(1500);
+  assert.equal(f.service.status().running, true, 'events during a scan trigger a follow-up');
+  await f.service.check();
+  assert.equal(scans.mock.callCount(), 4);
+  assert.equal(monitors.length, 1);
+  monitor.emit('error', Error('watch lost'));
+  assert.equal(monitor.closed, true);
+  t.mock.timers.tick(20000);
+  assert.equal(f.service.status().running, true, 'watch failure restores regular polling');
+  await f.service.check();
+  assert.equal(monitors.length, 2);
+  monitors[1].changed('change', null);
+  f.service.configure(false);
+  assert.equal(monitors[1].closed, true);
+  t.mock.timers.tick(200000);
+  assert.equal(scans.mock.callCount(), 5);
+  f.service.configure(true);
+  await f.service.check();
+  assert.equal(monitors.length, 3);
+  await f.service.shutdown();
+  assert.equal(monitors[2].closed, true);
+  t.mock.timers.tick(200000);
+  assert.equal(scans.mock.callCount(), 6);
+});
+
+test('a failed folder subscription retains the original retry interval and validates new files', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { watch() { throw Error('unsupported'); } });
+  f.put('Received/note.txt', 'ignored');
+  f.service.init();
+  await f.service.check();
+  f.put('Received/image.png', await png('lime'));
+  t.mock.timers.tick(20000);
+  assert.equal(f.service.status().running, true);
+  await f.service.check();
+  assert.equal(f.records.size, 1);
+});
 
 test('legacy preview consent alone never writes to the Library or queues cloud or AI work', async t => {
   const f = fixture(t, { enabled: false });

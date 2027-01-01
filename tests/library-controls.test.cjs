@@ -15,6 +15,39 @@ function part(file, from, to) {
 }
 const app = (from, to) => part('app.js', from, to);
 
+test('cached source and time filters preserve order, shared sources and edits', () => {
+  const bySource = vm.runInNewContext(app('const SOURCES = [', '// Filter state lives up here') + 'rowsBySource');
+  const { newest } = require('../public/library-order');
+  const rows = [
+    { id:'old', ts:1, alsoFrom:{keyphone:'shared'} },
+    { id:'new', ts:9, source:'keyphone', alsoFrom:{keyphone:'same'} },
+    { id:'other', ts:4, source:'gmail' },
+  ];
+  const bucket = bySource(rows);
+  assert.equal(bucket, bySource(rows));
+  assert.deepEqual(Array.from(bucket.whatsapp, r => r.id), ['old']);
+  assert.deepEqual(Array.from(newest(bucket.keyphone), r => r.id), ['new','old']);
+  assert.deepEqual(Array.from(bucket.keyphone, r => r.id), ['old','new']);
+  assert.equal(newest(rows), newest(rows));
+  const changed = [{...rows[0], ts:15, alsoFrom:{}}, ...rows.slice(1)];
+  assert.equal(bySource(changed).keyphone.length, 1);
+  assert.deepEqual(newest(changed).map(r => r.id), ['old','new','other']);
+});
+
+test('cached project and tag filters follow replacement labels and keep first same-name chat', () => {
+  const state = { chatGroups:new Map([[1,{chatName:'A',groupId:'first'}],[2,{chatName:'A',groupId:'second'}]]),
+    labels:new Map([[1,{label:{tags:['Warm','warm','blue']}}],[2,{label:{tags:['Warm']}}]]) };
+  const filters = vm.runInNewContext(app('let countedLabels,', 'const hasTag =') + app('let indexedChats,', '// The distinct projects')
+    + '({tagCounts,chatGroupIdForName})', { state });
+  assert.equal(filters.chatGroupIdForName('A'), 'first');
+  assert.equal(filters.tagCounts(2)[0].count, 2);
+  assert.equal(filters.tagCounts(1).length, 2);
+  state.chatGroups = new Map([[2,{chatName:'A',groupId:'second'}]]);
+  state.labels = new Map();
+  assert.equal(filters.chatGroupIdForName('A'), 'second');
+  assert.equal(filters.tagCounts(1).length, 0);
+});
+
 test('empty Library offers the next available action for each source, search or favourite', () => {
   const context = { F: {}, lastStateSeen: {}, allItems: [], window: { Workspace: { isFavorite: () => false } } };
   const empty = vm.runInNewContext([

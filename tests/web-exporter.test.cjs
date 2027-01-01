@@ -75,9 +75,12 @@ test('a second export asked for while one is written gets that same export', asy
   assert.equal(first, second, 'the same export, not a second one writing into the same folder');
   const one = await first;
   assert.ok(fs.existsSync(one.index));
-  // Once it is written, a new export can start.
+  // Only the overlapping requests must share a directory. A later export
+  // can legitimately cross a second boundary and receive a different stamp.
+  assert.equal(fs.readdirSync(path.join(root, 'exports')).length, 1);
   const next = exporter.exportTranscript();
   assert.notEqual(next, first);
-  await next;
-  assert.equal(fs.readdirSync(path.join(root, 'exports')).length, 1);
+  const later = await next;
+  assert.ok(fs.existsSync(later.index));
+  assert.equal(fs.readdirSync(path.join(root, 'exports')).length, new Set([one.dir, later.dir]).size);
 });

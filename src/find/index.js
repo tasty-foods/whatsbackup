@@ -339,6 +339,7 @@ async function find(raw, { ai: useAi = true, check = true, deep = false, offset 
     say({ type: 'results', stage, plan: state.plan, groups: state.groups, counts: state.counts, origins: state.origins, total: state.total, top: state.top, loose: state.loose, coverage: state.coverage, ms: Date.now() - started });
   };
   if (!query) return finish();
+  if (stopped()) return state;
   // A user-assigned photo name is a strict local filter. A sender with the
   // same name, or a semantic near-match, cannot identify a face.
   const people = require('../people').lookup(query);
@@ -359,18 +360,18 @@ async function find(raw, { ai: useAi = true, check = true, deep = false, offset 
   const ordered = (p) => (['newest', 'oldest', 'relevance'].includes(sort) ? { ...p, sort } : p);
   // A date that was read into the request and finds nothing is let go.
   const look = async (p, options) => {
-    const found = await retrieve.run(p, options);
-    if (found.total || !p.fallback || stopped()) return [p, found];
+    const found = await retrieve.run(p, { ...options, signal });
+    if (stopped() || found.total || !p.fallback) return [p, found];
     const other = ordered(p.fallback);
-    return [other, await retrieve.run(other, options)];
+    return [other, await retrieve.run(other, { ...options, signal })];
   };
   let [local, found] = await look(ordered(planner.localPlan(query, now, ctx)), { expand });
   let plan = local;
   if (stopped()) return state;
   show('words', local, found);
 
-  const allowed = aiState();
   if (!useAi) return finish();
+  const allowed = aiState();
   if (!allowed.on) { if (allowed.why !== 'off' || query.split(' ').length > 1) notice('ai-' + allowed.why, WHY[allowed.why]); return finish(); }
   // A request that was dropped while the words were looked up is not sent anywhere.
   if (stopped()) return state;

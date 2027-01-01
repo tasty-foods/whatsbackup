@@ -1,5 +1,11 @@
 # WhatsBackUp
 
+**Version 2.23.0** · Large libraries load in smaller batches. Source filters, selection and local search reuse work while your archive is unchanged. Routine tray notices are silent. **Settings → AI & search → Background workload → Quiet** groups those notices during busy periods. Important alerts still follow your notification settings.
+
+Hover over a file icon in List view or a search result to see a larger preview. Video tiles load still frames near the visible area and only start muted playback after an intentional hover. Document previews use supported files and existing transcripts. Other files show the available details. **Esc** dismisses the preview.
+
+With Keyphone photo imports enabled, Windows folder notifications trigger checks for new USB and Bluetooth photos. A safety scan runs every three minutes in case Windows misses a change. If watching is unavailable, the app checks every 20 seconds. Existing backup schedules stay in place.
+
 **Version 2.22.0** · In **Contacts**, use the source filters to compare original cards. Your main Google account supplies preferred names and is the default destination. **Auto-fix** selects up to 50 existing cards at a time for review. The name and at least one phone number or email must agree. Saving only appends missing details. Choose **Compare & sync** for new cards or another destination.
 
 Choose **ControlGrid OS → Connect team** and sign in to compare office contacts. The team directory is read only in WhatsBackUp and never supplies fields to automatic copies, SMS or Google updates. An exact number or email can show a possible office match. Review it in the original record. **Contacts → History** shows up to 500 local changes and contact offers starting with this release.

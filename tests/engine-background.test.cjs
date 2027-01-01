@@ -84,6 +84,77 @@ test('performance diagnostics only sample on demand and share one measurement', 
   assert.equal(timers.active.size, 0);
 });
 
+test('backup badge reuses verified coverage until the first expiry, archive change, copy or reconnect', async () => {
+  let now = Date.now(), revision = 1, scans = 0, online = true;
+  const cfg = { CLOUD_ROOT: 'cloud', IMAGES_DIR: 'local' };
+  const row = id => ({ id, kind: 'image', filename: id + '.jpg', size: 20 });
+  const records = [row('one'), row('two')], hidden = new Set();
+  const cloud = new Set([path.join('cloud', 'one.jpg')]);
+  const backup = fixture('backup.js', {
+    './config': cfg,
+    './store': {
+      get: id => records.find(r => r.id === id),
+      catalogRevision: () => revision,
+      hiddenIds: () => hidden,
+      listRecords: () => { scans++; return records; },
+    },
+    './cloud-catalog': { pathFor: () => null },
+    './cloud-io': require('../src/cloud-io'),
+    './storage-layout': { cloudRelative: rec => rec.filename },
+    fs: { promises: {
+      async stat(file) {
+        if (path.dirname(file) !== 'local' && (!online || (file !== cfg.CLOUD_ROOT && !cloud.has(file)))) {
+          throw Object.assign(Error('missing'), { code: 'ENOENT' });
+        }
+        return { isDirectory: () => file === cfg.CLOUD_ROOT, isFile: () => file !== cfg.CLOUD_ROOT, size: 20 };
+      },
+      async mkdir() {},
+      async copyFile(_, to) { cloud.add(to); },
+      async rename(from, to) { assert(cloud.delete(from)); cloud.add(to); },
+    } },
+  }, { Date: { now: () => now } });
+
+  const [counts, full] = await Promise.all([backup.status({ ids: false }), backup.status()]);
+  assert.equal(scans, 1);
+  assert.equal(counts.onlyHereIds, undefined);
+  assert.deepEqual([...full.onlyHereIds], ['two']);
+  full.onlyHereIds.push('stale');
+  full.byKind.image.total = 999;
+  cloud.add(path.join('cloud', 'two.jpg'));
+  now += 119999;
+  const cached = await backup.status();
+  assert.deepEqual([...cached.onlyHereIds], ['two']);
+  assert.equal(cached.byKind.image.total, 2);
+  assert.equal(scans, 1);
+  now++;
+  assert.equal((await backup.status()).onCloud, 2);
+  assert.equal(scans, 2);
+  records.push(row('three'));
+  revision++;
+  assert.deepEqual([...(await backup.status()).onlyHereIds], ['three']);
+  assert.equal((await backup.sweep({ ids: ['three'] })).copied, 1);
+  const copied = await backup.status();
+  assert.equal(copied.onCloud, 3);
+  assert.equal(copied.sweep.copied, 1);
+  hidden.add('two');
+  revision++;
+  assert.equal((await backup.status()).total, 2);
+  online = false;
+  now += 31000;
+  const offline = await backup.status();
+  assert.equal(offline.available, false);
+  assert.equal(offline.onCloud, 2);
+  online = true;
+  cloud.delete(path.join('cloud', 'one.jpg'));
+  now += 31000;
+  const reconnected = await backup.status();
+  assert.equal(reconnected.available, true);
+  assert.deepEqual([...reconnected.onlyHereIds], ['one']);
+  cloud.delete(path.join('cloud', 'three.jpg'));
+  now += 36 * 60000;
+  assert.equal((await backup.status()).onCloud, 0);
+});
+
 test('the archive revision changes for captures, quarantine, restore and same-count edits', () => {
   const files = new Map(), open = [];
   const missing = () => Object.assign(Error('missing'), { code: 'ENOENT' });

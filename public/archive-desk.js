@@ -187,10 +187,10 @@ window.ArchiveDesk = (() => {
     recent=rows;
     strip.innerHTML=rows.map((r,i)=>{
       const title=esc(r.caption || libraryTitle(r) || r.filename || r.kind);
-      const visual=['image','video'].includes(r.kind);
-      const image=visual ? '<img src="/api/thumbnail/'+encodeURIComponent(r.id)+'" alt="">' : '';
+      const visual=QuickPreview.visual(r);
+      const image=visual ? '<img loading="lazy" decoding="async" src="/api/thumbnail/'+encodeURIComponent(r.id)+'" alt="">' : '';
       const mark=visual?'photo':['audio','voice'].includes(r.kind)?'voice':'layers';
-      return '<button type="button" data-recent="'+i+'" title="'+title+'"><span class="recent-art">'+icon(mark)+image+'</span><strong>'+title+'</strong><small>'+esc(r.chat || date(r.ts))+'</small></button>';
+      return '<button type="button" data-recent="'+i+'" data-preview-id="'+esc(r.id)+'" title="'+title+'"><span class="recent-art">'+icon(mark)+image+'</span><strong>'+title+'</strong><small>'+esc(r.chat || date(r.ts))+'</small></button>';
     }).join('');
     strip.querySelectorAll('[data-recent]').forEach(button=>window.FileActions.enableDrag(button, rows[button.dataset.recent]));
     strip.closest('section').hidden=!rows.length;

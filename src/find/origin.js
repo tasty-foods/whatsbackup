@@ -84,13 +84,18 @@ function copyOfAi(rec, all) {
 
 /* ---------------- what the AI said a picture is ---------------- */
 function kindsOf(ids) {
-  const out = new Map();
+  const cached = require('../content/search').imageKindCache?.();
+  const out = cached || new Map();
+  const missing = cached ? ids.filter(id => !cached.has(id)) : ids;
+  if (!missing.length) return out;
   try {
     const db = require('../ai/store').db();
-    for (let i = 0; i < ids.length; i += 500) {
-      const some = ids.slice(i, i + 500);
+    for (let i = 0; i < missing.length; i += 500) {
+      const some = missing.slice(i, i + 500);
       const rows = db.prepare(`SELECT ref_id, json_extract(label_json, '$.kind') kind FROM ai_labels
         WHERE kind = 'image' AND json_valid(label_json) AND ref_id IN (${some.map(() => '?').join(',')})`).all(...some);
+      // An unread image is a known result too. A failed query is retried.
+      if (cached) for (const id of some) out.set(id, '');
       for (const row of rows) out.set(row.ref_id, String(row.kind || '').trim().toLowerCase());
     }
   } catch (_) { /* not read by the AI: nothing says it was made on a screen */ }

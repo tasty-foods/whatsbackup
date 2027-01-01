@@ -409,6 +409,40 @@ function logTail(file) {
   finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} } }
 }
 
+// Library tiles, search, the viewer and file actions only need these fields.
+// Leave import receipts, content hashes, screening evidence and internal paths
+// in the engine. Each snapshot is taken synchronously with its revision, before
+// yielding to other requests. A rename during a transfer appears next time.
+function libraryRow(r) {
+  return {
+    id: r.id, ts: r.ts, kind: r.kind, dir: r.dir, chat: r.chat, size: r.size,
+    filename: r.filename, serve: r.serve, mimetype: r.mimetype, caption: r.caption,
+    docName: r.docName, originalFilename: r.originalFilename, source: r.source,
+    importedAt: r.importedAt, originalTimestamp: r.originalTimestamp,
+    sender: r.sender, gmailAccount: r.gmailAccount, subject: r.subject,
+    alsoFrom: r.alsoFrom && { ...r.alsoFrom }, sample: r.sample, localPreview: r.localPreview,
+  };
+}
+const LIST_BATCH = 512;
+async function sendRows(res, rows) {
+  if (rows.length <= LIST_BATCH) return res.json(rows);
+  // Avoid a single archive-sized JSON string, UTF-8 buffer and ETag hash.
+  // Respect socket backpressure and stop work if the window closes.
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  const { pipeline } = require('node:stream/promises');
+  await pipeline(async function* () {
+    for (let i = 0; i < rows.length; i += LIST_BATCH) {
+      if (i) await new Promise(resolve => setImmediate(resolve));
+      if (res.destroyed) return;
+      const chunk = JSON.stringify(rows.slice(i, i + LIST_BATCH));
+      yield (i ? ',' : '[') + chunk.slice(1, -1);
+    }
+    yield ']';
+  }, res).catch(error => {
+    if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE' && error.code !== 'ECONNRESET') throw error;
+  });
+}
+
 function createApp() {
   const app = express();
   for (const verb of ['get', 'post']) {
@@ -494,16 +528,17 @@ function createApp() {
     if (!rec || rec.purged || (!document && !['image', 'sticker', 'video'].includes(rec.kind))) return res.status(404).end();
     try {
       const large = document && previewFormat.of(rec) === 'image' && req.query.size === 'large';
-      let file = await require('./content/files').thumbnail(rec, large);
+      let file = await require('./content/files').thumbnail(rec, large, imaging.cachedThumbnailAsync || imaging.cachedThumbnail);
       if (!file && rec.kind === 'video') {
-        // A poster made earlier is used as it is, without looking for the video first.
-        if (typeof imaging.cachedThumbnail === 'function') { try { file = await imaging.cachedThumbnail(rec.id); } catch (_) { file = null; } }
         // A poster that could not be made a short while ago is not tried again
         // on every view: the placeholder is sent, and the browser may keep it briefly.
-        if (!file && imaging.thumbnailFailed?.(rec.id)) return placeholder(res, 'private, max-age=600');
-        const local = file ? null : await require('./backup').localPathFor(rec);
+        if (imaging.thumbnailFailed?.(rec.id)) return placeholder(res, 'private, max-age=600');
+        const local = await require('./backup').localPathFor(rec);
         if (local) { try { file = await imaging.thumbnail(rec, local); } catch (_) { file = null; } }
       }
+      // A document card can retain its filename/description if a video
+      // attachment has no decodable frame.
+      if (!file && document) return res.status(422).set('Cache-Control', 'no-store').end();
       if (!file) return placeholder(res);
       res.set('Cache-Control', 'private, max-age=86400').sendFile(file);
     }
@@ -584,6 +619,8 @@ function createApp() {
 
   app.get('/api/list', (req, res) => {
     const { kind, dir, chat } = req.query;
+    const compact = req.query.compact === '1';
+    if (compact) res.set('Cache-Control', 'private, no-store');
     // With ?after=<token> only what was added since that token is sent, when
     // the store can vouch that nothing else changed. Otherwise the whole list.
     if (req.query.after && typeof store.addedSince === 'function') {
@@ -592,12 +629,13 @@ function createApp() {
         const q = chat ? String(chat).toLowerCase() : null;
         const added = delta.added.filter(r => (!kind || r.kind === kind) && (!dir || r.dir === dir) && (!q || (r.chat || '').toLowerCase().includes(q)));
         const token = delta.token || store.catalogRevision();
-        return res.set('X-Archive-Revision', token).json({ added, token });
+        return res.set('X-Archive-Revision', token).json({ added: compact ? added.map(libraryRow) : added, token });
       }
     }
     const since = req.query.since ? parseInt(req.query.since, 10) : 0;
     const records = store.listRecords({ kind: kind || undefined, direction: dir || undefined, chat: chat || undefined, since: since || undefined });
-    res.set('X-Archive-Revision', store.catalogRevision()).json(records);
+    res.set('X-Archive-Revision', store.catalogRevision());
+    return compact ? sendRows(res, records.map(libraryRow)) : res.json(records);
   });
 
   const library = require('./library');
@@ -734,11 +772,17 @@ function createApp() {
 
   // ---- Storage readout ----
   // Per source: how many, how much, where — so Settings can say it.
-  app.get('/api/sources/summary', (req, res) => {
-    const hidden = store.hiddenIds();
-    const out = { whatsapp: { count: 0, bytes: 0 }, chatgpt: { count: 0, bytes: 0 }, gemini: { count: 0, bytes: 0 }, googlephotos: { count: 0, bytes: 0 }, gmail:{count:0,bytes:0}, pcloud:{count:0,bytes:0}, googledrive:{count:0,bytes:0}, dropbox:{count:0,bytes:0}, keyphone:{count:0,bytes:0} };
-    for (const r of store.listRecords({})) {
-      if (hidden.has(r.id) || r.sample) continue;
+  let sourceSummary;
+  function sourceTotals() {
+    const token = store.stableCatalogRevision?.();
+    if (token && token === sourceSummary?.token) return sourceSummary.totals;
+    const delta = token && sourceSummary && store.addedSince(sourceSummary.token);
+    const hidden = store.isHidden ? null : store.hiddenIds();
+    const out = delta ? sourceSummary.totals : Object.fromEntries(
+      ['whatsapp', 'chatgpt', 'gemini', 'googlephotos', 'gmail', 'pcloud', 'googledrive', 'dropbox', 'keyphone']
+        .map(source => [source, { count: 0, bytes: 0 }]));
+    for (const r of delta ? delta.added : store.listRecords({})) {
+      if (r.sample || (hidden ? hidden.has(r.id) : store.isHidden(r.id))) continue;
       const k = Object.hasOwn(out, r.source) ? r.source : 'whatsapp';
       out[k].count++; out[k].bytes += r.size || 0;
       if (k === 'gmail' && r.kind === 'image') out.gmail.images = (out.gmail.images || 0) + 1;
@@ -746,8 +790,12 @@ function createApp() {
         if (Object.hasOwn(out, other) && other !== k) out[other].shared = (out[other].shared || 0) + 1;
       }
     }
+    sourceSummary = token ? { token, totals: out } : null;
+    return out;
+  }
+  app.get('/api/sources/summary', (req, res) => {
     res.json({
-      ...out,
+      ...sourceTotals(),
       dirs: {
         images: cfg.IMAGES_DIR, videos: cfg.VIDEO_DIR, localVideos: cfg.LOCAL_VIDEO_DIR, files: cfg.FILES_DIR,
         cloudRoot:cfg.CLOUD_ROOT||null,cloudLayout:cfg.CLOUD_LAYOUT||'flat',
@@ -1399,7 +1447,7 @@ function createApp() {
       if (r.label && r.label.transcript && r.label.transcript.length > 200) r.label = { ...r.label, transcript: r.label.transcript.slice(0, 200) + '…', transcriptLong: true };
       if (names) r.chatName = names.get(r.refId) || null;
     }
-    res.json(rows);
+    return sendRows(res, rows);
   });
 
   // ---- Conversations ----

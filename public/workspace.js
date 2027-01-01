@@ -127,30 +127,52 @@ window.Workspace = (() => {
   let selectedOutsideView = 0;
   let movingToTrash = false;
   let lastChecked = null;
+  const itemDate = new Intl.DateTimeFormat(undefined, {day:'numeric',month:'short',year:'numeric'});
   const dragIds = id => selected.has(id) ? [...selected] : [id];
-  function updateSelection() {
+  function syncTileSelection(tile) {
+    const checkbox = tile.querySelector('.tile-select input');
+    if (!checkbox) return;
+    const active = selected.has(tile.dataset.id);
+    tile.classList.toggle('selected', active);
+    if (checkbox.checked !== active) checkbox.checked = active;
+    const open = tile.querySelector('.tile-open');
+    if (open.inert !== selecting) open.inert = selecting;
+  }
+  function updateSelection({ changedTile, tilesReady } = {}) {
+    const modeChanged = document.body.classList.contains?.('selecting') !== selecting;
     document.body.classList.toggle('selecting',selecting);
     node('selection-bar').classList.toggle('hidden',!selecting);
     if (!selected.size) { selectedOutsideView = 0; lastChecked = null; }
-    node('selection-count').textContent = selected.size + ' selected' +
+    const counter = node('selection-count');
+    const text = selected.size + ' selected' +
       (selectedOutsideView ? ' (' + selectedOutsideView + ' outside this view)' : '');
-    node('selection-reset').hidden = !selected.size;
-    node('selection-trash').disabled = movingToTrash || !selected.size;
-    node('selection-location').disabled = !selected.size;
-    node('select-mode').setAttribute('aria-pressed',String(selecting));
-    node('select-mode').textContent=selecting?'Selecting files':'Select files';
-    node('selection-export').disabled=!selected.size;node('selection-favorite').disabled=!selected.size;
-    document.querySelectorAll('[data-file-action]').forEach(button=>{button.disabled=button.dataset.fileBusy==='1'||(button.dataset.fileAction==='folder'?selected.size!==1:!selected.size);});
-    document.querySelectorAll('.tile[data-id]').forEach(tile=>{
-      const active=selected.has(tile.dataset.id);tile.classList.toggle('selected',active);
-      const checkbox=tile.querySelector('.tile-select input');
-      if(checkbox) {
-        checkbox.checked=active;
-        tile.querySelector('.tile-open').inert=selecting;
-      }
-    });
+    if (counter.firstChild?.nodeType === 3) counter.firstChild.data = text;
+    else counter.textContent = text;
+    const disable = (button, value) => { if (button.disabled !== value) button.disabled = value; };
+    if (node('selection-reset').hidden !== !selected.size) node('selection-reset').hidden = !selected.size;
+    disable(node('selection-trash'), movingToTrash || !selected.size);
+    disable(node('selection-location'), !selected.size);
+    if (modeChanged) {
+      node('select-mode').setAttribute('aria-pressed',String(selecting));
+      node('select-mode').textContent=selecting?'Selecting files':'Select files';
+    }
+    disable(node('selection-export'), !selected.size);
+    disable(node('selection-favorite'), !selected.size);
+    document.querySelectorAll('[data-file-action]').forEach(button=>disable(button,button.dataset.fileBusy==='1'||(button.dataset.fileAction==='folder'?selected.size!==1:!selected.size)));
+    // A single click leaves every other checkbox and focus target alone.
+    if (!modeChanged && changedTile) syncTileSelection(changedTile);
+    else if (modeChanged || !tilesReady) document.querySelectorAll('#gallery .tile[data-id]').forEach(syncTileSelection);
   }
-  function onRender() {
+  let countedItems, countedFavorites, favoriteCount = 0;
+  function refreshTile(el) {
+    const star = el.querySelector('.tile-favorite');
+    if (!star) return; // local phone preview
+    const id = el.dataset.id, active = favoriteIds.has(id);
+    star.textContent=active?'★':'☆';star.setAttribute('aria-pressed',String(active));star.setAttribute('aria-label',(active?'Remove from':'Add to')+' favourites');
+    syncTileSelection(el);
+    el.querySelector('.tile-backup-state').hidden=!(typeof Backup!=='undefined' && Backup.canFilter() && Backup.onlyHere().has(id));
+  }
+  function onRender({ tilesReady = false } = {}) {
     window.ArchiveDesk?.pictures();
     const count = filteredCache.length.toLocaleString();
     const total = allItems.length.toLocaleString();
@@ -159,23 +181,39 @@ window.Workspace = (() => {
     if (node('library-count').textContent !== nextCount) node('library-count').textContent = nextCount;
     node('library-title').firstChild.textContent=F.favorite?'Your favourites ':'Your library ';
     node('nav-media-count').textContent=allItems.length.toLocaleString();
-    node('favorites-count').textContent=allItems.filter(item=>favoriteIds.has(item.id)).length.toLocaleString();
+    if (countedItems !== allItems || countedFavorites !== favoriteIds) {
+      countedItems = allItems;
+      countedFavorites = favoriteIds;
+      favoriteCount = 0;
+      if (favoriteIds.size) for (const item of allItems) if (favoriteIds.has(item.id)) favoriteCount++;
+      node('favorites-count').textContent = favoriteCount.toLocaleString();
+    }
     const canSelect = filteredCache.some(item => !DashPure.isKeyphonePreview(item));
     node('export-matching').disabled=!canSelect;
     node('select-mode').disabled=!canSelect && !selecting;
     node('select-all').disabled=!canSelect;
-    const records=new Map(allItems.map(item=>[item.id,item]));
     // Filters can hide selected files. Count them when the view changes, not
     // on each click. Only visible files can be added or unchecked individually.
     if (selected.size) {
-      for (const id of selected) if (!records.has(id)) selected.delete(id);
       const outside = new Set(selected);
-      for (const item of filteredCache) outside.delete(item.id);
-      selectedOutsideView = outside.size;
+      for (const item of filteredCache) {
+        outside.delete(item.id);
+        if (!outside.size) break;
+      }
+      selectedOutsideView = 0;
+      if (outside.size) {
+        for (const item of allItems) {
+          if (outside.delete(item.id)) selectedOutsideView++;
+          if (!outside.size) break;
+        }
+        for (const missing of outside) selected.delete(missing);
+      }
     }
     node('reels-open').disabled = !filteredCache.some(item => item.kind === 'video');
-    document.querySelectorAll('.tile[data-id]').forEach(el=>{const item=records.get(el.dataset.id);if(item)decorateTile(el,item);});
-    updateSelection();onView(currentView);
+    // Newly built tiles already have their controls. A saved favourite or a
+    // completed move only needs to refresh the tiles actually on the page.
+    if (!tilesReady) document.querySelectorAll('#gallery .tile[data-id]').forEach(refreshTile);
+    updateSelection({tilesReady:true});onView(currentView);
   }
   async function favorite(ids,enabled) {
     try {
@@ -208,7 +246,7 @@ window.Workspace = (() => {
       else {
         const when = new Date(timestamp);
         date.dateTime = when.toISOString();
-        date.textContent = when.toLocaleDateString([], {day:'numeric',month:'short',year:'numeric'});
+        date.textContent = itemDate.format(when);
       }
       if ((F.sort === 'big' || F.sort === 'small') && item.size != null) {
         const kb = item.size / 1024;
@@ -247,16 +285,10 @@ window.Workspace = (() => {
         selecting=true;
         if (check.checked) { selected.add(item.id); lastChecked=item.id; }
         else { selected.delete(item.id); if (lastChecked===item.id) lastChecked=null; }
-        updateSelection();
+        updateSelection({ changedTile: el });
       });el.append(label);
     }
-    if (DashPure.isKeyphonePreview(item)) return;
-    const star=el.querySelector('.tile-favorite'),active=favoriteIds.has(item.id);
-    star.textContent=active?'★':'☆';star.setAttribute('aria-pressed',String(active));star.setAttribute('aria-label',(active?'Remove from':'Add to')+' favourites');
-    el.classList.toggle('selected',selected.has(item.id));
-    el.querySelector('.tile-select input').checked=selected.has(item.id);
-    el.querySelector('.tile-open').inert=selecting;
-    el.querySelector('.tile-backup-state').hidden=!(typeof Backup!=='undefined' && Backup.canFilter() && Backup.onlyHere().has(item.id));
+    refreshTile(el);
   }
   function viewer(item) {
     const button=document.createElement('button');button.type='button';button.className='lb-favorite';
